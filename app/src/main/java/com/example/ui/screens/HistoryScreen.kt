@@ -78,6 +78,7 @@ import java.util.Locale
 fun HistoryScreen(
     projects: List<ProjectEntity>,
     segmentCounts: Map<Long, Int>,
+    activeTaskLabels: Map<Long, String> = emptyMap(),
     onBack: () -> Unit,
     onCreateNew: () -> Unit,
     onOpenProject: (Long) -> Unit,
@@ -146,6 +147,7 @@ fun HistoryScreen(
                         HistoryProjectCard(
                             project = proj,
                             segmentCount = segmentCounts[proj.id] ?: 0,
+                            activeTaskLabel = activeTaskLabels[proj.id],
                             onClick = { onOpenProject(proj.id) },
                             onDeleteClick = { pendingDelete = proj },
                         )
@@ -189,6 +191,7 @@ fun HistoryScreen(
 private fun HistoryProjectCard(
     project: ProjectEntity,
     segmentCount: Int,
+    activeTaskLabel: String?,
     onClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
@@ -289,11 +292,18 @@ private fun HistoryProjectCard(
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
-                    if (completedSteps == 5) {
+                    if (activeTaskLabel != null) {
+                        StatusPill(
+                            text = activeTaskLabel,
+                            color = WarningAmber,
+                            backgroundColor = EmberSoft,
+                            borderColor = EmberRed.copy(alpha = 0.65f),
+                        )
+                    } else if (completedSteps == 5) {
                         SuccessStatusPill("Rendered")
                     } else {
                         StatusPill(
-                            text = if (project.burnSubtitles) "Subtitle Mode" else "Step $completedSteps/5",
+                            text = "Step $completedSteps/5",
                             color = WarningAmber,
                             backgroundColor = EmberSoft,
                             borderColor = EmberRed.copy(alpha = 0.4f),

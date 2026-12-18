@@ -57,6 +57,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -203,19 +205,23 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private val _importState = MutableStateFlow(ImportUiState())
     val importState: StateFlow<ImportUiState> = _importState.asStateFlow()
 
-    private val _transcriptionState = MutableStateFlow(TranscriptionUiState())
-    val transcriptionState: StateFlow<TranscriptionUiState> = _transcriptionState.asStateFlow()
+    private val _transcriptionStates = MutableStateFlow<Map<Long, TranscriptionUiState>>(emptyMap())
+    val transcriptionStates: StateFlow<Map<Long, TranscriptionUiState>> = _transcriptionStates.asStateFlow()
 
-    private val _translationState = MutableStateFlow(
-        TranslationUiState(availableModels = geminiService.defaultModels)
-    )
-    val translationState: StateFlow<TranslationUiState> = _translationState.asStateFlow()
+    private val _sharedGeminiModels = MutableStateFlow(geminiService.defaultModels)
+    val sharedGeminiModels: StateFlow<List<GeminiModelOption>> = _sharedGeminiModels.asStateFlow()
+
+    private val _translationStates = MutableStateFlow<Map<Long, TranslationUiState>>(emptyMap())
+    val translationStates: StateFlow<Map<Long, TranslationUiState>> = _translationStates.asStateFlow()
 
     private val _voiceOverState = MutableStateFlow(VoiceOverUiState())
     val voiceOverState: StateFlow<VoiceOverUiState> = _voiceOverState.asStateFlow()
 
-    private val _renderState = MutableStateFlow(RenderUiState())
-    val renderState: StateFlow<RenderUiState> = _renderState.asStateFlow()
+    private val _voiceOverStates = MutableStateFlow<Map<Long, VoiceOverUiState>>(emptyMap())
+    val voiceOverStates: StateFlow<Map<Long, VoiceOverUiState>> = _voiceOverStates.asStateFlow()
+
+    private val _renderStates = MutableStateFlow<Map<Long, RenderUiState>>(emptyMap())
+    val renderStates: StateFlow<Map<Long, RenderUiState>> = _renderStates.asStateFlow()
 
     private val _keyTestState = MutableStateFlow(KeyTestState())
     val keyTestState: StateFlow<KeyTestState> = _keyTestState.asStateFlow()
@@ -235,12 +241,54 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private val _subtitleModeState = MutableStateFlow(SubtitleModeUiState())
     val subtitleModeState: StateFlow<SubtitleModeUiState> = _subtitleModeState.asStateFlow()
 
-    private var transcriptionJob: Job? = null
-    private var translationJob: Job? = null
-    private var voiceJob: Job? = null
-    private var renderJob: Job? = null
+    private val transcriptionJobs = mutableMapOf<Long, Job>()
+    private val translationJobs = mutableMapOf<Long, Job>()
+    private val voiceJobs = mutableMapOf<Long, Job>()
+    private val renderJobs = mutableMapOf<Long, Job>()
+    private val activeRenderers = mutableMapOf<Long, OnDeviceVideoRenderer>()
+    private val ttsMutex = Mutex()
     private var frameExtractJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
+
+    private fun updateTranscriptionState(
+        projectId: Long,
+        transform: (TranscriptionUiState) -> TranscriptionUiState,
+    ) {
+        _transcriptionStates.update { map ->
+            val next = transform(map[projectId] ?: TranscriptionUiState())
+            map + (projectId to next)
+        }
+    }
+
+    private fun updateTranslationState(
+        projectId: Long,
+        transform: (TranslationUiState) -> TranslationUiState,
+    ) {
+        _translationStates.update { map ->
+            val current = map[projectId] ?: TranslationUiState(availableModels = _sharedGeminiModels.value)
+            map + (projectId to transform(current))
+        }
+    }
+
+    private fun updateVoiceOverProjectState(
+        projectId: Long,
+        transform: (VoiceOverUiState) -> VoiceOverUiState,
+    ) {
+        _voiceOverStates.update { map ->
+            val next = transform(map[projectId] ?: VoiceOverUiState())
+            map + (projectId to next)
+        }
+    }
+
+    private fun updateRenderState(
+        projectId: Long,
+        transform: (RenderUiState) -> RenderUiState,
+    ) {
+        _renderStates.update { map ->
+            val next = transform(map[projectId] ?: RenderUiState())
+            map + (projectId to next)
+        }
+    }
 
     init {
         refreshInstalledVoices()
@@ -276,7 +324,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             _keyTestState.update { it.copy(geminiTesting = true, geminiResult = null, geminiSuccess = null) }
             val res = geminiService.verifyAndFetchModels(key)
             res.onSuccess { models ->
-                _translationState.update { it.copy(availableModels = models) }
+                _sharedGeminiModels.value = models
             }
             _keyTestState.update {
                 it.copy(
@@ -372,8 +420,19 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteProject(project: ProjectEntity) {
+        val projectId = project.id
+        transcriptionJobs.remove(projectId)?.cancel()
+        translationJobs.remove(projectId)?.cancel()
+        voiceJobs.remove(projectId)?.cancel()
+        activeRenderers.remove(projectId)?.cancelRender()
+        renderJobs.remove(projectId)?.cancel()
+        _transcriptionStates.update { it - projectId }
+        _translationStates.update { it - projectId }
+        _voiceOverStates.update { it - projectId }
+        _renderStates.update { it - projectId }
+
         viewModelScope.launch {
-            dao.deleteProjectById(project.id)
+            dao.deleteProjectById(projectId)
             runCatching {
                 File(project.videoPath).parentFile?.deleteRecursively()
             }
@@ -397,12 +456,12 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startTranscription(projectId: Long) {
-        if (transcriptionJob?.isActive == true) return
-        transcriptionJob = viewModelScope.launch {
+        if (transcriptionJobs[projectId]?.isActive == true) return
+        val job = viewModelScope.launch {
             val timerJob = launch {
                 var sec = 0
                 while (true) {
-                    _transcriptionState.update { it.copy(elapsedSeconds = sec) }
+                    updateTranscriptionState(projectId) { it.copy(elapsedSeconds = sec) }
                     delay(1000L)
                     sec++
                 }
@@ -416,23 +475,25 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 dao.updateProject(project.copy(step2Status = StepStatus.IN_PROGRESS.name))
-                _transcriptionState.value = TranscriptionUiState(
-                    isRunning = true,
-                    activeStage = TranscriptionStage.EXTRACT,
-                    statusMessage = "Extracting audio track locally...",
-                )
+                updateTranscriptionState(projectId) {
+                    TranscriptionUiState(
+                        isRunning = true,
+                        activeStage = TranscriptionStage.EXTRACT,
+                        statusMessage = "Extracting audio track locally...",
+                    )
+                }
 
                 val projectDir = File(project.videoPath).parentFile ?: appContext.filesDir
                 val audioFile = AudioExtractor.extractAudio(
                     videoFile = File(project.videoPath),
                     outputDir = projectDir,
                 ) { pct ->
-                    _transcriptionState.update {
+                    updateTranscriptionState(projectId) {
                         it.copy(statusMessage = "Extracting audio... $pct%")
                     }
                 }
 
-                _transcriptionState.update {
+                updateTranscriptionState(projectId) {
                     it.copy(
                         activeStage = TranscriptionStage.PLAN,
                         statusMessage = "Uploading audio to AssemblyAI...",
@@ -440,12 +501,12 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val uploadUrl = assemblyAiService.uploadAudio(apiKey, audioFile) { pct ->
-                    _transcriptionState.update {
+                    updateTranscriptionState(projectId) {
                         it.copy(statusMessage = "Uploading audio... $pct%")
                     }
                 }
 
-                _transcriptionState.update {
+                updateTranscriptionState(projectId) {
                     it.copy(
                         activeStage = TranscriptionStage.TRANSCRIBE,
                         statusMessage = "Transcribing speech with AssemblyAI...",
@@ -458,10 +519,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     sourceLanguage = project.sourceLanguage,
                     betterMode = project.betterMode,
                 ) { statusMsg ->
-                    _transcriptionState.update { it.copy(statusMessage = statusMsg) }
+                    updateTranscriptionState(projectId) { it.copy(statusMessage = statusMsg) }
                 }
 
-                _transcriptionState.update {
+                updateTranscriptionState(projectId) {
                     it.copy(
                         activeStage = TranscriptionStage.MERGE,
                         statusMessage = "Merging ${rawSegments.size} subtitle segments...",
@@ -490,7 +551,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
 
-                _transcriptionState.update {
+                updateTranscriptionState(projectId) {
                     it.copy(
                         isRunning = false,
                         statusMessage = "Completed (${entities.size} segments)",
@@ -503,7 +564,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         dao.updateProject(p.copy(step2Status = StepStatus.READY.name))
                     }
                 }
-                _transcriptionState.update {
+                updateTranscriptionState(projectId) {
                     it.copy(isRunning = false, statusMessage = "Cancelled")
                 }
                 throw e
@@ -511,7 +572,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 dao.getProject(projectId)?.let { p ->
                     dao.updateProject(p.copy(step2Status = StepStatus.ERROR.name))
                 }
-                _transcriptionState.update {
+                updateTranscriptionState(projectId) {
                     it.copy(
                         isRunning = false,
                         errorMessage = e.localizedMessage ?: "Transcription failed.",
@@ -519,13 +580,18 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 timerJob.cancel()
+                transcriptionJobs.remove(projectId)
             }
         }
+        transcriptionJobs[projectId] = job
     }
 
-    fun cancelTranscription() {
-        transcriptionJob?.cancel()
-        transcriptionJob = null
+    fun cancelTranscription(projectId: Long) {
+        transcriptionJobs.remove(projectId)?.cancel()
+    }
+
+    fun clearTranscriptionError(projectId: Long) {
+        updateTranscriptionState(projectId) { it.copy(errorMessage = null) }
     }
 
     fun updateSegmentSourceText(segment: SegmentEntity, newText: String) {
@@ -556,20 +622,21 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshGeminiModels() {
+    fun refreshGeminiModels(projectId: Long) {
         viewModelScope.launch {
             val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
             if (apiKey.isBlank()) {
-                _translationState.update {
+                updateTranslationState(projectId) {
                     it.copy(errorMessage = "Enter your GEMINI_API_KEY in Settings to refresh live models.")
                 }
                 return@launch
             }
-            _translationState.update { it.copy(isRefreshingModels = true, errorMessage = null) }
+            updateTranslationState(projectId) { it.copy(isRefreshingModels = true, errorMessage = null) }
             val result = geminiService.verifyAndFetchModels(apiKey)
             result.fold(
                 onSuccess = { list ->
-                    _translationState.update {
+                    _sharedGeminiModels.value = list
+                    updateTranslationState(projectId) {
                         it.copy(
                             isRefreshingModels = false,
                             availableModels = list,
@@ -578,7 +645,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 },
                 onFailure = { err ->
-                    _translationState.update {
+                    updateTranslationState(projectId) {
                         it.copy(
                             isRefreshingModels = false,
                             errorMessage = err.localizedMessage ?: "Could not fetch Gemini models.",
@@ -593,7 +660,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         val lang = TargetLanguage.valueOf(project.targetLanguage)
         val style = TranslationStyle.valueOf(project.translationStyle)
         val prompt = geminiService.buildManualPrompt(segments, lang, style)
-        _translationState.update { it.copy(manualPromptPreview = prompt) }
+        updateTranslationState(project.id) { it.copy(manualPromptPreview = prompt) }
         return prompt
     }
 
@@ -621,14 +688,14 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
-                _translationState.update {
+                updateTranslationState(projectId) {
                     it.copy(
                         errorMessage = null,
                         infoMessage = "Applied ${parsed.size} manual translations.",
                     )
                 }
             } catch (e: Exception) {
-                _translationState.update {
+                updateTranslationState(projectId) {
                     it.copy(errorMessage = e.localizedMessage ?: "Invalid JSON format.")
                 }
             }
@@ -636,8 +703,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startAutoTranslation(projectId: Long) {
-        if (translationJob?.isActive == true) return
-        translationJob = viewModelScope.launch {
+        if (translationJobs[projectId]?.isActive == true) return
+        val job = viewModelScope.launch {
             try {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
                 val segments = dao.getSegments(projectId)
@@ -654,7 +721,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 val batchSize = 20
                 var doneCount = 0
 
-                _translationState.update {
+                updateTranslationState(projectId) {
                     it.copy(
                         isRunning = true,
                         progressText = "Translating 0 / ${segments.size} segments...",
@@ -673,7 +740,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         targetLanguage = targetLang,
                         style = style,
                         selectedModelId = project.translationModel,
-                        availableModels = _translationState.value.availableModels,
+                        availableModels = _sharedGeminiModels.value,
                     )
 
                     batch.forEachIndexed { localIdx, seg ->
@@ -685,7 +752,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     offset += batch.size
                     doneCount += batch.size
-                    _translationState.update {
+                    updateTranslationState(projectId) {
                         it.copy(progressText = "Translated $doneCount / ${segments.size} segments...")
                     }
                 }
@@ -699,7 +766,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
 
-                _translationState.update {
+                updateTranslationState(projectId) {
                     it.copy(
                         isRunning = false,
                         progressText = "Completed (${segments.size} segments)",
@@ -712,20 +779,23 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         dao.updateProject(p.copy(step3Status = StepStatus.READY.name))
                     }
                 }
-                _translationState.update { it.copy(isRunning = false, progressText = "Cancelled") }
+                updateTranslationState(projectId) { it.copy(isRunning = false, progressText = "Cancelled") }
                 throw e
             } catch (e: Exception) {
                 dao.getProject(projectId)?.let { p ->
                     dao.updateProject(p.copy(step3Status = StepStatus.ERROR.name))
                 }
-                _translationState.update {
+                updateTranslationState(projectId) {
                     it.copy(
                         isRunning = false,
                         errorMessage = e.localizedMessage ?: "Translation failed.",
                     )
                 }
+            } finally {
+                translationJobs.remove(projectId)
             }
         }
+        translationJobs[projectId] = job
     }
 
     fun updateSegmentTranslatedText(segment: SegmentEntity, newText: String) {
@@ -734,8 +804,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearTranslationMessages() {
-        _translationState.update { it.copy(errorMessage = null, infoMessage = null) }
+    fun clearTranslationMessages(projectId: Long) {
+        updateTranslationState(projectId) { it.copy(errorMessage = null, infoMessage = null) }
     }
 
     // ==================== Step 4: Voice Over (Kokoro ONNX Nara Mini v1) ====================
@@ -804,7 +874,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun previewVoiceSample(voiceId: String, speed: Float) {
+    fun previewVoiceSample(projectId: Long, voiceId: String, speed: Float) {
         viewModelScope.launch {
             try {
                 if (!modelDownloader.isVoiceInstalled(voiceId)) {
@@ -812,14 +882,16 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val sampleFile = File(appContext.cacheDir, "preview_${voiceId}.wav")
                 val sampleText = "မင်္ဂလာပါ။ ကျွန်တော်တို့ ရုပ်ရှင်ဇာတ်လမ်းအကျဉ်းကို စတင်ကြည့်ရှုကြပါစို့။"
-                _voiceOverState.update {
+                updateVoiceOverProjectState(projectId) {
                     it.copy(generationProgressText = "Synthesizing preview on CPU...", errorMessage = null)
                 }
-                ttsEngine.synthesizeToWav(sampleText, voiceId, speed, sampleFile)
-                _voiceOverState.update { it.copy(generationProgressText = "") }
+                ttsMutex.withLock {
+                    ttsEngine.synthesizeToWav(sampleText, voiceId, speed, sampleFile)
+                }
+                updateVoiceOverProjectState(projectId) { it.copy(generationProgressText = "") }
                 togglePlayAudio(sampleFile.absolutePath)
             } catch (e: Exception) {
-                _voiceOverState.update {
+                updateVoiceOverProjectState(projectId) {
                     it.copy(
                         generationProgressText = "",
                         errorMessage = e.localizedMessage ?: "Preview failed.",
@@ -830,8 +902,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun generateAllVoiceOvers(projectId: Long) {
-        if (voiceJob?.isActive == true) return
-        voiceJob = viewModelScope.launch {
+        if (voiceJobs[projectId]?.isActive == true) return
+        val job = viewModelScope.launch {
             try {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
                 val segments = dao.getSegments(projectId)
@@ -845,12 +917,12 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     mkdirs()
                 }
 
-                _voiceOverState.update {
+                updateVoiceOverProjectState(projectId) {
                     it.copy(
                         isGenerating = true,
                         currentSegmentIndex = 0,
                         totalSegments = segments.size,
-                        generationProgressText = "Initializing Nara Mini v1 ONNX Runtime...",
+                        generationProgressText = "Waiting for local TTS engine...",
                         errorMessage = null,
                         infoMessage = null,
                     )
@@ -860,19 +932,21 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
                     if (textToSpeak.isNotBlank()) {
                         val wavFile = File(voiceDir, "seg_${seg.id}_${project.selectedVoiceId}.wav")
-                        val durationMs = ttsEngine.synthesizeToWav(
-                            text = textToSpeak,
-                            voiceId = project.selectedVoiceId,
-                            speed = project.voiceSpeed,
-                            outputWavFile = wavFile,
-                        ) { chunkIdx, chunkTotal ->
-                            _voiceOverState.update {
-                                it.copy(
-                                    currentSegmentIndex = idx + 1,
-                                    totalSegments = segments.size,
-                                    generationProgressText =
-                                        "Segment ${idx + 1}/${segments.size} (chunk $chunkIdx/$chunkTotal) • 24kHz Mono",
-                                )
+                        val durationMs = ttsMutex.withLock {
+                            ttsEngine.synthesizeToWav(
+                                text = textToSpeak,
+                                voiceId = project.selectedVoiceId,
+                                speed = project.voiceSpeed,
+                                outputWavFile = wavFile,
+                            ) { chunkIdx, chunkTotal ->
+                                updateVoiceOverProjectState(projectId) {
+                                    it.copy(
+                                        currentSegmentIndex = idx + 1,
+                                        totalSegments = segments.size,
+                                        generationProgressText =
+                                            "Segment ${idx + 1}/${segments.size} (chunk $chunkIdx/$chunkTotal) • 24kHz Mono",
+                                    )
+                                }
                             }
                         }
                         dao.updateSegment(
@@ -894,7 +968,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
 
-                _voiceOverState.update {
+                updateVoiceOverProjectState(projectId) {
                     it.copy(
                         isGenerating = false,
                         generationProgressText = "Generated ${segments.size} voiceover clips (24 kHz Mono)",
@@ -907,25 +981,27 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         dao.updateProject(p.copy(step4Status = StepStatus.READY.name))
                     }
                 }
-                _voiceOverState.update { it.copy(isGenerating = false, generationProgressText = "Cancelled") }
+                updateVoiceOverProjectState(projectId) { it.copy(isGenerating = false, generationProgressText = "Cancelled") }
                 throw e
             } catch (e: Exception) {
                 dao.getProject(projectId)?.let { p ->
                     dao.updateProject(p.copy(step4Status = StepStatus.ERROR.name))
                 }
-                _voiceOverState.update {
+                updateVoiceOverProjectState(projectId) {
                     it.copy(
                         isGenerating = false,
                         errorMessage = e.localizedMessage ?: "Voiceover synthesis failed.",
                     )
                 }
+            } finally {
+                voiceJobs.remove(projectId)
             }
         }
+        voiceJobs[projectId] = job
     }
 
-    fun cancelVoiceGeneration() {
-        voiceJob?.cancel()
-        voiceJob = null
+    fun cancelVoiceGeneration(projectId: Long) {
+        voiceJobs.remove(projectId)?.cancel()
     }
 
     fun togglePlayAudio(path: String) {
@@ -990,8 +1066,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startOnDeviceRender(projectId: Long, targetHeight: Int?) {
-        if (renderJob?.isActive == true) return
-        renderJob = viewModelScope.launch {
+        if (renderJobs[projectId]?.isActive == true) return
+        val renderer = OnDeviceVideoRenderer(appContext)
+        activeRenderers[projectId] = renderer
+        val job = viewModelScope.launch {
             try {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
                 val segments = dao.getSegments(projectId)
@@ -999,15 +1077,17 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 val currentSettings = settingsRepo.getCurrentSettings()
 
                 dao.updateProject(project.copy(step5Status = StepStatus.IN_PROGRESS.name))
-                _renderState.value = RenderUiState(
-                    isRendering = true,
-                    progress = RenderProgress(2, "Preparing local composition..."),
-                )
+                updateRenderState(projectId) {
+                    RenderUiState(
+                        isRendering = true,
+                        progress = RenderProgress(2, "Preparing local composition..."),
+                    )
+                }
 
                 val exportDir = File(appContext.filesDir, "exports").apply { mkdirs() }
                 val outFile = File(exportDir, "recap_${project.id}_${System.currentTimeMillis()}.mp4")
 
-                videoRenderer.renderRecapVideo(
+                renderer.renderRecapVideo(
                     project = project,
                     segments = segments,
                     syncMode = syncMode,
@@ -1019,7 +1099,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     targetHeight = targetHeight,
                     outputFile = outFile,
                 ) { prog ->
-                    _renderState.update { it.copy(progress = prog) }
+                    updateRenderState(projectId) { it.copy(progress = prog) }
                 }
 
                 val latest = dao.getProject(projectId) ?: project
@@ -1031,7 +1111,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
 
-                _renderState.update {
+                updateRenderState(projectId) {
                     it.copy(
                         isRendering = false,
                         progress = RenderProgress(100, "Rendered locally on device"),
@@ -1040,56 +1120,61 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (e: CancellationException) {
-                videoRenderer.cancelRender()
+                renderer.cancelRender()
                 dao.getProject(projectId)?.let { p ->
                     if (p.step5Status == StepStatus.IN_PROGRESS.name) {
                         dao.updateProject(p.copy(step5Status = StepStatus.READY.name))
                     }
                 }
-                _renderState.update { it.copy(isRendering = false) }
+                updateRenderState(projectId) { it.copy(isRendering = false) }
                 throw e
             } catch (e: Exception) {
                 dao.getProject(projectId)?.let { p ->
                     dao.updateProject(p.copy(step5Status = StepStatus.ERROR.name))
                 }
-                _renderState.update {
+                updateRenderState(projectId) {
                     it.copy(
                         isRendering = false,
                         errorMessage = e.localizedMessage ?: "On-device rendering failed.",
                     )
                 }
+            } finally {
+                activeRenderers.remove(projectId)
+                renderJobs.remove(projectId)
             }
         }
+        renderJobs[projectId] = job
     }
 
-    fun cancelRender() {
-        videoRenderer.cancelRender()
-        renderJob?.cancel()
-        renderJob = null
+    fun cancelRender(projectId: Long) {
+        activeRenderers.remove(projectId)?.cancelRender()
+        renderJobs.remove(projectId)?.cancel()
     }
 
     fun saveRenderedVideoToGallery(project: ProjectEntity) {
+        val projectId = project.id
         viewModelScope.launch {
             try {
                 val file = File(project.exportedVideoPath)
                 if (!file.exists()) error("Rendered MP4 file not found.")
                 VideoMetadataHelper.saveVideoToGallery(appContext, file, project.name)
-                _renderState.update {
+                updateRenderState(projectId) {
                     it.copy(infoMessage = "Saved to Movies/RecapStudio in your Gallery.")
                 }
             } catch (e: Exception) {
-                _renderState.update {
+                updateRenderState(projectId) {
                     it.copy(errorMessage = e.localizedMessage ?: "Failed to save to gallery.")
                 }
             }
         }
     }
 
-    fun clearRenderMessages() {
-        _renderState.update { it.copy(errorMessage = null, infoMessage = null) }
+    fun clearRenderMessages(projectId: Long) {
+        updateRenderState(projectId) { it.copy(errorMessage = null, infoMessage = null) }
     }
 
-    fun clearVoiceOverMessages() {
+    fun clearVoiceOverMessages(projectId: Long) {
+        updateVoiceOverProjectState(projectId) { it.copy(errorMessage = null, infoMessage = null) }
         _voiceOverState.update { it.copy(errorMessage = null, infoMessage = null) }
     }
 

@@ -200,9 +200,12 @@ object FastVideoTools {
         }
     }
 
+    private const val SUBTITLE_CANVAS_WIDTH = 1080
+    private const val SUBTITLE_CANVAS_HEIGHT = 360
+
     /**
      * Subtitle Mode: Burns SRT cues onto any video locally on device using Media3 OverlayEffect
-     * with a time-aware BitmapOverlay.
+     * with a fixed-size, time-aware BitmapOverlay so OpenGL textures never mismatch dimensions.
      */
     suspend fun burnSubtitlesToVideo(
         context: Context,
@@ -217,21 +220,26 @@ object FastVideoTools {
         if (cues.isEmpty()) error("No subtitle cues to burn.")
 
         val subtitleTypeface = MyanmarSubtitleFont.byId(subtitleFontId).resolveTypeface(context)
+        val sortedCues = cues.sortedBy { it.startUs }
         val overlaySettings = StaticOverlaySettings.Builder()
             .setBackgroundFrameAnchor(0f, -0.78f)
             .build()
 
-        val emptyBitmap = Bitmap.createBitmap(1080, 220, Bitmap.Config.ARGB_8888)
+        val emptyBitmap = Bitmap.createBitmap(
+            SUBTITLE_CANVAS_WIDTH,
+            SUBTITLE_CANVAS_HEIGHT,
+            Bitmap.Config.ARGB_8888,
+        )
         val dynamicOverlay = object : BitmapOverlay() {
             private var lastCueIdx = -2
             private var cachedBitmap: Bitmap = emptyBitmap
 
             override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                val idx = cues.indexOfFirst { presentationTimeUs in it.startUs..it.endUs }
+                val idx = sortedCues.indexOfFirst { presentationTimeUs in it.startUs..it.endUs }
                 if (idx != lastCueIdx) {
                     lastCueIdx = idx
                     cachedBitmap = if (idx >= 0) {
-                        drawSubtitleBitmap(cues[idx].text, subtitleTypeface, fontSizeSp, showBackdrop)
+                        drawSubtitleBitmap(sortedCues[idx].text, subtitleTypeface, fontSizeSp, showBackdrop)
                     } else {
                         emptyBitmap
                     }
@@ -242,14 +250,37 @@ object FastVideoTools {
             override fun getOverlaySettings(presentationTimeUs: Long) = overlaySettings
         }
 
+        val hasAudio = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, videoUri)
+                val meta = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                meta == "yes" || meta == "true"
+            } catch (_: Exception) {
+                true
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
         val edited = EditedMediaItem.Builder(MediaItem.fromUri(videoUri))
+            .setRemoveAudio(!hasAudio)
             .setEffects(Effects(emptyList(), listOf(OverlayEffect(listOf(dynamicOverlay)))))
             .build()
-        val composition = Composition.Builder(EditedMediaItemSequence.withAudioAndVideoFrom(listOf(edited))).build()
+        val sequence = if (hasAudio) {
+            EditedMediaItemSequence.withAudioAndVideoFrom(listOf(edited))
+        } else {
+            EditedMediaItemSequence.withVideoFrom(listOf(edited))
+        }
+        val composition = Composition.Builder(sequence).build()
 
-        val tmpOut = File(context.cacheDir, "subbed_${System.currentTimeMillis()}.mp4")
+        val exportDir = File(context.filesDir, "subtitled_exports").apply { mkdirs() }
+        val tmpOut = File(exportDir, "subbed_${System.currentTimeMillis()}.mp4")
         try {
             runTransformerExport(context, composition, tmpOut, onProgress)
+            if (!tmpOut.exists() || tmpOut.length() == 0L) {
+                error("Rendered MP4 file was empty.")
+            }
             return VideoMetadataHelper.saveVideoToGallery(context, tmpOut, outputTitle)
         } finally {
             tmpOut.delete()
@@ -386,10 +417,15 @@ object FastVideoTools {
         fontSizePx: Float,
         showBackdrop: Boolean,
     ): Bitmap {
-        val canvasWidth = 1080
+        val canvasWidth = SUBTITLE_CANVAS_WIDTH
+        val canvasHeight = SUBTITLE_CANVAS_HEIGHT
+        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.TRANSPARENT)
+
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = fontSizePx.coerceIn(24f, 76f)
+            textSize = fontSizePx.coerceIn(24f, 68f)
             this.typeface = typeface
             val shadowRadius = if (showBackdrop) 4f else 7f
             setShadowLayer(shadowRadius, 0f, 2f, Color.argb(235, 0, 0, 0))
@@ -413,15 +449,6 @@ object FastVideoTools {
         val padX = 32f
         val padY = 20f
         val bottomMargin = 24f
-        val topMargin = 16f
-        val canvasHeight = (textHeight + padY * 2 + bottomMargin + topMargin)
-            .toInt()
-            .coerceIn(220, 460)
-
-        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(Color.TRANSPARENT)
-
         val boxWidth = (maxLineWidth + padX * 2).coerceAtMost(canvasWidth * 0.92f)
         val boxLeft = (canvasWidth - boxWidth) / 2f
         val boxBottom = canvasHeight - bottomMargin

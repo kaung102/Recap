@@ -350,9 +350,14 @@ class OnDeviceVideoRenderer(private val context: Context) {
         fontSizePx: Float,
         showBackdrop: Boolean,
     ): Bitmap {
+        val canvasHeight = 360
+        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.TRANSPARENT)
+
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = fontSizePx.coerceIn(24f, 76f)
+            textSize = fontSizePx.coerceIn(24f, 68f)
             this.typeface = typeface
             val shadowRadius = if (showBackdrop) 4f else 7f
             setShadowLayer(shadowRadius, 0f, 2f, Color.argb(235, 0, 0, 0))
@@ -376,15 +381,6 @@ class OnDeviceVideoRenderer(private val context: Context) {
         val padX = 32f
         val padY = 20f
         val bottomMargin = 24f
-        val topMargin = 16f
-        val canvasHeight = (textHeight + padY * 2 + bottomMargin + topMargin)
-            .toInt()
-            .coerceIn(220, 460)
-
-        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(Color.TRANSPARENT)
-
         val boxWidth = (maxLineWidth + padX * 2).coerceAtMost(canvasWidth * 0.92f)
         val boxLeft = (canvasWidth - boxWidth) / 2f
         val boxBottom = canvasHeight - bottomMargin

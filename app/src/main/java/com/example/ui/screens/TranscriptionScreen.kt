@@ -89,6 +89,7 @@ fun TranscriptionScreen(
     onStartTranscription: () -> Unit,
     onCancelTranscription: () -> Unit,
     onEditSegmentText: (SegmentEntity, String) -> Unit,
+    onClearError: () -> Unit = {},
 ) {
     var editingSegment by remember { mutableStateOf<SegmentEntity?>(null) }
     var editedText by remember { mutableStateOf("") }
@@ -263,7 +264,7 @@ fun TranscriptionScreen(
 
                 uiState.errorMessage?.let { err ->
                     item {
-                        ErrorBanner(message = err, onDismiss = {})
+                        ErrorBanner(message = err, onDismiss = onClearError)
                     }
                 }
 

@@ -77,10 +77,12 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
     val segmentCounts by viewModel.segmentCounts.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
-    val transcriptionState by viewModel.transcriptionState.collectAsStateWithLifecycle()
-    val translationState by viewModel.translationState.collectAsStateWithLifecycle()
+    val transcriptionStates by viewModel.transcriptionStates.collectAsStateWithLifecycle()
+    val sharedGeminiModels by viewModel.sharedGeminiModels.collectAsStateWithLifecycle()
+    val translationStates by viewModel.translationStates.collectAsStateWithLifecycle()
     val voiceOverState by viewModel.voiceOverState.collectAsStateWithLifecycle()
-    val renderState by viewModel.renderState.collectAsStateWithLifecycle()
+    val voiceOverStates by viewModel.voiceOverStates.collectAsStateWithLifecycle()
+    val renderStates by viewModel.renderStates.collectAsStateWithLifecycle()
     val keyTestState by viewModel.keyTestState.collectAsStateWithLifecycle()
     val bilibiliState by viewModel.bilibiliState.collectAsStateWithLifecycle()
     val episodeState by viewModel.episodeState.collectAsStateWithLifecycle()
@@ -111,9 +113,24 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
         }
 
         composable(Routes.HISTORY) {
+            val activeLabels = buildMap<Long, String> {
+                transcriptionStates.forEach { (id, st) ->
+                    if (st.isRunning) put(id, "Transcribing...")
+                }
+                translationStates.forEach { (id, st) ->
+                    if (st.isRunning) put(id, "Translating...")
+                }
+                voiceOverStates.forEach { (id, st) ->
+                    if (st.isGenerating) put(id, "Voice Over...")
+                }
+                renderStates.forEach { (id, st) ->
+                    if (st.isRendering) put(id, "Rendering ${st.progress.percentage}%")
+                }
+            }
             HistoryScreen(
                 projects = projects,
                 segmentCounts = segmentCounts,
+                activeTaskLabels = activeLabels,
                 onBack = { navController.popBackStack() },
                 onCreateNew = {
                     viewModel.resetImportState()
@@ -261,17 +278,20 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
             val segments by viewModel.observeSegments(projectId).collectAsStateWithLifecycle(initialValue = emptyList())
 
             project?.let { proj ->
+                val projTranscriptionState = transcriptionStates[projectId]
+                    ?: com.example.ui.TranscriptionUiState()
                 TranscriptionScreen(
                     project = proj,
                     segments = segments,
-                    uiState = transcriptionState,
+                    uiState = projTranscriptionState,
                     hasAssemblyAiKey = settings.hasAssemblyAiKey,
                     onBack = { navController.popBackStack() },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                     onSelectSourceLanguage = { code -> viewModel.updateSourceLanguage(proj, code) },
                     onStartTranscription = { viewModel.startTranscription(projectId) },
-                    onCancelTranscription = { viewModel.cancelTranscription() },
+                    onCancelTranscription = { viewModel.cancelTranscription(projectId) },
                     onEditSegmentText = { seg, txt -> viewModel.updateSegmentSourceText(seg, txt) },
+                    onClearError = { viewModel.clearTranscriptionError(projectId) },
                 )
             }
         }
@@ -285,10 +305,15 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
             val segments by viewModel.observeSegments(projectId).collectAsStateWithLifecycle(initialValue = emptyList())
 
             project?.let { proj ->
+                val rawTransState = translationStates[projectId]
+                    ?: com.example.ui.TranslationUiState(availableModels = sharedGeminiModels)
+                val projTranslationState = rawTransState.copy(
+                    availableModels = rawTransState.availableModels.ifEmpty { sharedGeminiModels }
+                )
                 TranslationScreen(
                     project = proj,
                     segments = segments,
-                    uiState = translationState,
+                    uiState = projTranslationState,
                     hasGeminiKey = settings.hasGeminiKey,
                     onBack = { navController.popBackStack() },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
@@ -304,12 +329,12 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onUpdateStyle = { style ->
                         viewModel.updateTranslationConfig(proj, style = style)
                     },
-                    onRefreshModels = { viewModel.refreshGeminiModels() },
+                    onRefreshModels = { viewModel.refreshGeminiModels(projectId) },
                     onStartAutoTranslate = { viewModel.startAutoTranslation(projectId) },
                     onBuildManualPrompt = { viewModel.generateManualPrompt(proj, segments) },
                     onApplyManualJson = { raw -> viewModel.applyManualJson(projectId, raw) },
                     onEditTranslatedText = { seg, txt -> viewModel.updateSegmentTranslatedText(seg, txt) },
-                    onClearMessages = { viewModel.clearTranslationMessages() },
+                    onClearMessages = { viewModel.clearTranslationMessages(projectId) },
                 )
             }
         }
@@ -323,22 +348,31 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
             val segments by viewModel.observeSegments(projectId).collectAsStateWithLifecycle(initialValue = emptyList())
 
             project?.let { proj ->
+                val perProjectVoice = voiceOverStates[projectId] ?: com.example.ui.VoiceOverUiState()
+                val mergedVoiceState = perProjectVoice.copy(
+                    installedVoiceIds = voiceOverState.installedVoiceIds,
+                    voiceSizes = voiceOverState.voiceSizes,
+                    downloadProgress = voiceOverState.downloadProgress,
+                    playingAudioPath = voiceOverState.playingAudioPath,
+                    errorMessage = perProjectVoice.errorMessage ?: voiceOverState.errorMessage,
+                    infoMessage = perProjectVoice.infoMessage ?: voiceOverState.infoMessage,
+                )
                 VoiceOverScreen(
                     project = proj,
                     segments = segments,
-                    uiState = voiceOverState,
+                    uiState = mergedVoiceState,
                     onBack = {
                         viewModel.stopAudioPlayback()
                         navController.popBackStack()
                     },
                     onSelectVoice = { id -> viewModel.selectVoiceProfile(proj, id) },
                     onDownloadVoice = { voice -> viewModel.downloadVoicePack(voice) },
-                    onPreviewVoice = { id -> viewModel.previewVoiceSample(id, proj.voiceSpeed) },
+                    onPreviewVoice = { id -> viewModel.previewVoiceSample(projectId, id, proj.voiceSpeed) },
                     onSpeedChange = { speed -> viewModel.updateVoiceSpeed(proj, speed) },
                     onGenerateAll = { viewModel.generateAllVoiceOvers(projectId) },
-                    onCancelGenerate = { viewModel.cancelVoiceGeneration() },
+                    onCancelGenerate = { viewModel.cancelVoiceGeneration(projectId) },
                     onTogglePlaySegment = { path -> viewModel.togglePlayAudio(path) },
-                    onClearMessages = { viewModel.clearVoiceOverMessages() },
+                    onClearMessages = { viewModel.clearVoiceOverMessages(projectId) },
                 )
             }
         }
@@ -352,11 +386,12 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
             val segments by viewModel.observeSegments(projectId).collectAsStateWithLifecycle(initialValue = emptyList())
 
             project?.let { proj ->
+                val projRenderState = renderStates[projectId] ?: com.example.ui.RenderUiState()
                 RenderScreen(
                     project = proj,
                     segments = segments,
                     settings = settings,
-                    uiState = renderState,
+                    uiState = projRenderState,
                     onBack = { navController.popBackStack() },
                     onUpdateSettings = { syncMode, burnSub, origVol ->
                         viewModel.updateRenderSettings(proj, syncMode, burnSub, origVol)
@@ -367,9 +402,9 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onStartRender = { targetHeight ->
                         viewModel.startOnDeviceRender(projectId, targetHeight)
                     },
-                    onCancelRender = { viewModel.cancelRender() },
+                    onCancelRender = { viewModel.cancelRender(projectId) },
                     onSaveToGallery = { viewModel.saveRenderedVideoToGallery(proj) },
-                    onClearMessages = { viewModel.clearRenderMessages() },
+                    onClearMessages = { viewModel.clearRenderMessages(projectId) },
                 )
             }
         }

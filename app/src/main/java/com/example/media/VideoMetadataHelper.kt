@@ -174,7 +174,11 @@ object VideoMetadataHelper {
         videoFile: File,
         displayTitle: String,
     ): Uri = withContext(Dispatchers.IO) {
-        val safeName = displayTitle.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "recap" }
+        val safeName = displayTitle
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            .trim('_')
+            .take(48)
+            .ifBlank { "recap" }
         val fileName = "${safeName}_${System.currentTimeMillis()}.mp4"
 
         val values = ContentValues().apply {
