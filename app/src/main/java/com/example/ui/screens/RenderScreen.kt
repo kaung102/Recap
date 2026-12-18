@@ -54,14 +54,17 @@ import com.example.data.local.ApiKeySettings
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
 import com.example.data.local.SyncMode
+import com.example.media.HardwareCodecHelper
 import com.example.media.VideoMetadataHelper
 import com.example.ui.RenderUiState
 import com.example.ui.components.DarkStudioCard
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.MyanmarSubtitleStyleSection
+import com.example.ui.components.RenderAudioPitchSection
 import com.example.ui.components.SegmentedToggle
 import com.example.ui.components.SuccessStatusPill
+import com.example.ui.components.ThumbnailExtractorSection
 import com.example.ui.components.TopStudioBar
 import com.example.ui.theme.SAMPLE_MYANMAR_SUBTITLE
 import com.example.ui.theme.CardSurfaceElevated
@@ -86,6 +89,11 @@ fun RenderScreen(
     onBack: () -> Unit,
     onUpdateSettings: (SyncMode, Boolean, Float) -> Unit,
     onUpdateSubtitleStyle: (String, Float, Boolean) -> Unit,
+    onUpdateAudioCodec: (Float, Float, String) -> Unit,
+    onExtractFrames: () -> Unit,
+    onExtractCustomFrame: (Long) -> Unit,
+    onSelectFrame: (Long) -> Unit,
+    onApplyThumbnail: (Long, Boolean) -> Unit,
     onStartRender: (Int?) -> Unit,
     onCancelRender: () -> Unit,
     onSaveToGallery: () -> Unit,
@@ -93,6 +101,7 @@ fun RenderScreen(
 ) {
     val context = LocalContext.current
     val syncMode = SyncMode.valueOf(project.syncMode)
+    val codecInfo = remember { HardwareCodecHelper.inspectDeviceEncoders() }
     var resolutionChoice by remember { mutableStateOf(0) } // 0=Original, 1=720p, 2=1080p
     val targetHeight = when (resolutionChoice) {
         1 -> 720
@@ -103,7 +112,10 @@ fun RenderScreen(
     val readyVoiceClips = segments.filter {
         it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists()
     }
-    val totalVoiceMs = readyVoiceClips.sumOf { it.voiceDurationMs }
+    val rawVoiceMs = readyVoiceClips.sumOf { it.voiceDurationMs }
+    val totalVoiceMs = (rawVoiceMs.toFloat() / settings.renderVoiceSpeed.coerceIn(0.75f, 1.45f)).toLong()
+    val hasVoxCpmClips = readyVoiceClips.any { it.voiceIdUsed == "voxcpm2" }
+    val audioFormatLabel = if (hasVoxCpmClips) "48 kHz AAC" else "24 kHz AAC"
     val previewSubtitleText = remember(segments) {
         segments.firstOrNull { it.translatedText.isNotBlank() }?.translatedText
             ?: segments.firstOrNull { it.sourceText.isNotBlank() }?.sourceText
@@ -157,9 +169,9 @@ fun RenderScreen(
                                     color = TextPrimary,
                                 )
                                 Text(
-                                    text = "Video clips automatically adjust to Voice Over duration using Media3 hardware codecs on your phone.",
+                                    text = "Media3 + MediaCodec • ${codecInfo.summaryLabel}",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = TextSecondary,
+                                    color = SuccessGreen,
                                 )
                             }
                         }
@@ -307,6 +319,31 @@ fun RenderScreen(
                     }
                 }
 
+                // Voice Speed & Pitch (SoundTouch / Sonic) + MediaCodec Encoder Selection
+                item {
+                    RenderAudioPitchSection(
+                        voiceSpeed = settings.renderVoiceSpeed,
+                        pitchSemitones = settings.renderVoicePitchSemitones,
+                        videoCodec = settings.renderVideoCodec,
+                        codecInfo = codecInfo,
+                        onUpdateAudioCodec = onUpdateAudioCodec,
+                    )
+                }
+
+                // Video Frame Extraction (Thumbnail Picker)
+                item {
+                    ThumbnailExtractorSection(
+                        durationMs = project.durationMs,
+                        frames = uiState.extractedFrames,
+                        selectedTimestampMs = uiState.selectedFrameTimestampMs,
+                        isExtracting = uiState.isExtractingFrames,
+                        onExtractFrames = onExtractFrames,
+                        onExtractCustomFrame = onExtractCustomFrame,
+                        onSelectFrame = onSelectFrame,
+                        onApplyThumbnail = onApplyThumbnail,
+                    )
+                }
+
                 // Timeline Summary & Render CTA
                 item {
                     DarkStudioCard {
@@ -333,7 +370,7 @@ fun RenderScreen(
                             Column {
                                 Text("Audio Format", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                                 Text(
-                                    "24 kHz Mono",
+                                    audioFormatLabel,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = SuccessGreen,
                                 )

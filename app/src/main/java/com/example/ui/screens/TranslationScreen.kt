@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,6 +73,7 @@ import com.example.data.local.TargetLanguage
 import com.example.data.local.TranslationMode
 import com.example.data.local.TranslationStyle
 import com.example.data.remote.GeminiModelOption
+import com.example.data.remote.GeminiTranslationService
 import com.example.media.VideoMetadataHelper
 import com.example.ui.TranslationUiState
 import com.example.ui.components.DarkStudioCard
@@ -106,7 +110,7 @@ fun TranslationScreen(
     onUpdateStyle: (TranslationStyle) -> Unit,
     onRefreshModels: () -> Unit,
     onStartAutoTranslate: () -> Unit,
-    onBuildManualPrompt: () -> String,
+    onBuildManualPrompt: (Int) -> String,
     onApplyManualJson: (String) -> Unit,
     onEditTranslatedText: (SegmentEntity, String) -> Unit,
     onClearMessages: () -> Unit,
@@ -115,6 +119,7 @@ fun TranslationScreen(
     var showModelDialog by remember { mutableStateOf(false) }
     var manualJsonInput by remember { mutableStateOf("") }
     var copiedNotice by remember { mutableStateOf(false) }
+    var selectedPartIndex by remember { mutableIntStateOf(0) }
     var editingSegment by remember { mutableStateOf<SegmentEntity?>(null) }
     var editedTranslation by remember { mutableStateOf("") }
 
@@ -137,6 +142,12 @@ fun TranslationScreen(
         ?: GeminiModelOption("auto", "Auto (အကောင်းဆုံး model ကို အလိုလို ရွေးမယ်)")
 
     val translatedCount = segments.count { it.translatedText.isNotBlank() }
+    val partSize = GeminiTranslationService.partSizeFor(style)
+    val totalParts = if (segments.isEmpty()) 1 else (segments.size + partSize - 1) / partSize
+    val safePartIndex = selectedPartIndex.coerceIn(0, totalParts - 1)
+    val partStartId = safePartIndex * partSize
+    val partEndId = ((safePartIndex + 1) * partSize - 1).coerceAtMost((segments.size - 1).coerceAtLeast(0))
+    val partLineCount = if (segments.isEmpty()) 0 else (partEndId - partStartId + 1)
 
     Scaffold(
         containerColor = ObsidianBg,
@@ -343,12 +354,99 @@ fun TranslationScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (totalParts > 1) {
+                                    "Part ${safePartIndex + 1} of $totalParts · IDs $partStartId–$partEndId ($partLineCount lines)"
+                                } else {
+                                    "All $partLineCount lines (IDs $partStartId–$partEndId)"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                            if (totalParts > 1) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    repeat(totalParts) { pIdx ->
+                                        val isSelected = pIdx == safePartIndex
+                                        val pStart = pIdx * partSize
+                                        val pEnd = ((pIdx + 1) * partSize).coerceAtMost(segments.size)
+                                        val pDone = segments.subList(pStart, pEnd).all { it.translatedText.isNotBlank() }
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = when {
+                                                isSelected -> EmberSoft
+                                                pDone -> SuccessGreenBg
+                                                else -> ObsidianBg
+                                            },
+                                            border = BorderStroke(
+                                                1.dp,
+                                                when {
+                                                    isSelected -> EmberRed
+                                                    pDone -> SuccessGreenBorder
+                                                    else -> SubtleBorder
+                                                }
+                                            ),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    selectedPartIndex = pIdx
+                                                    copiedNotice = false
+                                                }
+                                                .testTag("manual_part_chip_${pIdx + 1}"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                if (pDone) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = "Part completed",
+                                                        tint = SuccessGreen,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "Part ${pIdx + 1}",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = when {
+                                                        isSelected -> TextPrimary
+                                                        pDone -> SuccessGreen
+                                                        else -> TextSecondary
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (safePartIndex > 0 && !uiState.manualStoryNotesJson.isNullOrBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = "Story notes & last 5 lines from previous part included.",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SuccessGreen,
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(10.dp))
                             EmberGradientButton(
-                                text = if (copiedNotice) "Prompt Copied!" else "Copy Translation Prompt",
+                                text = when {
+                                    copiedNotice -> "Part ${safePartIndex + 1} Prompt Copied!"
+                                    totalParts > 1 -> "Copy Part ${safePartIndex + 1} Prompt"
+                                    else -> "Copy Translation Prompt"
+                                },
                                 icon = Icons.Rounded.ContentCopy,
+                                enabled = segments.isNotEmpty(),
                                 onClick = {
-                                    val prompt = onBuildManualPrompt()
+                                    val prompt = onBuildManualPrompt(safePartIndex)
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("Recap Prompt", prompt))
                                     copiedNotice = true

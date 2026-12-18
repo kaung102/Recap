@@ -18,6 +18,12 @@ import kotlinx.coroutines.flow.map
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "recap_settings")
 
+const val VOICE_ENGINE_NARA = "nara"
+const val VOICE_ENGINE_VOXCPM2 = "voxcpm2"
+const val DEFAULT_VOXCPM2_SERVER_URL = "https://openbmb-voxcpm-demo.hf.space"
+const val VIDEO_CODEC_H264 = "h264"
+const val VIDEO_CODEC_HEVC = "hevc"
+
 data class ApiKeySettings(
     val assemblyAiApiKey: String = "",
     val geminiApiKey: String = "",
@@ -26,9 +32,24 @@ data class ApiKeySettings(
     val subtitleFontId: String = MyanmarSubtitleFont.NOTO_SANS.id,
     val subtitleFontSizePx: Float = DEFAULT_SUBTITLE_FONT_SIZE_PX,
     val subtitleShowBackdrop: Boolean = DEFAULT_SUBTITLE_SHOW_BACKDROP,
+    val voiceEngine: String = VOICE_ENGINE_NARA,
+    val voxCpmServerUrl: String = DEFAULT_VOXCPM2_SERVER_URL,
+    val hfToken: String = "",
+    val voxCpmRefAudioPath: String = "",
+    val voxCpmRefAudioName: String = "",
+    val voxCpmControlInstruction: String = "",
+    val voxCpmPromptText: String = "",
+    val voxCpmUsePromptText: Boolean = false,
+    val voxCpmDenoise: Boolean = true,
+    val voxCpmCfgValue: Float = 2.0f,
+    val renderVoiceSpeed: Float = 1.0f,
+    val renderVoicePitchSemitones: Float = 0f,
+    val renderVideoCodec: String = VIDEO_CODEC_H264,
 ) {
     val hasAssemblyAiKey: Boolean get() = assemblyAiApiKey.isNotBlank()
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
+    val isVoxCpm2Selected: Boolean get() = voiceEngine == VOICE_ENGINE_VOXCPM2
+    val preferHevc: Boolean get() = renderVideoCodec == VIDEO_CODEC_HEVC
 }
 
 class SettingsRepository(private val context: Context) {
@@ -41,6 +62,19 @@ class SettingsRepository(private val context: Context) {
         val SUBTITLE_FONT_ID = stringPreferencesKey("subtitle_font_id")
         val SUBTITLE_FONT_SIZE_PX = floatPreferencesKey("subtitle_font_size_px")
         val SUBTITLE_SHOW_BACKDROP = booleanPreferencesKey("subtitle_show_backdrop")
+        val VOICE_ENGINE = stringPreferencesKey("voice_engine")
+        val VOXCPM_SERVER_URL = stringPreferencesKey("voxcpm_server_url")
+        val HF_TOKEN = stringPreferencesKey("hf_token")
+        val VOXCPM_REF_AUDIO_PATH = stringPreferencesKey("voxcpm_ref_audio_path")
+        val VOXCPM_REF_AUDIO_NAME = stringPreferencesKey("voxcpm_ref_audio_name")
+        val VOXCPM_CONTROL_INSTRUCTION = stringPreferencesKey("voxcpm_control_instruction")
+        val VOXCPM_PROMPT_TEXT = stringPreferencesKey("voxcpm_prompt_text")
+        val VOXCPM_USE_PROMPT_TEXT = booleanPreferencesKey("voxcpm_use_prompt_text")
+        val VOXCPM_DENOISE = booleanPreferencesKey("voxcpm_denoise")
+        val VOXCPM_CFG_VALUE = floatPreferencesKey("voxcpm_cfg_value")
+        val RENDER_VOICE_SPEED = floatPreferencesKey("render_voice_speed")
+        val RENDER_VOICE_PITCH = floatPreferencesKey("render_voice_pitch_semitones")
+        val RENDER_VIDEO_CODEC = stringPreferencesKey("render_video_codec")
     }
 
     val settingsFlow: Flow<ApiKeySettings> = context.settingsDataStore.data.map { prefs ->
@@ -57,6 +91,19 @@ class SettingsRepository(private val context: Context) {
             subtitleFontId = prefs[Keys.SUBTITLE_FONT_ID] ?: MyanmarSubtitleFont.NOTO_SANS.id,
             subtitleFontSizePx = prefs[Keys.SUBTITLE_FONT_SIZE_PX] ?: DEFAULT_SUBTITLE_FONT_SIZE_PX,
             subtitleShowBackdrop = prefs[Keys.SUBTITLE_SHOW_BACKDROP] ?: DEFAULT_SUBTITLE_SHOW_BACKDROP,
+            voiceEngine = prefs[Keys.VOICE_ENGINE] ?: VOICE_ENGINE_NARA,
+            voxCpmServerUrl = prefs[Keys.VOXCPM_SERVER_URL]?.trim().orEmpty().ifBlank { DEFAULT_VOXCPM2_SERVER_URL },
+            hfToken = prefs[Keys.HF_TOKEN].orEmpty().trim(),
+            voxCpmRefAudioPath = prefs[Keys.VOXCPM_REF_AUDIO_PATH].orEmpty(),
+            voxCpmRefAudioName = prefs[Keys.VOXCPM_REF_AUDIO_NAME].orEmpty(),
+            voxCpmControlInstruction = prefs[Keys.VOXCPM_CONTROL_INSTRUCTION].orEmpty(),
+            voxCpmPromptText = prefs[Keys.VOXCPM_PROMPT_TEXT].orEmpty(),
+            voxCpmUsePromptText = prefs[Keys.VOXCPM_USE_PROMPT_TEXT] ?: false,
+            voxCpmDenoise = prefs[Keys.VOXCPM_DENOISE] ?: true,
+            voxCpmCfgValue = prefs[Keys.VOXCPM_CFG_VALUE] ?: 2.0f,
+            renderVoiceSpeed = prefs[Keys.RENDER_VOICE_SPEED] ?: 1.0f,
+            renderVoicePitchSemitones = prefs[Keys.RENDER_VOICE_PITCH] ?: 0f,
+            renderVideoCodec = prefs[Keys.RENDER_VIDEO_CODEC] ?: VIDEO_CODEC_H264,
         )
     }
 
@@ -81,6 +128,51 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SUBTITLE_FONT_ID] = fontId
             prefs[Keys.SUBTITLE_FONT_SIZE_PX] = fontSizePx
             prefs[Keys.SUBTITLE_SHOW_BACKDROP] = showBackdrop
+        }
+    }
+
+    suspend fun saveVoiceEngine(engine: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.VOICE_ENGINE] = if (engine == VOICE_ENGINE_VOXCPM2) VOICE_ENGINE_VOXCPM2 else VOICE_ENGINE_NARA
+        }
+    }
+
+    suspend fun saveVoxCpmReferenceAudio(path: String, displayName: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.VOXCPM_REF_AUDIO_PATH] = path
+            prefs[Keys.VOXCPM_REF_AUDIO_NAME] = displayName
+        }
+    }
+
+    suspend fun saveVoxCpmConfig(
+        serverUrl: String,
+        hfToken: String,
+        controlInstruction: String,
+        promptText: String,
+        usePromptText: Boolean,
+        denoise: Boolean,
+        cfgValue: Float,
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.VOXCPM_SERVER_URL] = serverUrl.trim().trimEnd('/').ifBlank { DEFAULT_VOXCPM2_SERVER_URL }
+            prefs[Keys.HF_TOKEN] = hfToken.trim()
+            prefs[Keys.VOXCPM_CONTROL_INSTRUCTION] = controlInstruction
+            prefs[Keys.VOXCPM_PROMPT_TEXT] = promptText
+            prefs[Keys.VOXCPM_USE_PROMPT_TEXT] = usePromptText
+            prefs[Keys.VOXCPM_DENOISE] = denoise
+            prefs[Keys.VOXCPM_CFG_VALUE] = cfgValue.coerceIn(1.0f, 3.0f)
+        }
+    }
+
+    suspend fun saveRenderAudioCodec(
+        voiceSpeed: Float,
+        pitchSemitones: Float,
+        videoCodec: String,
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_VOICE_SPEED] = voiceSpeed.coerceIn(0.75f, 1.45f)
+            prefs[Keys.RENDER_VOICE_PITCH] = pitchSemitones.coerceIn(-5f, 5f)
+            prefs[Keys.RENDER_VIDEO_CODEC] = if (videoCodec == VIDEO_CODEC_HEVC) VIDEO_CODEC_HEVC else VIDEO_CODEC_H264
         }
     }
 

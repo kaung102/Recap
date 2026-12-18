@@ -1,0 +1,106 @@
+package com.example
+
+import com.example.data.local.DEFAULT_VOXCPM2_SERVER_URL
+import com.example.tts.VoxCpm2Client
+import com.example.tts.VoxCpm2Request
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class VoxCpm2ClientTest {
+
+    @Test
+    fun `normalizeBaseUrl handles blank trailing slashes and missing scheme`() {
+        assertEquals(DEFAULT_VOXCPM2_SERVER_URL, VoxCpm2Client.normalizeBaseUrl(""))
+        assertEquals("https://my-space.hf.space", VoxCpm2Client.normalizeBaseUrl("https://my-space.hf.space///"))
+        assertEquals("https://my-space.hf.space", VoxCpm2Client.normalizeBaseUrl("my-space.hf.space/"))
+    }
+
+    @Test
+    fun `buildGeneratePayloadV2 matches live OpenBMB VoxCPM2 schema`() {
+        val req = VoxCpm2Request(
+            text = "မင်္ဂလာပါ",
+            controlInstruction = "warm male narrator",
+            uploadedRefPath = "/tmp/gradio/abc/ref.wav",
+            usePromptText = true,
+            promptText = "နမူနာအသံ",
+            cfgValue = 2.4f,
+            doNormalize = false,
+            denoise = true,
+        )
+        val json = JSONObject(VoxCpm2Client.buildGeneratePayloadV2(req))
+        assertEquals("မင်္ဂလာပါ", json.getString("text_input"))
+        assertEquals("warm male narrator", json.getString("control_instruction"))
+        assertEquals("/tmp/gradio/abc/ref.wav", json.getJSONObject("reference_wav_path_input").getString("path"))
+        assertEquals("gradio.FileData", json.getJSONObject("reference_wav_path_input").getJSONObject("meta").getString("_type"))
+        assertTrue(json.getBoolean("use_prompt_text"))
+        assertEquals("နမူနာအသံ", json.getString("prompt_text_input"))
+        assertEquals(2.4, json.getDouble("cfg_value_input"), 0.05)
+        assertTrue(json.getBoolean("denoise"))
+    }
+
+    @Test
+    fun `buildGeneratePayloadV2 disables denoise and prompt text without reference file`() {
+        val req = VoxCpm2Request(
+            text = "စမ်းသပ်ချက်",
+            uploadedRefPath = null,
+            usePromptText = true,
+            promptText = "ignored",
+            denoise = true,
+        )
+        val json = JSONObject(VoxCpm2Client.buildGeneratePayloadV2(req))
+        assertTrue(json.isNull("reference_wav_path_input"))
+        assertFalse(json.getBoolean("use_prompt_text"))
+        assertEquals("", json.getString("prompt_text_input"))
+        assertFalse(json.getBoolean("denoise"))
+    }
+
+    @Test
+    fun `buildGeneratePayloadV1 creates 8 positional items`() {
+        val req = VoxCpm2Request(text = "Hello", cfgValue = 2.0f)
+        val data = JSONObject(VoxCpm2Client.buildGeneratePayloadV1(req)).getJSONArray("data")
+        assertEquals(8, data.length())
+        assertEquals("Hello", data.getString(0))
+        assertTrue(data.isNull(2))
+    }
+
+    @Test
+    fun `parseSseAudioUrl extracts direct url and path fallback`() {
+        val sseDirect = """
+            event: heartbeat
+            data: null
+
+            event: complete
+            data: [{"url":"https://openbmb-voxcpm-demo.hf.space/gradio_api/file=/tmp/out.wav","path":"/tmp/out.wav"}]
+        """.trimIndent()
+        assertEquals(
+            "https://openbmb-voxcpm-demo.hf.space/gradio_api/file=/tmp/out.wav",
+            VoxCpm2Client.parseSseAudioUrl(sseDirect, DEFAULT_VOXCPM2_SERVER_URL),
+        )
+
+        val ssePathOnly = """
+            event: complete
+            data: [{"path":"/tmp/generated.wav"}]
+        """.trimIndent()
+        assertEquals(
+            "https://openbmb-voxcpm-demo.hf.space/gradio_api/file=/tmp/generated.wav",
+            VoxCpm2Client.parseSseAudioUrl(ssePathOnly, "https://openbmb-voxcpm-demo.hf.space/"),
+        )
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun `parseSseAudioUrl throws readable error on ZeroGPU quota error`() {
+        val sseError = """
+            event: error
+            data: "You have exceeded your ZeroGPU quota"
+        """.trimIndent()
+        VoxCpm2Client.parseSseAudioUrl(sseError, DEFAULT_VOXCPM2_SERVER_URL)
+    }
+}

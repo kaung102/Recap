@@ -45,17 +45,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.net.Uri
+import com.example.data.local.ApiKeySettings
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
+import com.example.data.local.VOICE_ENGINE_NARA
+import com.example.data.local.VOICE_ENGINE_VOXCPM2
 import com.example.media.VideoMetadataHelper
 import com.example.tts.VoiceProfile
 import com.example.ui.VoiceOverUiState
 import com.example.ui.components.DarkStudioCard
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
+import com.example.ui.components.SegmentedToggle
 import com.example.ui.components.StatusPill
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
+import com.example.ui.components.VoxCpm2Section
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
@@ -75,12 +81,21 @@ import java.util.Locale
 fun VoiceOverScreen(
     project: ProjectEntity,
     segments: List<SegmentEntity>,
+    settings: ApiKeySettings,
     uiState: VoiceOverUiState,
     onBack: () -> Unit,
+    onChangeVoiceEngine: (String) -> Unit,
     onSelectVoice: (String) -> Unit,
     onDownloadVoice: (VoiceProfile) -> Unit,
     onPreviewVoice: (String) -> Unit,
     onSpeedChange: (Float) -> Unit,
+    onImportSampleUri: (Uri) -> Unit,
+    onStartRecordSample: () -> Unit,
+    onStopRecordSample: () -> Unit,
+    onClearSample: () -> Unit,
+    onSaveVoxCpmConfig: (String, String, String, String, Boolean, Boolean, Float) -> Unit,
+    onTestVoxCpm: () -> Unit,
+    onPreviewVoxCpm: () -> Unit,
     onGenerateAll: () -> Unit,
     onCancelGenerate: () -> Unit,
     onTogglePlaySegment: (String) -> Unit,
@@ -88,6 +103,7 @@ fun VoiceOverScreen(
 ) {
     val selectedVoiceInstalled = uiState.installedVoiceIds.contains(project.selectedVoiceId)
     val generatedCount = segments.count { it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() }
+    val isVoxCpm2 = settings.isVoxCpm2Selected
 
     Scaffold(
         containerColor = ObsidianBg,
@@ -112,6 +128,54 @@ fun VoiceOverScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                // Voice Engine Toggle (Nara Mini v1 Local | VoxCPM2 Voice Clone)
+                item {
+                    DarkStudioCard {
+                        Text(
+                            text = "Voice Engine",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Choose local Burmese ONNX voices or clone any voice with OpenBMB VoxCPM2.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        SegmentedToggle(
+                            options = listOf("Nara Mini v1", "VoxCPM2 Clone"),
+                            selectedIndex = if (isVoxCpm2) 1 else 0,
+                            onSelect = { idx ->
+                                onChangeVoiceEngine(
+                                    if (idx == 1) VOICE_ENGINE_VOXCPM2 else VOICE_ENGINE_NARA
+                                )
+                            },
+                            testTagPrefix = "voice_engine_toggle",
+                        )
+                    }
+                }
+
+                if (isVoxCpm2) {
+                    item {
+                        VoxCpm2Section(
+                            settings = settings,
+                            uiState = uiState,
+                            hasSegments = segments.isNotEmpty(),
+                            generatedCount = generatedCount,
+                            onImportSampleUri = onImportSampleUri,
+                            onStartRecordSample = onStartRecordSample,
+                            onStopRecordSample = onStopRecordSample,
+                            onClearSample = onClearSample,
+                            onTogglePlaySample = onTogglePlaySegment,
+                            onSaveConfig = onSaveVoxCpmConfig,
+                            onTestConnection = onTestVoxCpm,
+                            onPreviewVoxCpm = onPreviewVoxCpm,
+                            onGenerateAll = onGenerateAll,
+                            onCancelGenerate = onCancelGenerate,
+                        )
+                    }
+                } else {
                 // Nara Mini v1 Model Card
                 item {
                     DarkStudioCard(
@@ -390,6 +454,7 @@ fun VoiceOverScreen(
                             }
                         }
                     }
+                }
                 }
 
                 uiState.errorMessage?.let { err ->

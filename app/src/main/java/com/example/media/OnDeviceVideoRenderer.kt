@@ -17,9 +17,11 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
@@ -48,6 +50,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
+import kotlin.math.pow
 
 data class RenderSegmentTimeline(
     val segment: SegmentEntity,
@@ -71,11 +75,20 @@ class OnDeviceVideoRenderer(private val context: Context) {
     private var activeTransformer: Transformer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    companion object {
+        fun semitonesToPitchFactor(semitones: Float): Float {
+            val clamped = semitones.coerceIn(-5f, 5f)
+            return 2.0.pow(clamped / 12.0).toFloat().coerceIn(0.6f, 1.6f)
+        }
+    }
+
     fun buildSyncedTimeline(
         project: ProjectEntity,
         segments: List<SegmentEntity>,
         syncMode: SyncMode,
+        voiceSpeed: Float = 1.0f,
     ): List<RenderSegmentTimeline> {
+        val safeVoiceSpeed = voiceSpeed.coerceIn(0.75f, 1.45f)
         val validSegments = segments.filter {
             it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() && it.voiceDurationMs > 0L
         }
@@ -88,7 +101,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
             val origStart = seg.startMs.coerceIn(0L, project.durationMs.coerceAtLeast(seg.endMs))
             val origEnd = seg.endMs.coerceAtLeast(origStart + 500L)
             val origDurMs = (origEnd - origStart).coerceAtLeast(500L)
-            val audioDurMs = seg.voiceDurationMs.coerceAtLeast(400L)
+            val audioDurMs = (seg.voiceDurationMs.toFloat() / safeVoiceSpeed).toLong().coerceAtLeast(300L)
 
             val (clipStart, clipEnd, speed) = when (syncMode) {
                 SyncMode.SMART_SPEED -> {
@@ -140,10 +153,17 @@ class OnDeviceVideoRenderer(private val context: Context) {
         showSubtitleBackdrop: Boolean = DEFAULT_SUBTITLE_SHOW_BACKDROP,
         originalAudioVolume: Float,
         targetHeight: Int?,
+        voiceSpeed: Float = 1.0f,
+        voicePitchSemitones: Float = 0f,
+        preferHevc: Boolean = false,
         outputFile: File,
         onProgress: (RenderProgress) -> Unit,
     ): File = withContext(Dispatchers.Default) {
-        val timeline = buildSyncedTimeline(project, segments, syncMode)
+        val safeVoiceSpeed = voiceSpeed.coerceIn(0.75f, 1.45f)
+        val pitchFactor = semitonesToPitchFactor(voicePitchSemitones)
+        val useSonic = abs(safeVoiceSpeed - 1.0f) > 0.01f || abs(voicePitchSemitones) > 0.05f
+
+        val timeline = buildSyncedTimeline(project, segments, syncMode, safeVoiceSpeed)
         if (timeline.isEmpty()) {
             error("No generated voiceover audio files found. Generate Voice Over in Step 4 first.")
         }
@@ -159,7 +179,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
             Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
 
-        onProgress(RenderProgress(5, "Aligning video clips to voiceover duration..."))
+        onProgress(RenderProgress(5, "Aligning video clips & Sonic pitch/tempo..."))
 
         // Build synced video EditedMediaItemSequence and VoiceOver audio EditedMediaItemSequence
         val workDir = File(outputFile.parentFile ?: context.cacheDir, "render_tmp").apply { mkdirs() }
@@ -234,10 +254,24 @@ class OnDeviceVideoRenderer(private val context: Context) {
                 .build()
             videoItems.add(videoEdited)
 
-            // Voiceover WAV item (pad with silence WAV if effective video is slightly longer)
+            // Voiceover WAV item with optional Sonic/SoundTouch tempo & pitch shifting
             val voiceFile = File(slot.segment.voiceAudioPath)
+            val voiceProcessors = mutableListOf<AudioProcessor>()
+            if (useSonic) {
+                val sonic = SonicAudioProcessor().apply {
+                    setSpeed(safeVoiceSpeed)
+                    setPitch(pitchFactor)
+                }
+                voiceProcessors.add(sonic)
+            }
             voiceItems.add(
-                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(voiceFile))).build()
+                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(voiceFile)))
+                    .apply {
+                        if (voiceProcessors.isNotEmpty()) {
+                            setEffects(EffectsWrapper.build(voiceProcessors, emptyList()))
+                        }
+                    }
+                    .build()
             )
             val effectiveVideoUs = (vDurUs / slot.speedFactor).toLong()
             val gapMs = ((effectiveVideoUs - aDurUs) / 1000L)
@@ -261,10 +295,16 @@ class OnDeviceVideoRenderer(private val context: Context) {
         outputFile.parentFile?.mkdirs()
         if (outputFile.exists()) outputFile.delete()
 
-        onProgress(RenderProgress(10, "Encoding video & mixing audio on device..."))
+        onProgress(RenderProgress(10, "Encoding with MediaCodec hardware pipeline..."))
 
         try {
-            exportWithTransformer(composition, outputFile, onProgress)
+            exportWithTransformer(
+                composition = composition,
+                outputFile = outputFile,
+                targetHeight = targetHeight,
+                preferHevc = preferHevc,
+                onProgress = onProgress,
+            )
             outputFile
         } finally {
             workDir.deleteRecursively()
@@ -274,6 +314,8 @@ class OnDeviceVideoRenderer(private val context: Context) {
     private suspend fun exportWithTransformer(
         composition: Composition,
         outputFile: File,
+        targetHeight: Int?,
+        preferHevc: Boolean,
         onProgress: (RenderProgress) -> Unit,
     ) = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine<Unit> { cont ->
@@ -304,7 +346,17 @@ class OnDeviceVideoRenderer(private val context: Context) {
                 }
             }
 
+            val codecInfo = HardwareCodecHelper.inspectDeviceEncoders()
+            val useHevc = preferHevc && codecInfo.hevcEncoderName != null
+            val encoderFactory = HardwareCodecHelper.buildEncoderFactory(
+                context = context,
+                targetHeight = targetHeight,
+                preferHevc = useHevc,
+            )
             val transformer = Transformer.Builder(context)
+                .setVideoMimeType(if (useHevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
                 .addListener(listener)
                 .build()
             activeTransformer = transformer

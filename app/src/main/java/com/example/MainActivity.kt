@@ -331,7 +331,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     },
                     onRefreshModels = { viewModel.refreshGeminiModels(projectId) },
                     onStartAutoTranslate = { viewModel.startAutoTranslation(projectId) },
-                    onBuildManualPrompt = { viewModel.generateManualPrompt(proj, segments) },
+                    onBuildManualPrompt = { partIndex -> viewModel.generateManualPrompt(proj, segments, partIndex) },
                     onApplyManualJson = { raw -> viewModel.applyManualJson(projectId, raw) },
                     onEditTranslatedText = { seg, txt -> viewModel.updateSegmentTranslatedText(seg, txt) },
                     onClearMessages = { viewModel.clearTranslationMessages(projectId) },
@@ -354,21 +354,36 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     voiceSizes = voiceOverState.voiceSizes,
                     downloadProgress = voiceOverState.downloadProgress,
                     playingAudioPath = voiceOverState.playingAudioPath,
+                    isRecordingSample = voiceOverState.isRecordingSample,
+                    recordingSeconds = voiceOverState.recordingSeconds,
+                    isTestingVoxCpm = voiceOverState.isTestingVoxCpm,
                     errorMessage = perProjectVoice.errorMessage ?: voiceOverState.errorMessage,
                     infoMessage = perProjectVoice.infoMessage ?: voiceOverState.infoMessage,
                 )
                 VoiceOverScreen(
                     project = proj,
                     segments = segments,
+                    settings = settings,
                     uiState = mergedVoiceState,
                     onBack = {
+                        viewModel.stopRecordingVoxCpmSample()
                         viewModel.stopAudioPlayback()
                         navController.popBackStack()
                     },
+                    onChangeVoiceEngine = { engine -> viewModel.setVoiceEngine(engine) },
                     onSelectVoice = { id -> viewModel.selectVoiceProfile(proj, id) },
                     onDownloadVoice = { voice -> viewModel.downloadVoicePack(voice) },
                     onPreviewVoice = { id -> viewModel.previewVoiceSample(projectId, id, proj.voiceSpeed) },
                     onSpeedChange = { speed -> viewModel.updateVoiceSpeed(proj, speed) },
+                    onImportSampleUri = { uri -> viewModel.importVoxCpmReferenceSample(projectId, uri) },
+                    onStartRecordSample = { viewModel.startRecordingVoxCpmSample(projectId) },
+                    onStopRecordSample = { viewModel.stopRecordingVoxCpmSample() },
+                    onClearSample = { viewModel.clearVoxCpmReferenceSample() },
+                    onSaveVoxCpmConfig = { url, token, control, prompt, usePrompt, denoise, cfg ->
+                        viewModel.saveVoxCpmConfig(url, token, control, prompt, usePrompt, denoise, cfg)
+                    },
+                    onTestVoxCpm = { viewModel.testVoxCpmConnection(projectId) },
+                    onPreviewVoxCpm = { viewModel.previewVoxCpmVoice(projectId) },
                     onGenerateAll = { viewModel.generateAllVoiceOvers(projectId) },
                     onCancelGenerate = { viewModel.cancelVoiceGeneration(projectId) },
                     onTogglePlaySegment = { path -> viewModel.togglePlayAudio(path) },
@@ -398,6 +413,15 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     },
                     onUpdateSubtitleStyle = { fontId, fontPx, backdrop ->
                         viewModel.saveSubtitleStyle(fontId, fontPx, backdrop)
+                    },
+                    onUpdateAudioCodec = { speed, pitch, codec ->
+                        viewModel.saveRenderAudioCodec(speed, pitch, codec)
+                    },
+                    onExtractFrames = { viewModel.extractProjectThumbnailFrames(projectId) },
+                    onExtractCustomFrame = { ms -> viewModel.extractCustomThumbnailFrame(projectId, ms) },
+                    onSelectFrame = { ms -> viewModel.selectExtractedFrame(projectId, ms) },
+                    onApplyThumbnail = { ms, saveGallery ->
+                        viewModel.applyExtractedThumbnail(projectId, ms, saveGallery)
                     },
                     onStartRender = { targetHeight ->
                         viewModel.startOnDeviceRender(projectId, targetHeight)

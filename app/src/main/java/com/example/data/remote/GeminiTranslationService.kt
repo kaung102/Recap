@@ -13,6 +13,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class GeminiModelOption(
@@ -23,11 +24,29 @@ data class GeminiModelOption(
     val tierLabel: String = "Free",
 )
 
+data class TranslationBatchResult(
+    val translations: Map<Int, String>,
+    val notesJson: String? = null,
+    val isZeroBased: Boolean = true,
+)
+
 class GeminiTranslationService {
+
+    companion object {
+        const val DEFAULT_RETELL_PART_SIZE = 240
+        const val DEFAULT_TRANSLATE_PART_SIZE = 120
+        const val SUB_BATCH_FALLBACK_SIZE = 60
+        const val PREVIOUS_LINES_CONTEXT_COUNT = 5
+
+        fun partSizeFor(style: TranslationStyle): Int = when (style) {
+            TranslationStyle.RETELL -> DEFAULT_RETELL_PART_SIZE
+            TranslationStyle.TRANSLATE -> DEFAULT_TRANSLATE_PART_SIZE
+        }
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(240, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
@@ -102,43 +121,231 @@ class GeminiTranslationService {
             }
         }
 
+    fun buildPartPrompt(
+        segments: List<SegmentEntity>,
+        startIndexOffset: Int,
+        partNumber: Int,
+        totalParts: Int,
+        targetLanguage: TargetLanguage,
+        style: TranslationStyle,
+        previousTranslatedLines: List<Triple<Int, String, String>> = emptyList(),
+        storyNotesJson: String? = null,
+    ): String {
+        val count = segments.size
+        val firstId = startIndexOffset
+        val lastId = startIndexOffset + count - 1
+        val isRetell = style == TranslationStyle.RETELL
+        val isMyanmar = targetLanguage == TargetLanguage.MYANMAR
+
+        return buildString {
+            appendLine(if (isRetell) "Translation.  Retell" else "Translation.  Subtitle")
+            if (totalParts > 1) {
+                appendLine(
+                    "This is PART $partNumber of $totalParts of a longer story. " +
+                        "You translate ONLY the lines listed under LINES " +
+                        "(IDs $firstId to $lastId, exactly $count lines). " +
+                        "Output EXACTLY those IDs, nothing else."
+                )
+            } else {
+                appendLine(
+                    "You translate ALL lines listed under LINES " +
+                        "(IDs $firstId to $lastId, exactly $count lines). " +
+                        "Output EXACTLY those IDs, nothing else."
+                )
+            }
+            appendLine()
+
+            if (isRetell) {
+                if (isMyanmar) {
+                    appendLine(
+                        "You have watched this whole drama. Now you are telling it to a close friend, " +
+                            "SCENE BY SCENE from the beginning, in SPOKEN Burmese, like a YouTube recap narrator. " +
+                            "You are NOT translating line by line. You already know the whole story, so you can explain WHY people do things."
+                    )
+                } else {
+                    appendLine(
+                        "You have watched this whole drama. Now you are telling it to a close friend, " +
+                            "SCENE BY SCENE from the beginning, in SPOKEN Thai, like a YouTube recap narrator. " +
+                            "You are NOT translating line by line. You already know the whole story, so you can explain WHY people do things."
+                    )
+                }
+            } else {
+                appendLine(
+                    "You are translating movie/drama subtitles faithfully and naturally into spoken ${targetLanguage.displayName}. " +
+                        "Keep meanings accurate, natural, and speakable within each line's Duration."
+                )
+            }
+            appendLine()
+
+            // SCRIPT RULE
+            if (isMyanmar) {
+                appendLine("SCRIPT RULE (HARD rule)")
+                appendLine("- Myanmar script ONLY. If even ONE letter is not Myanmar script,")
+                appendLine("  the line is REJECTED. No English, Korean, Chinese (Han), Thai or")
+                appendLine("  Devanagari characters, no letters from any other script, no romanization.")
+                appendLine("- Names, places and foreign words are written in Burmese script, spelled the same way in all lines.")
+                appendLine("- English words, brands and acronyms (CEO, DNA, VIP, ...) are written in Burmese")
+                appendLine("  script BY SOUND, letter by letter — CEO -> စီအီးအို, DNA -> ဒီအန်အေ.")
+                appendLine("  Brands too: iPhone -> အိုင်ဖုန်း, Google -> ဂူဂဲလ်, YouTube -> ယူကျူ့ပ်.")
+                appendLine("  NEVER keep Latin letters, not even for a famous name.")
+                appendLine("- Numbers, years, money and units: Write numbers with Burmese digits ၀-၉ or in Burmese words — never ASCII 0-9.")
+            } else {
+                appendLine("SCRIPT RULE (HARD rule)")
+                appendLine("- Thai script ONLY. No English, Korean, Chinese (Han), Burmese or Devanagari characters, no romanization.")
+                appendLine("- Names, places and foreign words are written in Thai script, spelled the same way in all lines.")
+                appendLine("- English words, brands and acronyms (CEO, DNA, VIP, ...) are written in Thai script BY SOUND. NEVER keep Latin letters.")
+                appendLine("- Numbers, years, money and units: Write numbers naturally in Thai words or Thai numerals — never leave stray ASCII words.")
+            }
+            appendLine()
+
+            if (isRetell) {
+                // BEFORE RETELLING
+                appendLine("BEFORE RETELLING, do this analysis silently:")
+                appendLine("1. Read ALL lines first to last.")
+                appendLine("2. Split the story into scenes.")
+                appendLine("3. For each scene work out: who is there, how they are related, what each one wants, and WHY they act the way they do (the motive, the background, what happened before). Use ONLY what the subtitles and story show.")
+                appendLine("4. The subtitles come from speech recognition: words are split by spaces, some are cut or misheard. Fix obvious mistakes using the story.")
+                appendLine("Do NOT output the analysis. Output only the JSON.")
+                appendLine()
+
+                // HOW TO RETELL
+                appendLine("HOW TO RETELL")
+                if (isMyanmar) {
+                    appendLine("1. You are ONE narrator talking to a friend. Third person for narration (names, သူ, သူမ). A character's inner thoughts also become narration.")
+                    appendLine("2. Everyday spoken Burmese (တယ်၊ ပါတယ်၊ ပေါ့၊ လေ). NEVER book style (သည်၊ ၏၊ ၍). It must sound natural when read aloud.")
+                    appendLine("3. EXPLAIN THE WHY: when a character does or says something, tell the reason in your own words (the fear, the plan, the history between them). At the start of a new scene, set up the situation in a few words (who, where, what is going on). Only use facts the story shows. NEVER invent background, relationships, or events the subtitles do not support.")
+                    appendLine("4. DIALOGUE: do not report every sentence with '…လို့ ပြောတယ်' / '…တဲ့'. Narrate events yourself. Put only important, dramatic or funny sentences in as DIRECT speech, short, without a speech tag. Name the speaker only when it would be unclear. Never end lines with '…လို့ ပြောတယ်' as a habit.")
+                    appendLine("5. NO SPOILERS: you may use your knowledge of later events only to explain reasons. Do NOT tell later events early.")
+                    appendLine("6. FLOW: lines are played one after another as one continuous voice. When a sentence or explanation continues into the next ID, end the line with a connecting ending (…ပြီး, …တော့, …လို့, …ပေမယ့်, …ရင်) and let the next line continue it. Do not start every line like a brand new sentence.")
+                    appendLine("7. ORDER: story order stays exactly as in the input. Meaning must not jump ahead or fall behind. Content may only flow into the NEXT ID.")
+                    appendLine("8. KEEP THE FACTS: roles exactly as in the source (少爷 = young master / သခင်လေး). Do not guess gender or invent relationships. Keep the tense: finished stays past, future stays future.")
+                    appendLine("9. LENGTH: each ID has a Duration. Its Burmese must be speakable in that time, about 3.0 syllables per second. Put the explanation (the WHY) in IDs with a longer Duration. Duration 0.5s or less: only 1-2 short syllables; if the meaning cannot fit, give only the part that belongs to this ID and let the neighbouring ID carry the rest. Never cram a long explanation into a short slot.")
+                } else {
+                    appendLine("1. You are ONE narrator talking to a friend. Third person for narration. A character's inner thoughts also become narration.")
+                    appendLine("2. Everyday spoken Thai. Avoid stiff written/formal style. It must sound natural when read aloud.")
+                    appendLine("3. EXPLAIN THE WHY using only facts shown in the story. Never invent background, relationships, or events.")
+                    appendLine("4. DIALOGUE: do not report every sentence with repetitive 'he said / she said'. Narrate events yourself and keep only dramatic or funny lines short and direct.")
+                    appendLine("5. NO SPOILERS: do NOT tell later events early.")
+                    appendLine("6. FLOW: lines play sequentially as one continuous voice. Connect smoothly into the next ID when a sentence continues.")
+                    appendLine("7. ORDER: keep story order exact. Content may only flow into the NEXT ID.")
+                    appendLine("8. KEEP THE FACTS: keep character roles, gender, and tense faithful to the source.")
+                    appendLine("9. LENGTH: each ID has a Duration. Fit speech naturally to that duration (roughly 3 syllables per second). Duration 0.5s or less: keep very short (1-2 syllables).")
+                }
+                appendLine()
+            } else {
+                appendLine("HOW TO TRANSLATE")
+                if (isMyanmar) {
+                    appendLine("1. Translate faithfully into natural, everyday spoken Burmese (တယ်၊ ပါတယ်၊ ပေါ့၊ လေ) — avoid stiff book style (သည်၊ ၏၊ ၍) unless the scene explicitly demands formal speech.")
+                } else {
+                    appendLine("1. Translate faithfully into natural, everyday spoken Thai suitable for subtitles and voiceover.")
+                }
+                appendLine("2. Fix obvious speech-recognition typos/cuts using the surrounding story context.")
+                appendLine("3. Keep exact character roles, names, relationships, and tense faithful to the source.")
+                appendLine("4. LENGTH: fit each ID's Duration (~3.0 syllables per second). Duration 0.5s or less: only 1-2 short syllables.")
+                appendLine("5. Keep story order exact; do not merge two IDs into one or skip any ID.")
+                appendLine()
+            }
+
+            // PUNCTUATION
+            appendLine("PUNCTUATION (important for the voice)")
+            appendLine("- Each line is read aloud by a text-to-speech voice as a separate clip.")
+            if (isMyanmar) {
+                appendLine("- If a sentence CONTINUES into the next ID, end the line with NO punctuation at all (no ၊ and no ။). Just stop after the connecting ending.")
+                appendLine("- Use '။' ONLY when the sentence really ends in this ID.")
+                appendLine("- ONE sentence per ID at most: never put '။' in the middle of a line.")
+                appendLine("- Use '၊' very rarely. Write each line as one smooth breath. Never put '၊' after a short phrase (1-4 words).")
+            } else {
+                appendLine("- Keep each line as one smooth breath without unnecessary punctuation.")
+                appendLine("- Avoid cramming multiple separate sentences into one ID.")
+            }
+            appendLine()
+
+            // Continuation block for Part 2..Y
+            if (partNumber > 1) {
+                appendLine("CONTINUE THE STORY")
+                appendLine(
+                    "This is NOT the beginning — it is PART $partNumber of $totalParts. " +
+                        "Continue seamlessly from the previous part using the exact same narrator tone, character names, roles, and ${if (isMyanmar) "Burmese" else "Thai"} spellings."
+                )
+                if (!storyNotesJson.isNullOrBlank()) {
+                    appendLine()
+                    appendLine("STORY NOTES FROM PREVIOUS PART (keep names/roles/glossary consistent, and update with any new characters/terms):")
+                    appendLine(storyNotesJson.trim())
+                }
+                if (previousTranslatedLines.isNotEmpty()) {
+                    appendLine()
+                    appendLine("PREVIOUS LINES (read-only context — DO NOT include these IDs in your output):")
+                    previousTranslatedLines.takeLast(PREVIOUS_LINES_CONTEXT_COUNT).forEach { (prevId, prevSrc, prevTrans) ->
+                        appendLine("ID: $prevId | Source: \"${escapeLineText(prevSrc)}\" | Translated: \"${escapeLineText(prevTrans)}\"")
+                    }
+                }
+                appendLine()
+            }
+
+            // STRICT RULES
+            appendLine("STRICT RULES")
+            appendLine("- EXACTLY one output item per input ID. Same IDs, same order, same count.")
+            appendLine("- Do NOT put two IDs' content into one line. Do NOT skip any ID.")
+            appendLine("- Do NOT leave any line empty. Do NOT repeat the same words in two lines.")
+            appendLine("- Each ID contains only the part of the story that belongs to its own time slot.")
+            appendLine("- No notes, no markdown, no code fences.")
+            appendLine()
+
+            // SELF-CHECK
+            appendLine("SELF-CHECK BEFORE YOU ANSWER (silently)")
+            appendLine("1. The number of items equals $count (N = $count). First ID = $firstId, last ID = $lastId. No ID missing or repeated; no ID outside the range.")
+            appendLine("2. The first ID and the last ID match the input. No ID missing, none repeated.")
+            if (isMyanmar) {
+                appendLine("3. No English / Korean / Chinese / Thai characters anywhere in any text, and no ASCII digits 0-9 (use ၀-၉ or Burmese words).")
+                appendLine("4. No book style (သည်၊ ၏၊ ၍) and no '။' in the middle of a line.")
+            } else {
+                appendLine("3. No English / Korean / Chinese / Burmese characters anywhere in any text.")
+            }
+            appendLine("5. Output is strictly valid JSON matching the schema below.")
+            appendLine()
+
+            // OUTPUT SCHEMA
+            val langKey = if (isMyanmar) "burmese" else "thai"
+            appendLine("OUTPUT (valid JSON only, no markdown fences, no commentary):")
+            appendLine(
+                """{"notes":{"summary":"...","characters":[{"name":"...","role":"...","speech":"..."}],"glossary":[{"source":"...","$langKey":"..."}]},"translations":[{"id":$firstId,"text":"..."}]}"""
+            )
+            appendLine()
+
+            // LINES
+            appendLine("LINES:")
+            segments.forEachIndexed { localIdx, seg ->
+                val id = startIndexOffset + localIdx
+                val durationSec = ((seg.endMs - seg.startMs).coerceAtLeast(100L)) / 1000.0
+                val formattedDuration = String.format(Locale.US, "%.1fs", durationSec)
+                appendLine("ID: $id | Duration: $formattedDuration | Text: \"${escapeLineText(seg.sourceText)}\"")
+            }
+        }
+    }
+
     fun buildManualPrompt(
         segments: List<SegmentEntity>,
         targetLanguage: TargetLanguage,
         style: TranslationStyle,
+        partIndex: Int = 0,
+        partSize: Int = partSizeFor(style),
+        previousTranslatedLines: List<Triple<Int, String, String>> = emptyList(),
+        storyNotesJson: String? = null,
     ): String {
-        val styleInstruction = when (style) {
-            TranslationStyle.TRANSLATE ->
-                "Translate each line faithfully and naturally into ${targetLanguage.displayName}. Keep meanings accurate and concise for subtitles."
-            TranslationStyle.RETELL ->
-                if (targetLanguage == TargetLanguage.MYANMAR) {
-                    "Rewrite and retell each segment as an engaging, natural spoken Burmese movie recap narration (ရုပ်ရှင်ဇာတ်လမ်းပြန်ပြောဟန်). Keep sentences vivid, conversational, easy to read aloud for TTS voiceover, and concise enough to match the scene pacing."
-                } else {
-                    "Rewrite and retell each segment as an engaging, natural spoken ${targetLanguage.displayName} movie recap narration suitable for TTS voiceover."
-                }
-        }
-
-        val itemsArray = JSONArray()
-        segments.forEachIndexed { idx, seg ->
-            itemsArray.put(
-                JSONObject().apply {
-                    put("index", idx + 1)
-                    put("text", seg.sourceText)
-                }
-            )
-        }
-
-        return buildString {
-            appendLine("You are an expert movie recap translator and scriptwriter.")
-            appendLine(styleInstruction)
-            appendLine()
-            appendLine("Return ONLY a valid JSON object with this exact shape:")
-            appendLine("{\"items\": [{\"index\": 1, \"translated\": \"...\"}]}")
-            appendLine("Keep the exact same index numbers and return one item per input segment.")
-            appendLine()
-            appendLine("INPUT_SEGMENTS:")
-            append(itemsArray.toString(2))
-        }
+        if (segments.isEmpty()) return ""
+        val parts = segments.chunked(partSize.coerceAtLeast(1))
+        val safeIdx = partIndex.coerceIn(0, parts.lastIndex)
+        val offset = safeIdx * partSize.coerceAtLeast(1)
+        return buildPartPrompt(
+            segments = parts[safeIdx],
+            startIndexOffset = offset,
+            partNumber = safeIdx + 1,
+            totalParts = parts.size,
+            targetLanguage = targetLanguage,
+            style = style,
+            previousTranslatedLines = previousTranslatedLines,
+            storyNotesJson = storyNotesJson,
+        )
     }
 
     suspend fun translateBatch(
@@ -149,20 +356,33 @@ class GeminiTranslationService {
         style: TranslationStyle,
         selectedModelId: String,
         availableModels: List<GeminiModelOption>,
-    ): Map<Int, String> = withContext(Dispatchers.IO) {
+        partNumber: Int = 1,
+        totalParts: Int = 1,
+        previousTranslatedLines: List<Triple<Int, String, String>> = emptyList(),
+        storyNotesJson: String? = null,
+    ): TranslationBatchResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) error("Please enter your GEMINI_API_KEY in Settings first.")
 
         val candidateModels = resolveCandidateModels(selectedModelId, availableModels)
-        val promptText = buildBatchPrompt(segments, startIndexOffset, targetLanguage, style)
+        val promptText = buildPartPrompt(
+            segments = segments,
+            startIndexOffset = startIndexOffset,
+            partNumber = partNumber,
+            totalParts = totalParts,
+            targetLanguage = targetLanguage,
+            style = style,
+            previousTranslatedLines = previousTranslatedLines,
+            storyNotesJson = storyNotesJson,
+        )
 
         var lastError: Throwable? = null
         for (modelId in candidateModels) {
             currentCoroutineContext().ensureActive()
             try {
                 val rawResponse = callGenerateContent(cleanKey, modelId, promptText)
-                val parsed = parseTranslatedJson(rawResponse, startIndexOffset, segments.size)
-                if (parsed.isNotEmpty()) {
+                val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
+                if (parsed.translations.isNotEmpty()) {
                     return@withContext parsed
                 }
                 lastError = IllegalStateException("Model $modelId returned empty translations.")
@@ -209,42 +429,6 @@ class GeminiTranslationService {
             if (!ordered.contains(id) && !id.contains("pro")) ordered.add(id)
         }
         return if (ordered.isNotEmpty()) ordered else listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
-    }
-
-    private fun buildBatchPrompt(
-        segments: List<SegmentEntity>,
-        startIndexOffset: Int,
-        targetLanguage: TargetLanguage,
-        style: TranslationStyle,
-    ): String {
-        val styleDesc = when (style) {
-            TranslationStyle.TRANSLATE ->
-                "Translate each line faithfully and naturally into ${targetLanguage.displayName}."
-            TranslationStyle.RETELL ->
-                if (targetLanguage == TargetLanguage.MYANMAR) {
-                    "Retell each segment as a vivid, natural spoken Burmese movie-recap narration (ရုပ်ရှင်ဇာတ်လမ်းပြန်ပြောဟန်) optimized for TTS voiceover."
-                } else {
-                    "Retell each segment as an engaging, natural spoken ${targetLanguage.displayName} movie-recap narration optimized for TTS voiceover."
-                }
-        }
-
-        val inputArr = JSONArray()
-        segments.forEachIndexed { localIdx, seg ->
-            inputArr.put(
-                JSONObject().apply {
-                    put("index", startIndexOffset + localIdx + 1)
-                    put("text", seg.sourceText)
-                }
-            )
-        }
-
-        return buildString {
-            appendLine(styleDesc)
-            appendLine("Output ONLY valid JSON matching {\"items\": [{\"index\": <number>, \"translated\": \"<string>\"}]}.")
-            appendLine("Preserve every index number 1-to-1.")
-            appendLine()
-            append(inputArr.toString())
-        }
     }
 
     private fun callGenerateContent(apiKey: String, modelId: String, prompt: String): String {
@@ -295,33 +479,46 @@ class GeminiTranslationService {
         }
     }
 
-    fun parseTranslatedJson(
+    fun parseTranslationResponse(
         rawInput: String,
         expectedStartIndex: Int = 0,
         expectedCount: Int = Int.MAX_VALUE,
-    ): Map<Int, String> {
-        var cleaned = rawInput.trim()
-        if (cleaned.startsWith("```")) {
-            cleaned = cleaned
-                .removePrefix("```json")
-                .removePrefix("```JSON")
-                .removePrefix("```")
-                .removeSuffix("```")
-                .trim()
-        }
-
+    ): TranslationBatchResult {
+        val cleaned = extractJsonPayload(rawInput)
         val result = mutableMapOf<Int, String>()
+        var notesJson: String? = null
+        var sawIdField = false
+        var sawLegacyIndexField = false
 
         if (cleaned.startsWith("{")) {
             val obj = JSONObject(cleaned)
-            val items = obj.optJSONArray("items")
-                ?: obj.optJSONArray("translations")
+            val notesObj = obj.optJSONObject("notes")
+            if (notesObj != null && notesObj.length() > 0) {
+                notesJson = notesObj.toString()
+            } else {
+                val notesStr = obj.optString("notes").trim()
+                if (notesStr.isNotBlank() && notesStr != "null") {
+                    notesJson = notesStr
+                }
+            }
+
+            val items = obj.optJSONArray("translations")
+                ?: obj.optJSONArray("items")
                 ?: obj.optJSONArray("segments")
             if (items != null) {
-                parseJsonArray(items, result, expectedStartIndex)
-                return result
+                val (hasId, hasLegacyIdx) = parseJsonArray(items, result, expectedStartIndex, expectedCount)
+                sawIdField = hasId
+                sawLegacyIndexField = hasLegacyIdx
+                val zeroBased = when {
+                    sawIdField -> true
+                    result.containsKey(0) -> true
+                    sawLegacyIndexField && !result.containsKey(0) -> false
+                    else -> obj.has("translations")
+                }
+                return TranslationBatchResult(result, notesJson, zeroBased)
             }
-            // Handle {"1": "...", "2": "..."} map format
+
+            // Handle {"0": "...", "1": "..."} or {"1": "...", "2": "..."} map format
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
@@ -331,14 +528,60 @@ class GeminiTranslationService {
                     result[idx] = value
                 }
             }
-            return result
+            val zeroBased = result.containsKey(0) || (result.keys.any { it >= expectedStartIndex && expectedStartIndex > 0 })
+            return TranslationBatchResult(result, notesJson, zeroBased)
         }
 
         if (cleaned.startsWith("[")) {
             val arr = JSONArray(cleaned)
-            parseJsonArray(arr, result, expectedStartIndex, expectedCount)
+            val (hasId, hasLegacyIdx) = parseJsonArray(arr, result, expectedStartIndex, expectedCount)
+            val zeroBased = when {
+                sawIdField || hasId -> true
+                result.containsKey(0) -> true
+                hasLegacyIdx -> false
+                else -> true
+            }
+            return TranslationBatchResult(result, null, zeroBased)
         }
-        return result
+
+        return TranslationBatchResult(result, notesJson, true)
+    }
+
+    fun parseTranslatedJson(
+        rawInput: String,
+        expectedStartIndex: Int = 0,
+        expectedCount: Int = Int.MAX_VALUE,
+    ): Map<Int, String> = parseTranslationResponse(rawInput, expectedStartIndex, expectedCount).translations
+
+    private fun extractJsonPayload(rawInput: String): String {
+        var cleaned = rawInput.trim()
+        if (cleaned.startsWith("```")) {
+            val firstNewline = cleaned.indexOf('\n')
+            cleaned = if (firstNewline != -1) {
+                cleaned.substring(firstNewline + 1)
+            } else {
+                cleaned.removePrefix("```json").removePrefix("```JSON").removePrefix("```")
+            }
+            val closingFence = cleaned.lastIndexOf("```")
+            if (closingFence != -1) {
+                cleaned = cleaned.substring(0, closingFence)
+            }
+            cleaned = cleaned.trim()
+        }
+        if (cleaned.startsWith("{") || cleaned.startsWith("[")) {
+            return cleaned
+        }
+        val firstBrace = cleaned.indexOf('{')
+        val lastBrace = cleaned.lastIndexOf('}')
+        if (firstBrace != -1 && lastBrace > firstBrace) {
+            return cleaned.substring(firstBrace, lastBrace + 1).trim()
+        }
+        val firstBracket = cleaned.indexOf('[')
+        val lastBracket = cleaned.lastIndexOf(']')
+        if (firstBracket != -1 && lastBracket > firstBracket) {
+            return cleaned.substring(firstBracket, lastBracket + 1).trim()
+        }
+        return cleaned
     }
 
     private fun parseJsonArray(
@@ -346,18 +589,26 @@ class GeminiTranslationService {
         out: MutableMap<Int, String>,
         expectedStartIndex: Int,
         expectedCount: Int = Int.MAX_VALUE,
-    ) {
+    ): Pair<Boolean, Boolean> {
+        var sawIdField = false
+        var sawLegacyIndexField = false
         for (i in 0 until arr.length()) {
             val elem = arr.opt(i)
             when (elem) {
                 is JSONObject -> {
                     val idx = when {
-                        elem.has("index") -> elem.optInt("index", expectedStartIndex + i + 1)
-                        elem.has("id") -> elem.optInt("id", expectedStartIndex + i + 1)
-                        else -> expectedStartIndex + i + 1
+                        elem.has("id") -> {
+                            sawIdField = true
+                            elem.optInt("id", expectedStartIndex + i)
+                        }
+                        elem.has("index") -> {
+                            sawLegacyIndexField = true
+                            elem.optInt("index", expectedStartIndex + i + 1)
+                        }
+                        else -> expectedStartIndex + i
                     }
-                    val text = elem.optString("translated")
-                        .ifBlank { elem.optString("text") }
+                    val text = elem.optString("text")
+                        .ifBlank { elem.optString("translated") }
                         .ifBlank { elem.optString("translation") }
                         .trim()
                     if (text.isNotBlank()) {
@@ -366,10 +617,18 @@ class GeminiTranslationService {
                 }
                 is String -> {
                     if (i < expectedCount && elem.isNotBlank()) {
-                        out[expectedStartIndex + i + 1] = elem.trim()
+                        out[expectedStartIndex + i] = elem.trim()
                     }
                 }
             }
         }
+        return Pair(sawIdField, sawLegacyIndexField)
     }
+
+    private fun escapeLineText(raw: String): String = raw
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\"", "'")
+        .replace(Regex("\\s+"), " ")
+        .trim()
 }
