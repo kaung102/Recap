@@ -105,34 +105,60 @@ class AssemblyAiService {
         betterMode: Boolean,
         onStatusUpdate: (String) -> Unit,
     ): List<TranscribedSegment> = withContext(Dispatchers.IO) {
-        val payload = JSONObject().apply {
-            put("audio_url", uploadUrl)
-            put("punctuate", true)
-            put("format_text", true)
-            if (betterMode) {
-                put("speech_model", "best")
-            }
-            if (sourceLanguage == "auto" || sourceLanguage.isBlank()) {
-                put("language_detection", true)
-            } else {
-                put("language_code", sourceLanguage)
-            }
+        val candidateModels: List<List<String>?> = if (betterMode) {
+            listOf(
+                listOf("universal-3-5-pro", "universal-2"),
+                listOf("universal-2"),
+                null,
+            )
+        } else {
+            listOf(
+                listOf("universal-2"),
+                listOf("universal-3-5-pro", "universal-2"),
+                null,
+            )
         }
 
-        val createRequest = Request.Builder()
-            .url("https://api.assemblyai.com/v2/transcript")
-            .header("Authorization", apiKey.trim())
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        val transcriptId = client.newCall(createRequest).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val errMsg = runCatching { JSONObject(raw).optString("error") }.getOrNull()
-                error("Transcription start failed (${response.code}): ${errMsg.orEmpty().ifBlank { raw }}")
+        var createdTranscriptId: String? = null
+        var lastError: String? = null
+        for (models in candidateModels) {
+            val payload = JSONObject().apply {
+                put("audio_url", uploadUrl)
+                put("punctuate", true)
+                put("format_text", true)
+                if (models != null) {
+                    put("speech_models", JSONArray(models))
+                }
+                if (sourceLanguage == "auto" || sourceLanguage.isBlank()) {
+                    put("language_detection", true)
+                } else {
+                    put("language_code", sourceLanguage)
+                }
             }
-            JSONObject(raw).getString("id")
+
+            val createRequest = Request.Builder()
+                .url("https://api.assemblyai.com/v2/transcript")
+                .header("Authorization", apiKey.trim())
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            client.newCall(createRequest).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    createdTranscriptId = JSONObject(raw).getString("id")
+                } else {
+                    val errMsg = runCatching { JSONObject(raw).optString("error") }.getOrNull()
+                    val cleanErr = errMsg.orEmpty().ifBlank { raw }
+                    lastError = "Transcription start failed (${response.code}): $cleanErr"
+                    // Only retry with next model list if error relates to model selection
+                    if (response.code != 400 || !cleanErr.contains("model", ignoreCase = true)) {
+                        error(lastError!!)
+                    }
+                }
+            }
+            if (createdTranscriptId != null) break
         }
+        val transcriptId = createdTranscriptId ?: error(lastError ?: "Transcription start failed.")
 
         // Poll until completed
         var completedJson: JSONObject? = null
