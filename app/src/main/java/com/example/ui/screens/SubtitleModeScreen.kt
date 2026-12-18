@@ -38,13 +38,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,23 +51,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.ApiKeySettings
 import com.example.data.local.ProjectEntity
 import com.example.media.VideoMetadataHelper
 import com.example.ui.SubtitleModeUiState
 import com.example.ui.components.DarkStudioCard
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
-import com.example.ui.components.SegmentedToggle
+import com.example.ui.components.MyanmarSubtitleStyleSection
 import com.example.ui.components.TopStudioBar
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.SAMPLE_MYANMAR_SUBTITLE
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.SuccessGreenBg
 import com.example.ui.theme.SuccessGreenBorder
-import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
@@ -79,21 +77,18 @@ fun SubtitleModeScreen(
     uiState: SubtitleModeUiState,
     projects: List<ProjectEntity>,
     segmentCounts: Map<Long, Int>,
+    settings: ApiKeySettings,
     onBack: () -> Unit,
     onPickVideo: (Uri) -> Unit,
     onPickSrtFile: (Uri) -> Unit,
     onImportFromProject: (ProjectEntity) -> Unit,
-    onBurnSubtitles: (fontSizePx: Float, showBackdrop: Boolean) -> Unit,
+    onUpdateSubtitleStyle: (String, Float, Boolean) -> Unit,
+    onBurnSubtitles: (fontId: String, fontSizePx: Float, showBackdrop: Boolean) -> Unit,
     onClearMessages: () -> Unit,
 ) {
-    var fontSizeTier by remember { mutableIntStateOf(1) } // 0=Small, 1=Medium, 2=Large
-    var showBackdrop by remember { mutableStateOf(true) }
     var showProjectPicker by remember { mutableStateOf(false) }
-
-    val fontSizePx = when (fontSizeTier) {
-        0 -> 36f
-        1 -> 46f
-        else -> 58f
+    val previewSubtitleText = remember(uiState.cues) {
+        uiState.cues.firstOrNull()?.text ?: SAMPLE_MYANMAR_SUBTITLE
     }
 
     val videoPicker = rememberLauncherForActivityResult(
@@ -304,40 +299,33 @@ fun SubtitleModeScreen(
                             color = TextPrimary,
                         )
                         Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "Subtitle Size",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = TextSecondary,
+                        MyanmarSubtitleStyleSection(
+                            selectedFontId = settings.subtitleFontId,
+                            fontSizePx = settings.subtitleFontSizePx,
+                            showBackdrop = settings.subtitleShowBackdrop,
+                            previewText = previewSubtitleText,
+                            onSelectFont = { fontId ->
+                                onUpdateSubtitleStyle(
+                                    fontId,
+                                    settings.subtitleFontSizePx,
+                                    settings.subtitleShowBackdrop,
+                                )
+                            },
+                            onFontSizeChange = { sizePx ->
+                                onUpdateSubtitleStyle(
+                                    settings.subtitleFontId,
+                                    sizePx,
+                                    settings.subtitleShowBackdrop,
+                                )
+                            },
+                            onBackdropChange = { backdrop ->
+                                onUpdateSubtitleStyle(
+                                    settings.subtitleFontId,
+                                    settings.subtitleFontSizePx,
+                                    backdrop,
+                                )
+                            },
                         )
-                        Spacer(Modifier.height(6.dp))
-                        SegmentedToggle(
-                            options = listOf("Small", "Medium", "Large"),
-                            selectedIndex = fontSizeTier,
-                            onSelect = { fontSizeTier = it },
-                            testTagPrefix = "sub_mode_size_toggle",
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "Dark Backdrop Box",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextPrimary,
-                            )
-                            Switch(
-                                checked = showBackdrop,
-                                onCheckedChange = { showBackdrop = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = TextPrimary,
-                                    checkedTrackColor = EmberRed,
-                                    uncheckedThumbColor = TextMuted,
-                                    uncheckedTrackColor = CardSurfaceElevated,
-                                ),
-                            )
-                        }
                         Spacer(Modifier.height(14.dp))
                         if (uiState.isBurning) {
                             Text(
@@ -360,7 +348,13 @@ fun SubtitleModeScreen(
                                 text = "Burn Subtitles & Save MP4",
                                 icon = Icons.Rounded.ClosedCaption,
                                 enabled = uiState.videoProbe != null && uiState.cues.isNotEmpty(),
-                                onClick = { onBurnSubtitles(fontSizePx, showBackdrop) },
+                                onClick = {
+                                    onBurnSubtitles(
+                                        settings.subtitleFontId,
+                                        settings.subtitleFontSizePx,
+                                        settings.subtitleShowBackdrop,
+                                    )
+                                },
                                 testTag = "sub_mode_export_button",
                             )
                         }

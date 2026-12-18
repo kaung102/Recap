@@ -36,6 +36,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.example.ui.theme.MyanmarSubtitleFont
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -210,10 +211,12 @@ object FastVideoTools {
         fontSizeSp: Float,
         showBackdrop: Boolean,
         outputTitle: String,
+        subtitleFontId: String = MyanmarSubtitleFont.NOTO_SANS.id,
         onProgress: (Int) -> Unit,
     ): Uri {
         if (cues.isEmpty()) error("No subtitle cues to burn.")
 
+        val subtitleTypeface = MyanmarSubtitleFont.byId(subtitleFontId).resolveTypeface(context)
         val overlaySettings = StaticOverlaySettings.Builder()
             .setBackgroundFrameAnchor(0f, -0.78f)
             .build()
@@ -228,7 +231,7 @@ object FastVideoTools {
                 if (idx != lastCueIdx) {
                     lastCueIdx = idx
                     cachedBitmap = if (idx >= 0) {
-                        drawSubtitleBitmap(cues[idx].text, fontSizeSp, showBackdrop)
+                        drawSubtitleBitmap(cues[idx].text, subtitleTypeface, fontSizeSp, showBackdrop)
                     } else {
                         emptyBitmap
                     }
@@ -379,27 +382,25 @@ object FastVideoTools {
 
     private fun drawSubtitleBitmap(
         text: String,
+        typeface: Typeface,
         fontSizePx: Float,
         showBackdrop: Boolean,
     ): Bitmap {
         val canvasWidth = 1080
-        val canvasHeight = 220
-        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(Color.TRANSPARENT)
-
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = fontSizePx
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            setShadowLayer(4f, 0f, 2f, Color.argb(230, 0, 0, 0))
+            textSize = fontSizePx.coerceIn(24f, 76f)
+            this.typeface = typeface
+            val shadowRadius = if (showBackdrop) 4f else 7f
+            setShadowLayer(shadowRadius, 0f, 2f, Color.argb(235, 0, 0, 0))
         }
 
         val maxTextWidth = (canvasWidth * 0.86f).toInt()
         val staticLayout = StaticLayout.Builder
             .obtain(text, 0, text.length, textPaint, maxTextWidth)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(6f, 1.0f)
+            .setLineSpacing(8f, 1.12f)
+            .setIncludePad(true)
             .setMaxLines(3)
             .build()
 
@@ -409,11 +410,21 @@ object FastVideoTools {
             maxLineWidth = maxOf(maxLineWidth, staticLayout.getLineWidth(i))
         }
 
-        val padX = 28f
-        val padY = 14f
+        val padX = 32f
+        val padY = 20f
+        val bottomMargin = 24f
+        val topMargin = 16f
+        val canvasHeight = (textHeight + padY * 2 + bottomMargin + topMargin)
+            .toInt()
+            .coerceIn(220, 460)
+
+        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.TRANSPARENT)
+
         val boxWidth = (maxLineWidth + padX * 2).coerceAtMost(canvasWidth * 0.92f)
         val boxLeft = (canvasWidth - boxWidth) / 2f
-        val boxBottom = canvasHeight - 20f
+        val boxBottom = canvasHeight - bottomMargin
         val boxTop = (boxBottom - textHeight - padY * 2).coerceAtLeast(8f)
 
         if (showBackdrop) {

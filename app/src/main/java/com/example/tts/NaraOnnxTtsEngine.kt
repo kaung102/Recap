@@ -25,11 +25,12 @@ import kotlin.math.roundToInt
 /**
  * Local CPU Kokoro-based TTS engine powered by ONNX Runtime (Nara Mini v1, 24 kHz Mono).
  *
- * Supports:
- * - Long text chunking at Burmese/English sentence & clause boundaries
- * - Burmese & Arabic numeral normalization
- * - Schema-aware `encoder.onnx` & `decoder.onnx` execution across INT64/INT32/FLOAT/FLOAT16 tensors
- * - Duration-to-frame expansion + 24 kHz Mono 16-bit PCM WAV output
+ * Uses the authentic Nara Mini v1 pipeline matching `YeeNyunn/nara-mini-v1/synthesize.py`:
+ * 1. Burmese/Arabic number verbalization + common name map + Burmese G2P (`NaraBurmeseG2p`)
+ * 2. Character-by-character lookup against `voice.json["vocab"]` (178 phoneme symbols)
+ * 3. Length-bucketed style selection against `voice.json["centers"]` and `voice.json["styles"]`
+ * 4. `encoder.onnx` (`tokens: int64[1, L+2]`, `style: float32[1, 256]`) -> `durations`, `prosody`, `text`
+ * 5. Frame expansion along axis 2 -> `decoder.onnx` (`prosody`, `text`, `style`) -> 24 kHz Mono WAV
  */
 class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
 
@@ -37,15 +38,18 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
         const val SAMPLE_RATE_HZ = 24_000
         private const val CHANNELS = 1
         private const val BITS_PER_SAMPLE = 16
-        private const val MAX_CHUNK_CHARS = 140
-        private const val INTER_CHUNK_SILENCE_SAMPLES = 2400 // 100ms at 24 kHz
+        private const val MAX_CHUNK_CHARS = 180
+        private const val MAX_PHONEME_TOKENS = 508
+        private const val MAX_TOTAL_FRAMES = 20_000
+        private const val INTER_CHUNK_SILENCE_SAMPLES = 4_800 // 200ms at 24 kHz
     }
 
+    private val g2p = NaraBurmeseG2p { assetPath -> downloader.openAsset(assetPath) }
+
     private data class VoiceMetadata(
-        val symbolToId: Map<String, Long>,
-        val maxSymbolLen: Int,
+        val vocab: Map<Char, Long>,
         val styles: List<FloatArray>,
-        val lengthBins: List<Float>,
+        val centers: List<Float>,
     )
 
     private data class LoadedVoiceSession(
@@ -85,11 +89,12 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
             error("Voice pack '$voiceId' is not downloaded yet. Tap Download ONNX Pack first.")
         }
 
-        val metadata = parseVoiceMetadata(voiceJsonFile.readText())
+        val metadata = parseVoiceMetadata(voiceJsonFile.readText(Charsets.UTF_8))
         val env = OrtEnvironment.getEnvironment()
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         val opts = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(threads)
+            setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
         val encoder = env.createSession(encoderFile.absolutePath, opts)
@@ -108,7 +113,7 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
 
     /**
      * Synthesizes arbitrary-length Myanmar/English text into a 24 kHz Mono WAV file on local CPU.
-     * Long text is split into safe chunks and seamlessly stitched with natural pauses.
+     * Long text is split on Burmese sentence/clause boundaries and stitched with natural pauses.
      */
     suspend fun synthesizeToWav(
         text: String,
@@ -121,8 +126,7 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
         if (clean.isEmpty()) error("Cannot synthesize empty text.")
 
         val session = getOrLoadSession(voiceId)
-        val normalized = normalizeNumbers(clean)
-        val chunks = splitIntoChunks(normalized, MAX_CHUNK_CHARS)
+        val chunks = g2p.splitSpeech(clean, MAX_CHUNK_CHARS)
         val allSamples = mutableListOf<FloatArray>()
 
         chunks.forEachIndexed { idx, chunk ->
@@ -137,23 +141,25 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
             }
         }
 
-        val totalSamples = allSamples.sumOf { it.size }
-        if (totalSamples == 0) {
-            error("Model produced empty audio for text chunk.")
+        val finalSamples = if (allSamples.isEmpty()) {
+            // Segment contained only punctuation/unpronounceable symbols; avoid aborting a whole batch
+            FloatArray(SAMPLE_RATE_HZ / 3)
+        } else {
+            val total = allSamples.sumOf { it.size }
+            FloatArray(total).also { merged ->
+                var offset = 0
+                for (arr in allSamples) {
+                    arr.copyInto(merged, offset)
+                    offset += arr.size
+                }
+            }
         }
 
-        val merged = FloatArray(totalSamples)
-        var offset = 0
-        for (arr in allSamples) {
-            arr.copyInto(merged, offset)
-            offset += arr.size
-        }
-
-        normalizePeak(merged)
+        normalizePeak(finalSamples)
         outputWavFile.parentFile?.mkdirs()
-        write24kMonoWav(merged, outputWavFile)
+        write24kMonoWav(finalSamples, outputWavFile)
 
-        ((totalSamples.toLong() * 1000L) / SAMPLE_RATE_HZ).coerceAtLeast(200L)
+        ((finalSamples.size.toLong() * 1000L) / SAMPLE_RATE_HZ).coerceAtLeast(200L)
     }
 
     private fun synthesizeChunk(
@@ -161,34 +167,77 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
         chunkText: String,
         speed: Float,
     ): FloatArray {
-        val tokens = tokenizeText(chunkText, session.metadata)
-        if (tokens.size <= 2) return FloatArray(0)
+        val phonemeStr = g2p.textToPhonemes(chunkText)
+        if (phonemeStr.isBlank()) return FloatArray(0)
 
-        val styleVector = pickStyleVector(session.metadata, tokens.size)
-        val tLen = tokens.size
+        val rawTokenIds = ArrayList<Long>(phonemeStr.length)
+        for (ch in phonemeStr) {
+            val id = session.metadata.vocab[ch]
+            if (id != null) rawTokenIds.add(id)
+        }
+        if (rawTokenIds.isEmpty()) return FloatArray(0)
+
+        // Respect Kokoro 512 context window (2 padding tokens + max 508 phoneme tokens)
+        val tokenSlices = if (rawTokenIds.size <= MAX_PHONEME_TOKENS) {
+            listOf(rawTokenIds)
+        } else {
+            rawTokenIds.chunked(MAX_PHONEME_TOKENS)
+        }
+
+        val sliceOutputs = ArrayList<FloatArray>(tokenSlices.size)
+        for (slice in tokenSlices) {
+            val pcm = runEncoderDecoder(session, slice, speed)
+            if (pcm.isNotEmpty()) {
+                sliceOutputs.add(pcm)
+            }
+        }
+        if (sliceOutputs.isEmpty()) return FloatArray(0)
+        if (sliceOutputs.size == 1) return sliceOutputs[0]
+
+        val total = sliceOutputs.sumOf { it.size }
+        return FloatArray(total).also { out ->
+            var off = 0
+            for (s in sliceOutputs) {
+                s.copyInto(out, off)
+                off += s.size
+            }
+        }
+    }
+
+    private fun runEncoderDecoder(
+        session: LoadedVoiceSession,
+        coreTokens: List<Long>,
+        speed: Float,
+    ): FloatArray {
+        // Match `synthesize.py`: style index uses len(tokens) BEFORE wrapping with leading/trailing 0
+        val styleVector = pickStyleVector(session.metadata, coreTokens.size)
+        val paddedTokens = LongArray(coreTokens.size + 2)
+        for (i in coreTokens.indices) {
+            paddedTokens[i + 1] = coreTokens[i]
+        }
+        val tLen = paddedTokens.size
 
         val encInputs = mutableMapOf<String, OnnxTensor>()
         var encoderHasSpeedInput = false
-        val encInputInfo = session.encoder.inputInfo
 
         try {
-            for ((name, nodeInfo) in encInputInfo) {
+            for ((name, nodeInfo) in session.encoder.inputInfo) {
                 val ti = nodeInfo.info as? TensorInfo
                 val shape = ti?.shape ?: longArrayOf()
                 val jType = ti?.type ?: OnnxJavaType.FLOAT
 
                 when {
-                    name.contains("speed", ignoreCase = true) ||
-                        ((jType == OnnxJavaType.FLOAT || jType == OnnxJavaType.FLOAT16 || jType == OnnxJavaType.DOUBLE) &&
-                            (shape.isEmpty() || shape.contentEquals(longArrayOf(1L)))) -> {
+                    name.equals("tokens", ignoreCase = true) ||
+                        name.contains("token", ignoreCase = true) ||
+                        name.contains("input_ids", ignoreCase = true) -> {
+                        val resolvedShape = if (shape.size == 1) longArrayOf(tLen.toLong()) else longArrayOf(1L, tLen.toLong())
+                        encInputs[name] = createIntTypedTensor(session.env, paddedTokens, resolvedShape, jType)
+                    }
+
+                    name.contains("speed", ignoreCase = true) -> {
                         encoderHasSpeedInput = true
                         val resolvedShape = if (shape.isEmpty()) longArrayOf() else longArrayOf(1L)
-                        encInputs[name] = createFloatTypedTensor(
-                            env = session.env,
-                            values = floatArrayOf(speed),
-                            shape = resolvedShape,
-                            type = jType,
-                        )
+                        encInputs[name] = createFloatTypedTensor(session.env, floatArrayOf(speed), resolvedShape, jType)
                     }
 
                     name.contains("style", ignoreCase = true) ||
@@ -199,49 +248,13 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
                         jType == OnnxJavaType.DOUBLE -> {
                         val targetDim = shape.lastOrNull()?.toInt()?.takeIf { it > 0 } ?: styleVector.size
                         val vec = fitVector(styleVector, targetDim)
-                        val resolvedShape = when (shape.size) {
-                            1 -> longArrayOf(targetDim.toLong())
-                            else -> longArrayOf(1L, targetDim.toLong())
-                        }
-                        encInputs[name] = createFloatTypedTensor(
-                            env = session.env,
-                            values = vec,
-                            shape = resolvedShape,
-                            type = jType,
-                        )
-                    }
-
-                    name.contains("len", ignoreCase = true) ||
-                        shape.isEmpty() ||
-                        shape.contentEquals(longArrayOf(1L)) -> {
-                        val resolvedShape = if (shape.isEmpty()) longArrayOf() else longArrayOf(1L)
-                        encInputs[name] = createIntTypedTensor(
-                            env = session.env,
-                            values = longArrayOf(tLen.toLong()),
-                            shape = resolvedShape,
-                            type = jType,
-                        )
-                    }
-
-                    name.contains("mask", ignoreCase = true) -> {
-                        val ones = LongArray(tLen) { 1L }
-                        val resolvedShape = if (shape.size == 1) longArrayOf(tLen.toLong()) else longArrayOf(1L, tLen.toLong())
-                        encInputs[name] = createIntTypedTensor(
-                            env = session.env,
-                            values = ones,
-                            shape = resolvedShape,
-                            type = jType,
-                        )
+                        val resolvedShape = if (shape.size == 1) longArrayOf(targetDim.toLong()) else longArrayOf(1L, targetDim.toLong())
+                        encInputs[name] = createFloatTypedTensor(session.env, vec, resolvedShape, jType)
                     }
 
                     else -> {
                         val resolvedShape = if (shape.size == 1) longArrayOf(tLen.toLong()) else longArrayOf(1L, tLen.toLong())
-                        encInputs[name] = createIntTypedTensor(
-                            env = session.env,
-                            values = tokens,
-                            shape = resolvedShape,
-                            type = jType,
-                        )
+                        encInputs[name] = createIntTypedTensor(session.env, paddedTokens, resolvedShape, jType)
                     }
                 }
             }
@@ -249,13 +262,15 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
             var durationsRaw: FloatArray? = null
             val encoderFeatures = mutableListOf<EncoderFeature>()
 
-            session.encoder.run(encInputs).use { encResult ->
+            val requestedOutputs = session.encoder.outputNames.toSet()
+            session.encoder.run(encInputs, requestedOutputs).use { encResult ->
                 for ((outName, onnxValue) in encResult) {
                     val tensor = onnxValue as? OnnxTensor ?: continue
                     val shape = tensor.info.shape
                     val arr = readTensorAsFloatArray(tensor)
 
-                    val isDuration = outName.contains("dur", ignoreCase = true) ||
+                    val isDuration = outName.equals("durations", ignoreCase = true) ||
+                        outName.contains("dur", ignoreCase = true) ||
                         shape.size <= 1 ||
                         (shape.size == 2 && (shape[0] == 1L && shape[1] == tLen.toLong() || shape[0] == tLen.toLong() && shape[1] == 1L)) ||
                         (arr.size == tLen && shape.none { it >= 64L })
@@ -283,29 +298,35 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
                                 )
                             )
                         }
-                    } else if (shape.size == 2 && arr.size >= tLen) {
-                        val d0 = shape[0].toInt()
-                        val d1 = shape[1].toInt()
-                        val dim = if (d0 == tLen) d1 else d0
-                        val data = if (d0 == tLen && d1 > 1) transposeTimeToChannelFirst(arr, tLen = d0, dim = d1) else arr
-                        encoderFeatures.add(EncoderFeature(name = outName, dim = dim, channelFirstData = data))
                     }
                 }
             }
 
             if (encoderFeatures.isEmpty()) {
-                error("Encoder did not produce feature tensors for decoder.")
+                return FloatArray(0)
             }
 
-            val durations = durationsRaw ?: FloatArray(tLen) { 2f }
+            val durations = durationsRaw ?: return FloatArray(0)
             val effectiveSpeed = if (encoderHasSpeedInput) 1.0f else speed
-            val frameCounts = IntArray(tLen) { i ->
-                val d = durations.getOrElse(i) { 1f } / effectiveSpeed
-                d.roundToInt().coerceIn(1, 80)
+            val rawCounts = IntArray(tLen) { i ->
+                val rawD = durations.getOrElse(i) { 1f }
+                val safeD = if (rawD.isFinite() && rawD > 0f) rawD else 1f
+                if (abs(effectiveSpeed - 1.0f) < 0.01f) {
+                    safeD.roundToInt().coerceAtLeast(1)
+                } else {
+                    (safeD / effectiveSpeed).roundToInt().coerceIn(1, 100)
+                }
             }
-            val totalFrames = frameCounts.sum().coerceAtLeast(1)
+            var totalFrames = rawCounts.sum().coerceAtLeast(1)
+            val frameCounts = if (totalFrames > MAX_TOTAL_FRAMES) {
+                val scale = MAX_TOTAL_FRAMES.toFloat() / totalFrames.toFloat()
+                IntArray(tLen) { i -> (rawCounts[i] * scale).roundToInt().coerceAtLeast(1) }.also {
+                    totalFrames = it.sum().coerceAtLeast(1)
+                }
+            } else {
+                rawCounts
+            }
 
-            // Match decoder inputs using decoder.inputInfo
             val decInputs = mutableMapOf<String, OnnxTensor>()
             val usedFeatures = mutableSetOf<Int>()
 
@@ -316,113 +337,49 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
                     val jType = ti?.type ?: OnnxJavaType.FLOAT
 
                     when {
-                        inName.contains("speed", ignoreCase = true) ||
-                            shape.isEmpty() ||
-                            shape.contentEquals(longArrayOf(1L)) -> {
-                            val resolvedShape = if (shape.isEmpty()) longArrayOf() else longArrayOf(1L)
-                            decInputs[inName] = createFloatTypedTensor(
-                                env = session.env,
-                                values = floatArrayOf(speed),
-                                shape = resolvedShape,
-                                type = jType,
-                            )
-                        }
-
-                        inName.contains("style", ignoreCase = true) ||
+                        inName.equals("style", ignoreCase = true) ||
+                            inName.contains("style", ignoreCase = true) ||
                             inName.contains("ref", ignoreCase = true) ||
-                            inName.equals("s", ignoreCase = true) ||
-                            (shape.size == 2 && shape[1] > 0L && shape[1] != tLen.toLong()) ||
-                            (shape.size == 1 && shape[0] > 0L && shape[0] != tLen.toLong()) -> {
+                            inName.equals("s", ignoreCase = true) -> {
                             val targetDim = shape.lastOrNull()?.toInt()?.takeIf { it > 0 } ?: styleVector.size
                             val vec = fitVector(styleVector, targetDim)
                             val resolvedShape = if (shape.size == 1) longArrayOf(targetDim.toLong()) else longArrayOf(1L, targetDim.toLong())
-                            decInputs[inName] = createFloatTypedTensor(
-                                env = session.env,
-                                values = vec,
-                                shape = resolvedShape,
-                                type = jType,
-                            )
+                            decInputs[inName] = createFloatTypedTensor(session.env, vec, resolvedShape, jType)
                         }
 
-                        inName.contains("dur", ignoreCase = true) -> {
-                            val resolvedShape = if (shape.size == 1) longArrayOf(tLen.toLong()) else longArrayOf(1L, tLen.toLong())
-                            if (jType == OnnxJavaType.INT64 || jType == OnnxJavaType.INT32) {
-                                decInputs[inName] = createIntTypedTensor(
-                                    env = session.env,
-                                    values = LongArray(tLen) { frameCounts[it].toLong() },
-                                    shape = resolvedShape,
-                                    type = jType,
-                                )
-                            } else {
-                                decInputs[inName] = createFloatTypedTensor(
-                                    env = session.env,
-                                    values = FloatArray(tLen) { frameCounts[it].toFloat() },
-                                    shape = resolvedShape,
-                                    type = jType,
-                                )
-                            }
+                        inName.contains("speed", ignoreCase = true) -> {
+                            val resolvedShape = if (shape.isEmpty()) longArrayOf() else longArrayOf(1L)
+                            decInputs[inName] = createFloatTypedTensor(session.env, floatArrayOf(speed), resolvedShape, jType)
                         }
 
                         else -> {
                             val featIdx = pickBestFeatureIndex(inName, shape, encoderFeatures, usedFeatures)
                             usedFeatures.add(featIdx)
                             val feat = encoderFeatures[featIdx]
-
-                            val expandedChannelFirst = expandAlongFrames(
+                            val expanded = expandAlongFrames(
                                 src = feat.channelFirstData,
                                 dim = feat.dim,
                                 tLen = tLen,
                                 frameCounts = frameCounts,
                                 totalFrames = totalFrames,
                             )
-
-                            if (shape.size == 2) {
-                                val resolvedShape = longArrayOf(1L, totalFrames.toLong())
-                                decInputs[inName] = createFloatTypedTensor(
-                                    env = session.env,
-                                    values = expandedChannelFirst.copyOfRange(0, totalFrames.coerceAtMost(expandedChannelFirst.size)),
-                                    shape = resolvedShape,
-                                    type = jType,
-                                )
-                            } else {
-                                val expectsTimeFirst = shape.size == 3 && shape[2] == feat.dim.toLong() && shape[1] != feat.dim.toLong()
-                                val payload = if (expectsTimeFirst) {
-                                    transposeChannelToTimeFirst(expandedChannelFirst, dim = feat.dim, frames = totalFrames)
-                                } else {
-                                    expandedChannelFirst
-                                }
-                                val resolvedShape = if (expectsTimeFirst) {
-                                    longArrayOf(1L, totalFrames.toLong(), feat.dim.toLong())
-                                } else {
-                                    longArrayOf(1L, feat.dim.toLong(), totalFrames.toLong())
-                                }
-                                decInputs[inName] = createFloatTypedTensor(
-                                    env = session.env,
-                                    values = payload,
-                                    shape = resolvedShape,
-                                    type = jType,
-                                )
-                            }
+                            val resolvedShape = longArrayOf(1L, feat.dim.toLong(), totalFrames.toLong())
+                            decInputs[inName] = createFloatTypedTensor(session.env, expanded, resolvedShape, jType)
                         }
                     }
                 }
 
                 session.decoder.run(decInputs).use { decResult ->
-                    var bestAudio: FloatArray? = null
-                    for ((outName, onnxValue) in decResult) {
-                        val tensor = onnxValue as? OnnxTensor ?: continue
-                        val arr = readTensorAsFloatArray(tensor)
-                        if (outName.contains("audio", ignoreCase = true) ||
-                            outName.contains("wav", ignoreCase = true) ||
-                            outName.contains("pcm", ignoreCase = true)
-                        ) {
-                            return arr
-                        }
-                        if (bestAudio == null || arr.size > bestAudio.size) {
-                            bestAudio = arr
+                    val outTensor = decResult.firstOrNull()?.value as? OnnxTensor ?: return FloatArray(0)
+                    val audio = readTensorAsFloatArray(outTensor)
+                    if (audio.size < 2400 || audio.any { !it.isFinite() }) {
+                        // Sanitize rare NaN/Inf samples instead of crashing
+                        if (audio.size < 1200) return FloatArray(0)
+                        for (i in audio.indices) {
+                            if (!audio[i].isFinite()) audio[i] = 0f
                         }
                     }
-                    return bestAudio ?: error("Decoder produced no output audio tensor.")
+                    return audio
                 }
             } finally {
                 decInputs.values.distinct().forEach { runCatching { it.close() } }
@@ -438,93 +395,52 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
         features: List<EncoderFeature>,
         used: Set<Int>,
     ): Int {
-        // 1. Name match (prosody / d_en / d vs text / t_en / asr)
-        val wantProsody = inputName.contains("prosody", ignoreCase = true) ||
-            inputName.startsWith("d", ignoreCase = true)
-        val wantText = inputName.contains("text", ignoreCase = true) ||
-            inputName.contains("asr", ignoreCase = true) ||
-            inputName.startsWith("t", ignoreCase = true)
-
+        // Exact match first ("prosody" -> "prosody", "text" -> "text")
         features.forEachIndexed { idx, feat ->
-            val nameLower = feat.name.lowercase()
-            if (wantProsody && (nameLower.contains("prosody") || nameLower.startsWith("d"))) return idx
-            if (wantText && (nameLower.contains("text") || nameLower.contains("asr") || nameLower.startsWith("t"))) return idx
+            if (feat.name.equals(inputName, ignoreCase = true)) return idx
         }
-
-        // 2. Shape channel-dim match
+        val wantProsody = inputName.contains("prosody", ignoreCase = true) || inputName.startsWith("d", ignoreCase = true)
+        val wantText = inputName.contains("text", ignoreCase = true) || inputName.startsWith("t", ignoreCase = true)
+        features.forEachIndexed { idx, feat ->
+            val n = feat.name.lowercase()
+            if (wantProsody && (n.contains("prosody") || n.startsWith("d"))) return idx
+            if (wantText && (n.contains("text") || n.startsWith("t"))) return idx
+        }
         val targetDims = inputShape.filter { it > 1L }.map { it.toInt() }
         if (targetDims.isNotEmpty()) {
             features.forEachIndexed { idx, feat ->
                 if (feat.dim in targetDims) return idx
             }
         }
-
-        // 3. First unused feature
-        val unused = features.indices.firstOrNull { it !in used }
-        return unused ?: 0
+        return features.indices.firstOrNull { it !in used } ?: 0
     }
 
     private fun readTensorAsFloatArray(tensor: OnnxTensor): FloatArray {
         return when (tensor.info.type) {
             OnnxJavaType.FLOAT -> {
                 val fb: FloatBuffer? = tensor.floatBuffer
-                if (fb != null) {
-                    FloatArray(fb.remaining()).also { fb.get(it) }
-                } else {
-                    flattenAnyToFloatArray(tensor.value)
-                }
+                if (fb != null) FloatArray(fb.remaining()).also { fb.get(it) }
+                else flattenAnyToFloatArray(tensor.value)
             }
             OnnxJavaType.INT64 -> {
                 val lb: LongBuffer? = tensor.longBuffer
-                if (lb != null) {
-                    FloatArray(lb.remaining()) { lb.get().toFloat() }
-                } else {
-                    flattenAnyToFloatArray(tensor.value)
-                }
+                if (lb != null) FloatArray(lb.remaining()) { lb.get().toFloat() }
+                else flattenAnyToFloatArray(tensor.value)
             }
             OnnxJavaType.INT32 -> {
                 val ib: IntBuffer? = tensor.intBuffer
-                if (ib != null) {
-                    FloatArray(ib.remaining()) { ib.get().toFloat() }
-                } else {
-                    flattenAnyToFloatArray(tensor.value)
-                }
+                if (ib != null) FloatArray(ib.remaining()) { ib.get().toFloat() }
+                else flattenAnyToFloatArray(tensor.value)
             }
             OnnxJavaType.FLOAT16 -> {
                 val sb: ShortBuffer? = tensor.shortBuffer
-                if (sb != null) {
-                    FloatArray(sb.remaining()) { float16ToFloat32(sb.get()) }
-                } else {
-                    flattenAnyToFloatArray(tensor.value)
-                }
+                if (sb != null) FloatArray(sb.remaining()) { float16ToFloat32(sb.get()) }
+                else flattenAnyToFloatArray(tensor.value)
             }
             OnnxJavaType.DOUBLE -> {
                 val db = tensor.doubleBuffer
-                if (db != null) {
-                    FloatArray(db.remaining()) { db.get().toFloat() }
-                } else {
-                    flattenAnyToFloatArray(tensor.value)
-                }
-            }
-            OnnxJavaType.INT16 -> {
-                val sb: ShortBuffer? = tensor.shortBuffer
-                if (sb != null) {
-                    FloatArray(sb.remaining()) { sb.get().toFloat() }
-                } else {
-                    flattenAnyToFloatArray(tensor.value)
-                }
-            }
-            OnnxJavaType.INT8, OnnxJavaType.UINT8 -> {
-                val bb = tensor.byteBuffer
-                if (bb != null) {
-                    val isUnsigned = tensor.info.type == OnnxJavaType.UINT8
-                    FloatArray(bb.remaining()) {
-                        val b = bb.get()
-                        if (isUnsigned) (b.toInt() and 0xFF).toFloat() else b.toFloat()
-                    }
-                } else {
-                    flattenAnyToFloatArray(tensor.value)
-                }
+                if (db != null) FloatArray(db.remaining()) { db.get().toFloat() }
+                else flattenAnyToFloatArray(tensor.value)
             }
             else -> flattenAnyToFloatArray(tensor.value)
         }
@@ -541,7 +457,6 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
                 is IntArray -> v.forEach { out.add(it.toFloat()) }
                 is ShortArray -> v.forEach { out.add(it.toFloat()) }
                 is DoubleArray -> v.forEach { out.add(it.toFloat()) }
-                is ByteArray -> v.forEach { out.add(it.toFloat()) }
                 is Array<*> -> v.forEach { walk(it) }
                 is Number -> out.add(v.toFloat())
             }
@@ -555,18 +470,16 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
         values: FloatArray,
         shape: LongArray,
         type: OnnxJavaType,
-    ): OnnxTensor {
-        return when (type) {
-            OnnxJavaType.FLOAT16 -> {
-                val shorts = ShortArray(values.size) { float32ToFloat16(values[it]) }
-                OnnxTensor.createTensor(env, ShortBuffer.wrap(shorts), shape, OnnxJavaType.FLOAT16)
-            }
-            OnnxJavaType.DOUBLE -> {
-                val doubles = DoubleArray(values.size) { values[it].toDouble() }
-                OnnxTensor.createTensor(env, java.nio.DoubleBuffer.wrap(doubles), shape)
-            }
-            else -> OnnxTensor.createTensor(env, FloatBuffer.wrap(values), shape)
+    ): OnnxTensor = when (type) {
+        OnnxJavaType.FLOAT16 -> {
+            val shorts = ShortArray(values.size) { float32ToFloat16(values[it]) }
+            OnnxTensor.createTensor(env, ShortBuffer.wrap(shorts), shape, OnnxJavaType.FLOAT16)
         }
+        OnnxJavaType.DOUBLE -> {
+            val doubles = DoubleArray(values.size) { values[it].toDouble() }
+            OnnxTensor.createTensor(env, java.nio.DoubleBuffer.wrap(doubles), shape)
+        }
+        else -> OnnxTensor.createTensor(env, FloatBuffer.wrap(values), shape)
     }
 
     private fun createIntTypedTensor(
@@ -574,21 +487,18 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
         values: LongArray,
         shape: LongArray,
         type: OnnxJavaType,
-    ): OnnxTensor {
-        return when (type) {
-            OnnxJavaType.INT32 -> {
-                val ints = IntArray(values.size) { values[it].toInt() }
-                OnnxTensor.createTensor(env, IntBuffer.wrap(ints), shape)
-            }
-            else -> OnnxTensor.createTensor(env, LongBuffer.wrap(values), shape)
+    ): OnnxTensor = when (type) {
+        OnnxJavaType.INT32 -> {
+            val ints = IntArray(values.size) { values[it].toInt() }
+            OnnxTensor.createTensor(env, IntBuffer.wrap(ints), shape)
         }
+        else -> OnnxTensor.createTensor(env, LongBuffer.wrap(values), shape)
     }
 
     private fun fitVector(src: FloatArray, targetDim: Int): FloatArray {
         if (src.size == targetDim) return src
         val out = FloatArray(targetDim)
-        val count = minOf(src.size, targetDim)
-        src.copyInto(out, 0, 0, count)
+        src.copyInto(out, 0, 0, minOf(src.size, targetDim))
         return out
     }
 
@@ -619,16 +529,6 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
         for (t in 0 until tLen) {
             for (c in 0 until dim) {
                 out[c * tLen + t] = src.getOrElse(t * dim + c) { 0f }
-            }
-        }
-        return out
-    }
-
-    private fun transposeChannelToTimeFirst(src: FloatArray, dim: Int, frames: Int): FloatArray {
-        val out = FloatArray(frames * dim)
-        for (c in 0 until dim) {
-            for (f in 0 until frames) {
-                out[f * dim + c] = src.getOrElse(c * frames + f) { 0f }
             }
         }
         return out
@@ -682,43 +582,45 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
     private fun parseVoiceMetadata(rawJson: String): VoiceMetadata {
         val json = JSONObject(rawJson)
 
-        val symbolMap = mutableMapOf<String, Long>()
-        val symNode = json.opt("symbols") ?: json.opt("vocab") ?: json.opt("tokens") ?: json.opt("symbol_to_id")
-        when (symNode) {
-            is JSONArray -> {
-                for (i in 0 until symNode.length()) {
-                    symbolMap[symNode.getString(i)] = i.toLong()
+        val vocab = HashMap<Char, Long>()
+        val vocabNode = json.optJSONObject("vocab") ?: json.optJSONObject("symbol_to_id")
+        if (vocabNode != null) {
+            val keys = vocabNode.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k.length == 1) {
+                    vocab[k[0]] = vocabNode.optLong(k, 0L)
                 }
             }
-            is JSONObject -> {
-                val keys = symNode.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    symbolMap[k] = symNode.optLong(k, 0L)
+        } else {
+            val symArr = json.optJSONArray("symbols")
+            if (symArr != null) {
+                for (i in 0 until symArr.length()) {
+                    val s = symArr.optString(i)
+                    if (s.length == 1) vocab[s[0]] = i.toLong()
                 }
             }
         }
 
         val styles = mutableListOf<FloatArray>()
-        val styleNode = json.opt("style") ?: json.opt("styles") ?: json.opt("style_vectors")
+        val styleNode = json.opt("styles") ?: json.opt("style") ?: json.opt("style_vectors")
         extractStyleVectors(styleNode, styles)
-        if (styles.isEmpty()) {
-            styles.add(FloatArray(256))
-        }
+        if (styles.isEmpty()) styles.add(FloatArray(256))
 
-        val lengthBins = mutableListOf<Float>()
-        val binsNode = json.optJSONArray("length_bin")
+        // Nara Mini v1 `voice.json` uses `"centers"` (not `"length_bins"`)
+        val centers = mutableListOf<Float>()
+        val binsNode = json.optJSONArray("centers")
+            ?: json.optJSONArray("length_bin")
             ?: json.optJSONArray("length_bins")
             ?: json.optJSONArray("bin_centers")
             ?: json.optJSONArray("bins")
         if (binsNode != null) {
             for (i in 0 until binsNode.length()) {
-                lengthBins.add(binsNode.optDouble(i, 0.0).toFloat())
+                centers.add(binsNode.optDouble(i, 0.0).toFloat())
             }
         }
 
-        val maxLen = symbolMap.keys.maxOfOrNull { it.length }?.coerceIn(1, 6) ?: 1
-        return VoiceMetadata(symbolMap, maxLen, styles, lengthBins)
+        return VoiceMetadata(vocab, styles, centers)
     }
 
     private fun extractStyleVectors(node: Any?, out: MutableList<FloatArray>) {
@@ -734,7 +636,6 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
                     out.add(FloatArray(vecArr.length()) { j -> vecArr.optDouble(j, 0.0).toFloat() })
                 }
             } else {
-                // Handle 3D nested style tensors like [N, 1, 256]
                 for (i in 0 until node.length()) {
                     val flat = mutableListOf<Float>()
                     flattenJsonNumbers(node.opt(i), flat)
@@ -756,133 +657,20 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
     }
 
     private fun pickStyleVector(metadata: VoiceMetadata, tokenLength: Int): FloatArray {
-        if (metadata.styles.size == 1 || metadata.lengthBins.isEmpty()) {
+        if (metadata.styles.size == 1 || metadata.centers.isEmpty()) {
             return metadata.styles.first()
         }
         var bestIdx = 0
         var bestDist = Float.MAX_VALUE
-        val count = minOf(metadata.styles.size, metadata.lengthBins.size)
+        val count = minOf(metadata.styles.size, metadata.centers.size)
         for (i in 0 until count) {
-            val dist = abs(metadata.lengthBins[i] - tokenLength.toFloat())
+            val dist = abs(metadata.centers[i] - tokenLength.toFloat())
             if (dist < bestDist) {
                 bestDist = dist
                 bestIdx = i
             }
         }
         return metadata.styles[bestIdx]
-    }
-
-    private fun tokenizeText(text: String, metadata: VoiceMetadata): LongArray {
-        val symbolToId = metadata.symbolToId
-        val ids = mutableListOf<Long>()
-        val padId = symbolToId["<pad>"] ?: symbolToId["_"] ?: 0L
-        val spaceId = symbolToId[" "] ?: padId
-
-        ids.add(padId)
-        var i = 0
-        while (i < text.length) {
-            var matchedId: Long? = null
-            var matchedLen = 1
-            val maxTry = minOf(metadata.maxSymbolLen, text.length - i)
-            for (len in maxTry downTo 1) {
-                val sub = text.substring(i, i + len)
-                val exact = symbolToId[sub] ?: symbolToId[sub.lowercase()]
-                if (exact != null) {
-                    matchedId = exact
-                    matchedLen = len
-                    break
-                }
-            }
-            if (matchedId != null) {
-                ids.add(matchedId)
-            } else if (text[i].isWhitespace()) {
-                ids.add(spaceId)
-            }
-            i += matchedLen
-        }
-        ids.add(padId)
-        return ids.toLongArray()
-    }
-
-    fun splitIntoChunks(text: String, maxChars: Int = MAX_CHUNK_CHARS): List<String> {
-        val sentences = text.split(Regex("(?<=[။.!?\\n])\\s*"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-
-        val chunks = mutableListOf<String>()
-        val current = StringBuilder()
-
-        for (sentence in sentences) {
-            if (sentence.length > maxChars) {
-                if (current.isNotEmpty()) {
-                    chunks.add(current.toString().trim())
-                    current.clear()
-                }
-                val clauses = sentence.split(Regex("(?<=[၊,;:])\\s*|(?<=\\s)"))
-                val sub = StringBuilder()
-                for (part in clauses) {
-                    if (sub.length + part.length + 1 > maxChars && sub.isNotEmpty()) {
-                        chunks.add(sub.toString().trim())
-                        sub.clear()
-                    }
-                    if (part.length > maxChars) {
-                        part.chunked(maxChars).forEach { chunks.add(it) }
-                    } else {
-                        if (sub.isNotEmpty()) sub.append(' ')
-                        sub.append(part)
-                    }
-                }
-                if (sub.isNotEmpty()) chunks.add(sub.toString().trim())
-            } else {
-                if (current.length + sentence.length + 1 > maxChars && current.isNotEmpty()) {
-                    chunks.add(current.toString().trim())
-                    current.clear()
-                }
-                if (current.isNotEmpty()) current.append(' ')
-                current.append(sentence)
-            }
-        }
-        if (current.isNotEmpty()) {
-            chunks.add(current.toString().trim())
-        }
-        return chunks
-    }
-
-    private fun normalizeNumbers(input: String): String {
-        val burmeseToAscii = mapOf(
-            '၀' to '0', '၁' to '1', '၂' to '2', '၃' to '3', '၄' to '4',
-            '၅' to '5', '၆' to '6', '၇' to '7', '၈' to '8', '၉' to '9'
-        )
-        val asciiNormalized = buildString {
-            for (c in input) {
-                append(burmeseToAscii[c] ?: c)
-            }
-        }
-        return Regex("\\d+").replace(asciiNormalized) { match ->
-            val num = match.value.toLongOrNull() ?: return@replace match.value
-            numberToBurmeseWords(num)
-        }
-    }
-
-    private fun numberToBurmeseWords(n: Long): String {
-        if (n == 0L) return "သုည"
-        if (n > 99_999_999L) return n.toString()
-        val digits = arrayOf("", "တစ်", "နှစ်", "သုံး", "လေး", "ငါး", "ခြောက်", "ခုနစ်", "ရှစ်", "ကိုး")
-        val sb = StringBuilder()
-        var rem = n
-
-        val units = listOf(100_000L to "သိန်း", 10_000L to "သောင်း", 1_000L to "ထောင်", 100L to "ရာ", 10L to "ဆယ်")
-        for ((unitVal, unitName) in units) {
-            if (rem >= unitVal) {
-                val q = (rem / unitVal).toInt().coerceIn(1, 9)
-                sb.append(digits[q]).append(unitName)
-                rem %= unitVal
-            }
-        }
-        if (rem in 1..9) {
-            sb.append(digits[rem.toInt()])
-        }
-        return sb.toString()
     }
 
     private fun normalizePeak(samples: FloatArray) {
@@ -908,7 +696,7 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
             put("WAVE".toByteArray())
             put("fmt ".toByteArray())
             putInt(16)
-            putShort(1) // PCM
+            putShort(1)
             putShort(CHANNELS.toShort())
             putInt(SAMPLE_RATE_HZ)
             putInt(byteRate)

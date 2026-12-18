@@ -182,12 +182,16 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 uiState = subtitleModeState,
                 projects = projects,
                 segmentCounts = segmentCounts,
+                settings = settings,
                 onBack = { navController.popBackStack() },
                 onPickVideo = { uri -> viewModel.pickSubtitleModeVideo(uri) },
                 onPickSrtFile = { uri -> viewModel.pickSubtitleModeSrt(uri) },
                 onImportFromProject = { proj -> viewModel.importSubtitleCuesFromProject(proj) },
-                onBurnSubtitles = { fontPx, backdrop ->
-                    viewModel.burnSubtitlesInSubtitleMode(fontPx, backdrop)
+                onUpdateSubtitleStyle = { fontId, fontPx, backdrop ->
+                    viewModel.saveSubtitleStyle(fontId, fontPx, backdrop)
+                },
+                onBurnSubtitles = { fontId, fontPx, backdrop ->
+                    viewModel.burnSubtitlesInSubtitleMode(fontId, fontPx, backdrop)
                 },
                 onClearMessages = { viewModel.clearSubtitleModeMessages() },
             )
@@ -351,10 +355,14 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 RenderScreen(
                     project = proj,
                     segments = segments,
+                    settings = settings,
                     uiState = renderState,
                     onBack = { navController.popBackStack() },
                     onUpdateSettings = { syncMode, burnSub, origVol ->
                         viewModel.updateRenderSettings(proj, syncMode, burnSub, origVol)
+                    },
+                    onUpdateSubtitleStyle = { fontId, fontPx, backdrop ->
+                        viewModel.saveSubtitleStyle(fontId, fontPx, backdrop)
                     },
                     onStartRender = { targetHeight ->
                         viewModel.startOnDeviceRender(projectId, targetHeight)

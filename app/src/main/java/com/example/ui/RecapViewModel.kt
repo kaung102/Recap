@@ -983,6 +983,12 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveSubtitleStyle(fontId: String, fontSizePx: Float, showBackdrop: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveSubtitleStyle(fontId, fontSizePx, showBackdrop)
+        }
+    }
+
     fun startOnDeviceRender(projectId: Long, targetHeight: Int?) {
         if (renderJob?.isActive == true) return
         renderJob = viewModelScope.launch {
@@ -990,6 +996,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
                 val segments = dao.getSegments(projectId)
                 val syncMode = SyncMode.valueOf(project.syncMode)
+                val currentSettings = settingsRepo.getCurrentSettings()
 
                 dao.updateProject(project.copy(step5Status = StepStatus.IN_PROGRESS.name))
                 _renderState.value = RenderUiState(
@@ -1005,6 +1012,9 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     segments = segments,
                     syncMode = syncMode,
                     burnSubtitles = project.burnSubtitles,
+                    subtitleFontId = currentSettings.subtitleFontId,
+                    subtitleFontSizePx = currentSettings.subtitleFontSizePx,
+                    showSubtitleBackdrop = currentSettings.subtitleShowBackdrop,
                     originalAudioVolume = project.originalAudioVolume,
                     targetHeight = targetHeight,
                     outputFile = outFile,
@@ -1630,12 +1640,17 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun burnSubtitlesInSubtitleMode(fontSizePx: Float, showBackdrop: Boolean) {
+    fun burnSubtitlesInSubtitleMode(
+        fontId: String,
+        fontSizePx: Float,
+        showBackdrop: Boolean,
+    ) {
         val state = _subtitleModeState.value
         val probe = state.videoProbe ?: return
         if (state.cues.isEmpty()) return
 
         viewModelScope.launch {
+            settingsRepo.saveSubtitleStyle(fontId, fontSizePx, showBackdrop)
             _subtitleModeState.update {
                 it.copy(isBurning = true, progress = 0, errorMessage = null, infoMessage = null)
             }
@@ -1647,6 +1662,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     fontSizeSp = fontSizePx,
                     showBackdrop = showBackdrop,
                     outputTitle = "${probe.displayName}_Subtitled",
+                    subtitleFontId = fontId,
                 ) { pct ->
                     _subtitleModeState.update { it.copy(progress = pct) }
                 }

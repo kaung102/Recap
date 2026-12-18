@@ -49,6 +49,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.compose.animation.AnimatedVisibility
+import com.example.data.local.ApiKeySettings
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
 import com.example.data.local.SyncMode
@@ -57,9 +59,11 @@ import com.example.ui.RenderUiState
 import com.example.ui.components.DarkStudioCard
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
+import com.example.ui.components.MyanmarSubtitleStyleSection
 import com.example.ui.components.SegmentedToggle
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
+import com.example.ui.theme.SAMPLE_MYANMAR_SUBTITLE
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
 import com.example.ui.theme.EmberSoft
@@ -77,9 +81,11 @@ import java.util.Locale
 fun RenderScreen(
     project: ProjectEntity,
     segments: List<SegmentEntity>,
+    settings: ApiKeySettings,
     uiState: RenderUiState,
     onBack: () -> Unit,
     onUpdateSettings: (SyncMode, Boolean, Float) -> Unit,
+    onUpdateSubtitleStyle: (String, Float, Boolean) -> Unit,
     onStartRender: (Int?) -> Unit,
     onCancelRender: () -> Unit,
     onSaveToGallery: () -> Unit,
@@ -98,6 +104,11 @@ fun RenderScreen(
         it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists()
     }
     val totalVoiceMs = readyVoiceClips.sumOf { it.voiceDurationMs }
+    val previewSubtitleText = remember(segments) {
+        segments.firstOrNull { it.translatedText.isNotBlank() }?.translatedText
+            ?: segments.firstOrNull { it.sourceText.isNotBlank() }?.sourceText
+            ?: SAMPLE_MYANMAR_SUBTITLE
+    }
     val exportedFile = project.exportedVideoPath.takeIf { it.isNotBlank() }?.let { File(it) }
     val hasExportedVideo = exportedFile != null && exportedFile.exists()
 
@@ -216,7 +227,40 @@ fun RenderScreen(
                             )
                         }
 
-                        Spacer(Modifier.height(14.dp))
+                        AnimatedVisibility(visible = project.burnSubtitles) {
+                            Column {
+                                Spacer(Modifier.height(14.dp))
+                                MyanmarSubtitleStyleSection(
+                                    selectedFontId = settings.subtitleFontId,
+                                    fontSizePx = settings.subtitleFontSizePx,
+                                    showBackdrop = settings.subtitleShowBackdrop,
+                                    previewText = previewSubtitleText,
+                                    onSelectFont = { fontId ->
+                                        onUpdateSubtitleStyle(
+                                            fontId,
+                                            settings.subtitleFontSizePx,
+                                            settings.subtitleShowBackdrop,
+                                        )
+                                    },
+                                    onFontSizeChange = { sizePx ->
+                                        onUpdateSubtitleStyle(
+                                            settings.subtitleFontId,
+                                            sizePx,
+                                            settings.subtitleShowBackdrop,
+                                        )
+                                    },
+                                    onBackdropChange = { backdrop ->
+                                        onUpdateSubtitleStyle(
+                                            settings.subtitleFontId,
+                                            settings.subtitleFontSizePx,
+                                            backdrop,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(16.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

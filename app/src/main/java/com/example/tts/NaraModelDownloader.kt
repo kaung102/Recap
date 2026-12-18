@@ -9,6 +9,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 data class VoiceDownloadProgress(
@@ -37,6 +38,8 @@ class NaraModelDownloader(private val context: Context) {
         .build()
 
     private val requiredFiles = listOf("voice.json", "encoder.onnx", "decoder.onnx")
+
+    fun openAsset(assetPath: String): InputStream = context.assets.open(assetPath)
 
     fun voiceDir(voiceId: String): File = File(context.filesDir, "nara_voices/$voiceId")
 

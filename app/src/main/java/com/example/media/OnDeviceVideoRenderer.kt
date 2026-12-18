@@ -35,6 +35,9 @@ import androidx.media3.transformer.Transformer
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
 import com.example.data.local.SyncMode
+import com.example.ui.theme.DEFAULT_SUBTITLE_FONT_SIZE_PX
+import com.example.ui.theme.DEFAULT_SUBTITLE_SHOW_BACKDROP
+import com.example.ui.theme.MyanmarSubtitleFont
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -132,6 +135,9 @@ class OnDeviceVideoRenderer(private val context: Context) {
         segments: List<SegmentEntity>,
         syncMode: SyncMode,
         burnSubtitles: Boolean,
+        subtitleFontId: String = MyanmarSubtitleFont.NOTO_SANS.id,
+        subtitleFontSizePx: Float = DEFAULT_SUBTITLE_FONT_SIZE_PX,
+        showSubtitleBackdrop: Boolean = DEFAULT_SUBTITLE_SHOW_BACKDROP,
         originalAudioVolume: Float,
         targetHeight: Int?,
         outputFile: File,
@@ -145,6 +151,12 @@ class OnDeviceVideoRenderer(private val context: Context) {
         val sourceVideoFile = File(project.videoPath)
         if (!sourceVideoFile.exists()) {
             error("Source video file is missing at ${project.videoPath}")
+        }
+
+        val subtitleTypeface = if (burnSubtitles) {
+            MyanmarSubtitleFont.byId(subtitleFontId).resolveTypeface(context)
+        } else {
+            Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
 
         onProgress(RenderProgress(5, "Aligning video clips to voiceover duration..."))
@@ -192,7 +204,9 @@ class OnDeviceVideoRenderer(private val context: Context) {
                 val subBitmap = renderSubtitleBitmap(
                     text = slot.subtitleText,
                     canvasWidth = 1080,
-                    canvasHeight = 220,
+                    typeface = subtitleTypeface,
+                    fontSizePx = subtitleFontSizePx,
+                    showBackdrop = showSubtitleBackdrop,
                 )
                 val overlaySettings = androidx.media3.effect.StaticOverlaySettings.Builder()
                     .setBackgroundFrameAnchor(0f, -0.78f)
@@ -332,24 +346,24 @@ class OnDeviceVideoRenderer(private val context: Context) {
     private fun renderSubtitleBitmap(
         text: String,
         canvasWidth: Int,
-        canvasHeight: Int,
+        typeface: Typeface,
+        fontSizePx: Float,
+        showBackdrop: Boolean,
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(Color.TRANSPARENT)
-
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 40f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            setShadowLayer(4f, 0f, 2f, Color.argb(220, 0, 0, 0))
+            textSize = fontSizePx.coerceIn(24f, 76f)
+            this.typeface = typeface
+            val shadowRadius = if (showBackdrop) 4f else 7f
+            setShadowLayer(shadowRadius, 0f, 2f, Color.argb(235, 0, 0, 0))
         }
 
         val maxTextWidth = (canvasWidth * 0.86f).toInt()
         val staticLayout = StaticLayout.Builder
             .obtain(text, 0, text.length, textPaint, maxTextWidth)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(6f, 1.0f)
+            .setLineSpacing(8f, 1.12f)
+            .setIncludePad(true)
             .setMaxLines(3)
             .build()
 
@@ -359,22 +373,34 @@ class OnDeviceVideoRenderer(private val context: Context) {
             maxLineWidth = maxOf(maxLineWidth, staticLayout.getLineWidth(i))
         }
 
-        val padX = 28f
-        val padY = 16f
+        val padX = 32f
+        val padY = 20f
+        val bottomMargin = 24f
+        val topMargin = 16f
+        val canvasHeight = (textHeight + padY * 2 + bottomMargin + topMargin)
+            .toInt()
+            .coerceIn(220, 460)
+
+        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.TRANSPARENT)
+
         val boxWidth = (maxLineWidth + padX * 2).coerceAtMost(canvasWidth * 0.92f)
         val boxLeft = (canvasWidth - boxWidth) / 2f
-        val boxBottom = canvasHeight - 24f
+        val boxBottom = canvasHeight - bottomMargin
         val boxTop = (boxBottom - textHeight - padY * 2).coerceAtLeast(8f)
 
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(175, 12, 12, 16)
+        if (showBackdrop) {
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(180, 12, 12, 16)
+            }
+            canvas.drawRoundRect(
+                RectF(boxLeft, boxTop, boxLeft + boxWidth, boxBottom),
+                20f,
+                20f,
+                bgPaint
+            )
         }
-        canvas.drawRoundRect(
-            RectF(boxLeft, boxTop, boxLeft + boxWidth, boxBottom),
-            20f,
-            20f,
-            bgPaint
-        )
 
         canvas.save()
         canvas.translate((canvasWidth - maxTextWidth) / 2f, boxTop + padY)
