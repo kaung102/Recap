@@ -34,6 +34,7 @@ class VoxCpm2ClientTest {
             cfgValue = 2.4f,
             doNormalize = false,
             denoise = true,
+            steadyPaceLock = false,
         )
         val json = JSONObject(VoxCpm2Client.buildGeneratePayloadV2(req))
         assertEquals("မင်္ဂလာပါ", json.getString("text_input"))
@@ -44,6 +45,10 @@ class VoxCpm2ClientTest {
         assertEquals("နမူနာအသံ", json.getString("prompt_text_input"))
         assertEquals(2.4, json.getDouble("cfg_value_input"), 0.05)
         assertTrue(json.getBoolean("denoise"))
+
+        val lockedJson = JSONObject(VoxCpm2Client.buildGeneratePayloadV2(req.copy(steadyPaceLock = true)))
+        assertTrue(lockedJson.getString("control_instruction").startsWith("warm male narrator,"))
+        assertTrue(lockedJson.getString("control_instruction").contains("steady", ignoreCase = true))
     }
 
     @Test

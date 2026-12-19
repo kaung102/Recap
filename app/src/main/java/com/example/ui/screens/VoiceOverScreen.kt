@@ -49,12 +49,15 @@ import android.net.Uri
 import com.example.data.local.ApiKeySettings
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
+import com.example.data.local.VOICE_ENGINE_EDGE
 import com.example.data.local.VOICE_ENGINE_NARA
 import com.example.data.local.VOICE_ENGINE_VOXCPM2
 import com.example.media.VideoMetadataHelper
+import com.example.tts.SavedVoiceClone
 import com.example.tts.VoiceProfile
 import com.example.ui.VoiceOverUiState
 import com.example.ui.components.DarkStudioCard
+import com.example.ui.components.EdgeTtsSection
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.SegmentedToggle
@@ -96,7 +99,17 @@ fun VoiceOverScreen(
     onSaveVoxCpmConfig: (String, String, String, String, Boolean, Boolean, Float) -> Unit,
     onTestVoxCpm: () -> Unit,
     onPreviewVoxCpm: () -> Unit,
-    onGenerateAll: () -> Unit,
+    onToggleSteadyPace: (Boolean) -> Unit,
+    onSelectVoxCpmConcurrency: (Int) -> Unit,
+    onToggleSkipExisting: (Boolean) -> Unit,
+    onToggleNormalizeLoudness: (Boolean) -> Unit,
+    onSaveEdgeConfig: (String, Int) -> Unit,
+    onTestEdgeTts: () -> Unit,
+    onPreviewEdgeTts: () -> Unit,
+    onSaveVoiceClone: (String) -> Unit,
+    onApplySavedClone: (SavedVoiceClone) -> Unit,
+    onDeleteSavedClone: (SavedVoiceClone) -> Unit,
+    onGenerateAll: (forceRegenerate: Boolean) -> Unit,
     onCancelGenerate: () -> Unit,
     onTogglePlaySegment: (String) -> Unit,
     onClearMessages: () -> Unit,
@@ -104,6 +117,7 @@ fun VoiceOverScreen(
     val selectedVoiceInstalled = uiState.installedVoiceIds.contains(project.selectedVoiceId)
     val generatedCount = segments.count { it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() }
     val isVoxCpm2 = settings.isVoxCpm2Selected
+    val isEdgeTts = settings.isEdgeTtsSelected
 
     Scaffold(
         containerColor = ObsidianBg,
@@ -138,17 +152,25 @@ fun VoiceOverScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Choose local Burmese ONNX voices or clone any voice with OpenBMB VoxCPM2.",
+                            text = "Choose local Nara Mini, fast Microsoft Edge TTS, or VoxCPM2 Voice Clone.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
                         Spacer(Modifier.height(12.dp))
                         SegmentedToggle(
-                            options = listOf("Nara Mini v1", "VoxCPM2 Clone"),
-                            selectedIndex = if (isVoxCpm2) 1 else 0,
+                            options = listOf("Nara Mini", "Edge TTS", "VoxCPM2"),
+                            selectedIndex = when {
+                                isEdgeTts -> 1
+                                isVoxCpm2 -> 2
+                                else -> 0
+                            },
                             onSelect = { idx ->
                                 onChangeVoiceEngine(
-                                    if (idx == 1) VOICE_ENGINE_VOXCPM2 else VOICE_ENGINE_NARA
+                                    when (idx) {
+                                        1 -> VOICE_ENGINE_EDGE
+                                        2 -> VOICE_ENGINE_VOXCPM2
+                                        else -> VOICE_ENGINE_NARA
+                                    }
                                 )
                             },
                             testTagPrefix = "voice_engine_toggle",
@@ -156,7 +178,23 @@ fun VoiceOverScreen(
                     }
                 }
 
-                if (isVoxCpm2) {
+                if (isEdgeTts) {
+                    item {
+                        EdgeTtsSection(
+                            settings = settings,
+                            uiState = uiState,
+                            hasSegments = segments.isNotEmpty(),
+                            generatedCount = generatedCount,
+                            onSaveConfig = onSaveEdgeConfig,
+                            onToggleSkipExisting = onToggleSkipExisting,
+                            onToggleNormalizeLoudness = onToggleNormalizeLoudness,
+                            onTestConnection = onTestEdgeTts,
+                            onPreviewVoice = onPreviewEdgeTts,
+                            onGenerateAll = onGenerateAll,
+                            onCancelGenerate = onCancelGenerate,
+                        )
+                    }
+                } else if (isVoxCpm2) {
                     item {
                         VoxCpm2Section(
                             settings = settings,
@@ -173,6 +211,13 @@ fun VoiceOverScreen(
                             onPreviewVoxCpm = onPreviewVoxCpm,
                             onGenerateAll = onGenerateAll,
                             onCancelGenerate = onCancelGenerate,
+                            onToggleSteadyPace = onToggleSteadyPace,
+                            onSelectConcurrency = onSelectVoxCpmConcurrency,
+                            onToggleSkipExisting = onToggleSkipExisting,
+                            onToggleNormalizeLoudness = onToggleNormalizeLoudness,
+                            onSaveVoiceClone = onSaveVoiceClone,
+                            onApplySavedClone = onApplySavedClone,
+                            onDeleteSavedClone = onDeleteSavedClone,
                         )
                     }
                 } else {
@@ -375,7 +420,7 @@ fun VoiceOverScreen(
                     }
                 }
 
-                // Speed & Synthesis Card
+                // Steady 1.0x Generation & Synthesis Card
                 item {
                     DarkStudioCard {
                         Row(
@@ -384,28 +429,23 @@ fun VoiceOverScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Speaking Speed",
+                                text = "Generation Speed",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
                             Text(
-                                text = String.format(Locale.US, "%.2fx", project.voiceSpeed),
+                                text = "1.00x (Locked)",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = EmberRed,
+                                color = SuccessGreen,
                             )
                         }
-                        Slider(
-                            value = project.voiceSpeed,
-                            onValueChange = onSpeedChange,
-                            valueRange = 0.75f..1.45f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = EmberRed,
-                                activeTrackColor = EmberRed,
-                                inactiveTrackColor = CardSurfaceElevated,
-                            ),
-                            modifier = Modifier.testTag("voice_speed_slider"),
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "All clips generate at uniform 1.0x steady pace. Adjust final voice speed (${String.format(Locale.US, "%.2fx", settings.renderVoiceSpeed)}) after generation in Settings or Step 5 Render.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(12.dp))
 
                         if (uiState.isGenerating) {
                             Text(
@@ -441,7 +481,7 @@ fun VoiceOverScreen(
                                 },
                                 icon = Icons.Rounded.RecordVoiceOver,
                                 enabled = selectedVoiceInstalled && segments.isNotEmpty(),
-                                onClick = onGenerateAll,
+                                onClick = { onGenerateAll(false) },
                                 testTag = "generate_voiceover_button",
                             )
                             if (!selectedVoiceInstalled) {

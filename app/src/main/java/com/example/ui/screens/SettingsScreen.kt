@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,11 +37,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +58,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.heightIn
 import com.example.data.local.ApiKeySettings
 import com.example.media.VideoMetadataHelper
 import com.example.tts.VoiceProfile
@@ -71,6 +79,7 @@ import com.example.ui.theme.SuccessGreenBorder
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -83,20 +92,25 @@ fun SettingsScreen(
     onTestGeminiKey: (String) -> Unit,
     onDownloadVoice: (VoiceProfile) -> Unit,
     onDeleteVoice: (String) -> Unit,
+    onUpdateFinalVoiceSpeed: (Float) -> Unit,
+    onToggleSteadyPace: (Boolean) -> Unit,
+    onToggleNormalizeLoudness: (Boolean) -> Unit,
 ) {
     var assemblyInput by remember { mutableStateOf(settings.assemblyAiApiKey) }
     var geminiInput by remember { mutableStateOf(settings.geminiApiKey) }
     var showAssembly by remember { mutableStateOf(false) }
     var showGemini by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
+    var finalSpeed by remember { mutableFloatStateOf(settings.renderVoiceSpeed) }
 
-    LaunchedEffect(settings.assemblyAiApiKey, settings.geminiApiKey) {
+    LaunchedEffect(settings.assemblyAiApiKey, settings.geminiApiKey, settings.renderVoiceSpeed) {
         if (assemblyInput.isEmpty() && settings.assemblyAiApiKey.isNotEmpty()) {
             assemblyInput = settings.assemblyAiApiKey
         }
         if (geminiInput.isEmpty() && settings.geminiApiKey.isNotEmpty()) {
             geminiInput = settings.geminiApiKey
         }
+        finalSpeed = settings.renderVoiceSpeed
     }
 
     Scaffold(
@@ -350,6 +364,138 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Voice Speed & Background Processing Card
+                item {
+                    DarkStudioCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Speed, contentDescription = null, tint = EmberRed)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Voice Speed & Background Processing",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Voice clips always generate at steady 1.0x. Adjust the final speed below (or in Step 5 Render) after all clips are done.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Final Voice Speed (After Generation)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.2fx", finalSpeed),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = EmberRed,
+                            )
+                            TextButton(
+                                onClick = {
+                                    finalSpeed = 1.0f
+                                    onUpdateFinalVoiceSpeed(1.0f)
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_reset_voice_speed_button"),
+                            ) {
+                                Text("Reset 1.00x", color = TextSecondary)
+                            }
+                        }
+                        Slider(
+                            value = finalSpeed,
+                            onValueChange = { finalSpeed = it },
+                            onValueChangeFinished = { onUpdateFinalVoiceSpeed(finalSpeed) },
+                            valueRange = 0.75f..1.45f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = EmberRed,
+                                activeTrackColor = EmberRed,
+                                inactiveTrackColor = CardSurfaceElevated,
+                            ),
+                            modifier = Modifier.testTag("settings_final_voice_speed_slider"),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = "VoxCPM2 Steady Pace Lock (1.0x)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                )
+                                Text(
+                                    text = "Prevents fast/slow jumps between cloned voice lines.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                )
+                            }
+                            Switch(
+                                checked = settings.voxCpmSteadyPace,
+                                onCheckedChange = onToggleSteadyPace,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = TextPrimary,
+                                    checkedTrackColor = EmberRed,
+                                ),
+                                modifier = Modifier.testTag("settings_steady_pace_switch"),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = "Auto-Level Voice Volume (အသံအတိုးအကျယ်ညှိ)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                )
+                                Text(
+                                    text = "Normalizes loudness evenly across every line & on Render.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                )
+                            }
+                            Switch(
+                                checked = settings.normalizeVoiceLoudness,
+                                onCheckedChange = onToggleNormalizeLoudness,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = TextPrimary,
+                                    checkedTrackColor = EmberRed,
+                                ),
+                                modifier = Modifier.testTag("settings_normalize_loudness_switch"),
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianBg,
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Background Foreground Service is active automatically during Transcription, Translation, Voice Over & Render so jobs keep running with the screen off. Allow notification permission and disable aggressive Battery Saver if your phone pauses background apps.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(12.dp),
+                            )
                         }
                     }
                 }

@@ -1,13 +1,21 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -89,6 +97,23 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
     val combineState by viewModel.combineState.collectAsStateWithLifecycle()
     val thumbnailState by viewModel.thumbnailState.collectAsStateWithLifecycle()
     val subtitleModeState by viewModel.subtitleModeState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Ongoing background task notification falls back gracefully if denied */ }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     NavHost(
         navController = navController,
@@ -244,6 +269,9 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 onTestGeminiKey = { key -> viewModel.testGeminiKey(key) },
                 onDownloadVoice = { voice -> viewModel.downloadVoicePack(voice) },
                 onDeleteVoice = { voiceId -> viewModel.deleteVoicePack(voiceId) },
+                onUpdateFinalVoiceSpeed = { speed -> viewModel.saveRenderVoiceSpeed(speed) },
+                onToggleSteadyPace = { enabled -> viewModel.saveVoxCpmSteadyPace(enabled) },
+                onToggleNormalizeLoudness = { enabled -> viewModel.saveNormalizeVoiceLoudness(enabled) },
             )
         }
 
@@ -357,6 +385,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     isRecordingSample = voiceOverState.isRecordingSample,
                     recordingSeconds = voiceOverState.recordingSeconds,
                     isTestingVoxCpm = voiceOverState.isTestingVoxCpm,
+                    isTestingEdgeTts = voiceOverState.isTestingEdgeTts,
                     errorMessage = perProjectVoice.errorMessage ?: voiceOverState.errorMessage,
                     infoMessage = perProjectVoice.infoMessage ?: voiceOverState.infoMessage,
                 )
@@ -384,7 +413,17 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     },
                     onTestVoxCpm = { viewModel.testVoxCpmConnection(projectId) },
                     onPreviewVoxCpm = { viewModel.previewVoxCpmVoice(projectId) },
-                    onGenerateAll = { viewModel.generateAllVoiceOvers(projectId) },
+                    onToggleSteadyPace = { enabled -> viewModel.saveVoxCpmSteadyPace(enabled) },
+                    onSelectVoxCpmConcurrency = { workers -> viewModel.saveVoxCpmConcurrency(workers) },
+                    onToggleSkipExisting = { enabled -> viewModel.saveSkipExistingVoiceClips(enabled) },
+                    onToggleNormalizeLoudness = { enabled -> viewModel.saveNormalizeVoiceLoudness(enabled) },
+                    onSaveEdgeConfig = { voiceId, pitchHz -> viewModel.saveEdgeTtsConfig(voiceId, pitchHz) },
+                    onTestEdgeTts = { viewModel.testEdgeTtsConnection(projectId) },
+                    onPreviewEdgeTts = { viewModel.previewEdgeTtsVoice(projectId) },
+                    onSaveVoiceClone = { name -> viewModel.saveCurrentVoiceClone(projectId, name) },
+                    onApplySavedClone = { clone -> viewModel.applySavedVoiceClone(projectId, clone) },
+                    onDeleteSavedClone = { clone -> viewModel.deleteSavedVoiceClone(clone) },
+                    onGenerateAll = { force -> viewModel.generateAllVoiceOvers(projectId, forceRegenerate = force) },
                     onCancelGenerate = { viewModel.cancelVoiceGeneration(projectId) },
                     onTogglePlaySegment = { path -> viewModel.togglePlayAudio(path) },
                     onClearMessages = { viewModel.clearVoiceOverMessages(projectId) },

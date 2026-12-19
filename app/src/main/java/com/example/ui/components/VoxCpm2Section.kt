@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -33,6 +35,9 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +71,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.local.ApiKeySettings
 import com.example.data.local.DEFAULT_VOXCPM2_SERVER_URL
+import com.example.tts.SavedVoiceClone
 import com.example.ui.VoiceOverUiState
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
 import com.example.ui.theme.EmberSoft
@@ -102,11 +110,20 @@ fun VoxCpm2Section(
     ) -> Unit,
     onTestConnection: () -> Unit,
     onPreviewVoxCpm: () -> Unit,
-    onGenerateAll: () -> Unit,
+    onGenerateAll: (forceRegenerate: Boolean) -> Unit,
     onCancelGenerate: () -> Unit,
+    onToggleSteadyPace: (Boolean) -> Unit,
+    onSelectConcurrency: (Int) -> Unit,
+    onToggleSkipExisting: (Boolean) -> Unit,
+    onToggleNormalizeLoudness: (Boolean) -> Unit,
+    onSaveVoiceClone: (String) -> Unit,
+    onApplySavedClone: (SavedVoiceClone) -> Unit,
+    onDeleteSavedClone: (SavedVoiceClone) -> Unit,
 ) {
     val context = LocalContext.current
     var showServerSettings by remember { mutableStateOf(false) }
+    var showSaveCloneDialog by remember { mutableStateOf(false) }
+    var saveCloneNameInput by remember { mutableStateOf("") }
     var micPermissionError by remember { mutableStateOf<String?>(null) }
 
     var serverUrl by remember { mutableStateOf(settings.voxCpmServerUrl) }
@@ -471,6 +488,265 @@ fun VoxCpm2Section(
                 ),
                 modifier = Modifier.testTag("voxcpm_cfg_slider"),
             )
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Steady Pace Lock (1.0x တစ်မတ်တည်း)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = "Keeps every cloned line at uniform 1.0x speed. Adjust final speed after generating in Settings or Step 5 Render.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                    )
+                }
+                Switch(
+                    checked = settings.voxCpmSteadyPace,
+                    onCheckedChange = onToggleSteadyPace,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = TextPrimary,
+                        checkedTrackColor = EmberRed,
+                    ),
+                    modifier = Modifier.testTag("voxcpm_steady_pace_switch"),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Auto-Level Volume (အသံအတိုးအကျယ်ညှိ)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = "Levels every clip to uniform loudness so voice won't jump loud/quiet.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                    )
+                }
+                Switch(
+                    checked = settings.normalizeVoiceLoudness,
+                    onCheckedChange = onToggleNormalizeLoudness,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = TextPrimary,
+                        checkedTrackColor = EmberRed,
+                    ),
+                    modifier = Modifier.testTag("voxcpm_normalize_switch"),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Clone Speed (Parallel Workers)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+            )
+            Text(
+                text = "2x runs two lines at once for faster cloning; use 1x if public server hits quota.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted,
+            )
+            Spacer(Modifier.height(6.dp))
+            SegmentedToggle(
+                options = listOf("1x Safe", "2x Fast", "3x Turbo"),
+                selectedIndex = (settings.voxCpmConcurrency - 1).coerceIn(0, 2),
+                onSelect = { idx -> onSelectConcurrency(idx + 1) },
+                testTagPrefix = "voxcpm_concurrency",
+            )
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Skip Already Generated Clips",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                    )
+                    Text(
+                        text = "Skips finished clips to resume faster if interrupted.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                    )
+                }
+                Switch(
+                    checked = settings.skipExistingVoiceClips,
+                    onCheckedChange = onToggleSkipExisting,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = TextPrimary,
+                        checkedTrackColor = EmberRed,
+                    ),
+                    modifier = Modifier.testTag("voxcpm_skip_existing_switch"),
+                )
+            }
+        }
+
+        // Saved Reusable Voice Clones Library
+        val savedClones = settings.savedVoiceClones
+        DarkStudioCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bookmarks,
+                        contentDescription = null,
+                        tint = EmberRed,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "Saved Voice Clones (သိမ်းထားသော အသံများ)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = "Reuse cloned voices across future videos with 1 tap.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    saveCloneNameInput = settings.voxCpmRefAudioName
+                        .substringBeforeLast('.')
+                        .takeIf { it.isNotBlank() && !it.startsWith("Recorded sample") }
+                        .orEmpty()
+                    showSaveCloneDialog = true
+                },
+                enabled = hasRefOrStyle && !uiState.isRecordingSample,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("voxcpm_save_clone_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BookmarkAdd,
+                    contentDescription = null,
+                    tint = EmberRed,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Save Current Voice to Library", color = TextPrimary)
+            }
+
+            if (savedClones.isEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "No saved voices yet. Pick/record a sample above and tap Save Current Voice to Library.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+            } else {
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    savedClones.forEach { clone ->
+                        val isActive = clone.audioPath.isNotBlank() && clone.audioPath == settings.voxCpmRefAudioPath
+                        val cloneFile = clone.audioPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                        val isPlayingClone = cloneFile != null && uiState.playingAudioPath == cloneFile.absolutePath
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isActive) EmberSoft else ObsidianBg,
+                            border = BorderStroke(1.dp, if (isActive) EmberRed else SubtleBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("saved_clone_card_${clone.id}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = clone.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val meta = buildString {
+                                        if (clone.audioDisplayName.isNotBlank()) append(clone.audioDisplayName)
+                                        if (clone.controlInstruction.isNotBlank()) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append(clone.controlInstruction)
+                                        }
+                                        if (isEmpty()) append("Saved style")
+                                    }
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isActive) SuccessGreen else TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (cloneFile != null) {
+                                    IconButton(
+                                        onClick = { onTogglePlaySample(cloneFile.absolutePath) },
+                                        modifier = Modifier.testTag("saved_clone_play_${clone.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPlayingClone) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (isPlayingClone) "Stop ${clone.name}" else "Play ${clone.name}",
+                                            tint = if (isPlayingClone) EmberRed else TextSecondary,
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { onApplySavedClone(clone) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("saved_clone_use_${clone.id}"),
+                                ) {
+                                    Text(
+                                        text = if (isActive) "Active" else "Use",
+                                        color = if (isActive) SuccessGreen else EmberRed,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteSavedClone(clone) },
+                                    modifier = Modifier.testTag("saved_clone_delete_${clone.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Delete ${clone.name}",
+                                        tint = TextMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Server & Optional HF Token Card (Collapsible)
@@ -642,16 +918,38 @@ fun VoxCpm2Section(
                 }
                 Spacer(Modifier.height(10.dp))
                 EmberGradientButton(
-                    text = if (generatedCount > 0) {
-                        "Regenerate All with VoxCPM2 (48 kHz)"
+                    text = if (generatedCount > 0 && settings.skipExistingVoiceClips) {
+                        "Clone Missing / Resume (VoxCPM2)"
                     } else {
                         "Generate All Voice Overs (VoxCPM2)"
                     },
                     icon = Icons.Rounded.RecordVoiceOver,
                     enabled = hasRefOrStyle && hasSegments && !uiState.isRecordingSample,
-                    onClick = onGenerateAll,
+                    onClick = { onGenerateAll(false) },
                     testTag = "voxcpm_generate_all_button",
                 )
+                if (generatedCount > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onGenerateAll(true) },
+                        enabled = hasRefOrStyle && hasSegments && !uiState.isRecordingSample,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("voxcpm_force_regen_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Force Regenerate All Clips", color = TextSecondary)
+                    }
+                }
                 if (!hasRefOrStyle) {
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -662,5 +960,63 @@ fun VoxCpm2Section(
                 }
             }
         }
+    }
+
+    if (showSaveCloneDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveCloneDialog = false },
+            containerColor = CardSurface,
+            title = { Text("Save Voice Clone", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Give this voice profile a name so you can reuse it on future videos.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = saveCloneNameInput,
+                        onValueChange = { saveCloneNameInput = it },
+                        label = { Text("Voice name", color = TextSecondary) },
+                        placeholder = { Text("e.g. Burmese Narrator Male", color = TextMuted) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = textFieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_clone_name_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = saveCloneNameInput.trim()
+                        if (trimmed.isNotBlank()) {
+                            onSaveVoiceClone(trimmed)
+                            showSaveCloneDialog = false
+                            saveCloneNameInput = ""
+                        }
+                    },
+                    enabled = saveCloneNameInput.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = EmberRed),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("save_clone_confirm_button"),
+                ) {
+                    Text("Save", color = TextPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSaveCloneDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("save_clone_cancel_button"),
+                ) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            },
+        )
     }
 }

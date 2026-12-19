@@ -30,6 +30,7 @@ import com.example.data.local.SyncMode
 import com.example.data.local.TargetLanguage
 import com.example.data.local.TranslationMode
 import com.example.data.local.TranslationStyle
+import com.example.data.local.VOICE_ENGINE_EDGE
 import com.example.data.local.VOICE_ENGINE_VOXCPM2
 import com.example.data.remote.AssemblyAiService
 import com.example.data.remote.BilibiliService
@@ -46,19 +47,28 @@ import com.example.media.SubtitleCue
 import com.example.media.VideoFrameExtractor
 import com.example.media.VideoMetadataHelper
 import com.example.media.VideoProbeResult
+import com.example.service.RecapBackgroundService
+import com.example.tts.AudioLoudnessNormalizer
+import com.example.tts.EdgeTtsClient
+import com.example.tts.EdgeTtsRequest
+import com.example.tts.EdgeTtsVoice
 import com.example.tts.NaraModelDownloader
 import com.example.tts.NaraOnnxTtsEngine
+import com.example.tts.SavedVoiceClone
 import com.example.tts.VoiceDownloadProgress
 import com.example.tts.VoiceProfile
 import com.example.tts.VoiceSampleRecorder
 import com.example.tts.VoxCpm2Client
 import com.example.tts.VoxCpm2Request
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -68,9 +78,13 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class TranscriptionStage(val label: String) {
     EXTRACT("Extract"),
@@ -120,6 +134,7 @@ data class VoiceOverUiState(
     val isRecordingSample: Boolean = false,
     val recordingSeconds: Int = 0,
     val isTestingVoxCpm: Boolean = false,
+    val isTestingEdgeTts: Boolean = false,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
 )
@@ -205,6 +220,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private val geminiService = GeminiTranslationService()
     private val modelDownloader = NaraModelDownloader(appContext)
     private val ttsEngine = NaraOnnxTtsEngine(modelDownloader)
+    private val edgeTtsClient = EdgeTtsClient()
     private val voxCpm2Client = VoxCpm2Client()
     private val sampleRecorder = VoiceSampleRecorder()
     private var sampleRecordJob: Job? = null
@@ -477,6 +493,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startTranscription(projectId: Long) {
         if (transcriptionJobs[projectId]?.isActive == true) return
+        val taskKey = "transcribe_$projectId"
         val job = viewModelScope.launch {
             val timerJob = launch {
                 var sec = 0
@@ -494,6 +511,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     error("ASSEMBLYAI_API_KEY is missing. Please add it in Settings.")
                 }
 
+                val shortName = project.name.take(24)
+                RecapBackgroundService.updateTask(appContext, taskKey, "Transcribing: $shortName (extracting audio)")
                 dao.updateProject(project.copy(step2Status = StepStatus.IN_PROGRESS.name))
                 updateTranscriptionState(projectId) {
                     TranscriptionUiState(
@@ -508,11 +527,13 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     videoFile = File(project.videoPath),
                     outputDir = projectDir,
                 ) { pct ->
+                    RecapBackgroundService.updateTask(appContext, taskKey, "Transcribing $shortName • Audio $pct%")
                     updateTranscriptionState(projectId) {
                         it.copy(statusMessage = "Extracting audio... $pct%")
                     }
                 }
 
+                RecapBackgroundService.updateTask(appContext, taskKey, "Uploading audio: $shortName")
                 updateTranscriptionState(projectId) {
                     it.copy(
                         activeStage = TranscriptionStage.PLAN,
@@ -521,11 +542,13 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val uploadUrl = assemblyAiService.uploadAudio(apiKey, audioFile) { pct ->
+                    RecapBackgroundService.updateTask(appContext, taskKey, "Uploading $shortName • $pct%")
                     updateTranscriptionState(projectId) {
                         it.copy(statusMessage = "Uploading audio... $pct%")
                     }
                 }
 
+                RecapBackgroundService.updateTask(appContext, taskKey, "Transcribing speech: $shortName")
                 updateTranscriptionState(projectId) {
                     it.copy(
                         activeStage = TranscriptionStage.TRANSCRIBE,
@@ -539,6 +562,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     sourceLanguage = project.sourceLanguage,
                     betterMode = project.betterMode,
                 ) { statusMsg ->
+                    RecapBackgroundService.updateTask(appContext, taskKey, "$shortName • $statusMsg")
                     updateTranscriptionState(projectId) { it.copy(statusMessage = statusMsg) }
                 }
 
@@ -601,6 +625,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 timerJob.cancel()
                 transcriptionJobs.remove(projectId)
+                RecapBackgroundService.finishTask(appContext, taskKey)
             }
         }
         transcriptionJobs[projectId] = job
@@ -771,6 +796,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startAutoTranslation(projectId: Long) {
         if (translationJobs[projectId]?.isActive == true) return
+        val taskKey = "translate_$projectId"
         val job = viewModelScope.launch {
             try {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
@@ -782,6 +808,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     error("GEMINI_API_KEY is missing. Please add it in Settings.")
                 }
 
+                val shortName = project.name.take(24)
+                RecapBackgroundService.updateTask(appContext, taskKey, "Translating: $shortName")
                 dao.updateProject(project.copy(step3Status = StepStatus.IN_PROGRESS.name))
                 val targetLang = TargetLanguage.valueOf(project.targetLanguage)
                 val style = TranslationStyle.valueOf(project.translationStyle)
@@ -836,6 +864,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 var partOffset = 0
                 for ((partIdx, part) in parts.withIndex()) {
                     val partNumber = partIdx + 1
+                    RecapBackgroundService.updateTask(
+                        appContext,
+                        taskKey,
+                        "Translating $shortName • Part $partNumber/$totalParts ($doneCount/${segments.size})",
+                    )
                     updateTranslationState(projectId) {
                         it.copy(progressText = "Translating Part $partNumber/$totalParts ($doneCount / ${segments.size})...")
                     }
@@ -945,6 +978,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 translationJobs.remove(projectId)
+                RecapBackgroundService.finishTask(appContext, taskKey)
             }
         }
         translationJobs[projectId] = job
@@ -1078,6 +1112,127 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 denoise = denoise,
                 cfgValue = cfgValue,
             )
+        }
+    }
+
+    fun saveVoxCpmSteadyPace(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveVoxCpmSteadyPace(enabled)
+        }
+    }
+
+    fun saveRenderVoiceSpeed(speed: Float) {
+        viewModelScope.launch {
+            settingsRepo.saveRenderVoiceSpeed(speed)
+        }
+    }
+
+    fun saveCurrentVoiceClone(projectId: Long, cloneName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val cleanName = cloneName.trim()
+                if (cleanName.isBlank()) error("Please enter a name for this voice clone.")
+                val s = settingsRepo.getCurrentSettings()
+                val srcFile = s.voxCpmRefAudioPath
+                    .takeIf { it.isNotBlank() }
+                    ?.let { File(it) }
+                    ?.takeIf { it.exists() && it.length() > 0L }
+                if (srcFile == null && s.voxCpmControlInstruction.isBlank()) {
+                    error("Pick or record a voice sample (or enter a Voice Style) before saving.")
+                }
+
+                val clonesDir = File(appContext.filesDir, "voice_clones").apply { mkdirs() }
+                val id = UUID.randomUUID().toString().take(12)
+                var permanentPath = ""
+                var displayName = s.voxCpmRefAudioName
+                if (srcFile != null) {
+                    val ext = srcFile.extension.lowercase()
+                        .takeIf { it in setOf("wav", "mp3", "m4a", "ogg", "opus", "flac", "mp4") }
+                        ?: "wav"
+                    val destFile = File(clonesDir, "clone_${id}.$ext")
+                    srcFile.copyTo(destFile, overwrite = true)
+                    permanentPath = destFile.absolutePath
+                    if (displayName.isBlank()) displayName = srcFile.name
+                }
+
+                val newClone = SavedVoiceClone(
+                    id = id,
+                    name = cleanName,
+                    audioPath = permanentPath,
+                    audioDisplayName = displayName,
+                    controlInstruction = s.voxCpmControlInstruction.trim(),
+                    promptText = s.voxCpmPromptText.trim(),
+                    usePromptText = s.voxCpmUsePromptText,
+                    denoise = s.voxCpmDenoise,
+                    cfgValue = s.voxCpmCfgValue,
+                    createdAt = System.currentTimeMillis(),
+                )
+                val updated = listOf(newClone) + s.savedVoiceClones
+                settingsRepo.saveVoiceClonesList(updated)
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(errorMessage = null, infoMessage = "Saved voice clone \"$cleanName\" for reuse in future videos.")
+                }
+            } catch (e: Exception) {
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(errorMessage = e.localizedMessage ?: "Failed to save voice clone.")
+                }
+            }
+        }
+    }
+
+    fun applySavedVoiceClone(projectId: Long, clone: SavedVoiceClone) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val s = settingsRepo.getCurrentSettings()
+                val cloneFile = clone.audioPath.takeIf { it.isNotBlank() }?.let { File(it) }
+                if (clone.audioPath.isNotBlank() && (cloneFile == null || !cloneFile.exists())) {
+                    error("Saved audio file for \"${clone.name}\" was not found.")
+                }
+                settingsRepo.saveVoiceEngine(VOICE_ENGINE_VOXCPM2)
+                settingsRepo.saveVoxCpmReferenceAudio(
+                    path = cloneFile?.absolutePath.orEmpty(),
+                    displayName = clone.audioDisplayName.ifBlank { clone.name },
+                )
+                settingsRepo.saveVoxCpmConfig(
+                    serverUrl = s.voxCpmServerUrl,
+                    hfToken = s.hfToken,
+                    controlInstruction = clone.controlInstruction,
+                    promptText = clone.promptText,
+                    usePromptText = clone.usePromptText,
+                    denoise = clone.denoise,
+                    cfgValue = clone.cfgValue,
+                )
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(errorMessage = null, infoMessage = "Loaded saved voice: ${clone.name}")
+                }
+            } catch (e: Exception) {
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(errorMessage = e.localizedMessage ?: "Could not load saved voice clone.")
+                }
+            }
+        }
+    }
+
+    fun deleteSavedVoiceClone(clone: SavedVoiceClone) {
+        viewModelScope.launch(Dispatchers.IO) {
+            stopAudioPlayback()
+            val s = settingsRepo.getCurrentSettings()
+            val updated = s.savedVoiceClones.filterNot { it.id == clone.id }
+            settingsRepo.saveVoiceClonesList(updated)
+
+            // Only delete files stored inside our dedicated voice_clones directory
+            if (clone.audioPath.isNotBlank()) {
+                val clonesDir = File(appContext.filesDir, "voice_clones").canonicalPath
+                val target = File(clone.audioPath)
+                runCatching {
+                    if (target.exists() && target.canonicalPath.startsWith(clonesDir)) {
+                        target.delete()
+                    }
+                }
+                if (s.voxCpmRefAudioPath == clone.audioPath) {
+                    settingsRepo.saveVoxCpmReferenceAudio("", "")
+                }
+            }
         }
     }
 
@@ -1237,6 +1392,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         promptText = s.voxCpmPromptText,
                         cfgValue = s.voxCpmCfgValue,
                         denoise = s.voxCpmDenoise,
+                        steadyPaceLock = s.voxCpmSteadyPace,
+                        normalizeLoudness = s.normalizeVoiceLoudness,
                     ),
                     outputWavFile = sampleFile,
                 )
@@ -1263,6 +1420,101 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveVoxCpmConcurrency(workers: Int) {
+        viewModelScope.launch {
+            settingsRepo.saveVoxCpmConcurrency(workers)
+        }
+    }
+
+    fun saveSkipExistingVoiceClips(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveSkipExistingVoiceClips(enabled)
+        }
+    }
+
+    fun saveNormalizeVoiceLoudness(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveNormalizeVoiceLoudness(enabled)
+        }
+    }
+
+    fun saveEdgeTtsConfig(voiceId: String, pitchHz: Int) {
+        viewModelScope.launch {
+            settingsRepo.saveEdgeTtsConfig(voiceId, pitchHz)
+        }
+    }
+
+    fun testEdgeTtsConnection(projectId: Long) {
+        viewModelScope.launch {
+            _voiceOverState.update { it.copy(isTestingEdgeTts = true) }
+            updateVoiceOverProjectState(projectId) { it.copy(errorMessage = null, infoMessage = null) }
+            val result = edgeTtsClient.testConnection()
+            _voiceOverState.update { it.copy(isTestingEdgeTts = false) }
+            result.fold(
+                onSuccess = { msg ->
+                    updateVoiceOverProjectState(projectId) { it.copy(infoMessage = msg) }
+                },
+                onFailure = { err ->
+                    updateVoiceOverProjectState(projectId) {
+                        it.copy(errorMessage = err.localizedMessage ?: "Could not connect to Microsoft Edge TTS.")
+                    }
+                },
+            )
+        }
+    }
+
+    fun previewEdgeTtsVoice(projectId: Long) {
+        viewModelScope.launch {
+            try {
+                val s = settingsRepo.getCurrentSettings()
+                val voice = EdgeTtsVoice.byId(s.edgeVoiceId)
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(
+                        isGenerating = true,
+                        generationProgressText = "Generating Edge TTS preview (${voice.displayName})...",
+                        errorMessage = null,
+                        infoMessage = null,
+                    )
+                }
+                val sampleFile = File(appContext.cacheDir, "preview_edge_${voice.shortName}.wav")
+                val sampleText = if (voice.shortName.startsWith("my-MM")) {
+                    "မင်္ဂလာပါ။ ကျွန်တော်တို့ ရုပ်ရှင်ဇာတ်လမ်းအကျဉ်းကို စတင်ကြည့်ရှုကြပါစို့။"
+                } else {
+                    "Hello! Let's begin the movie recap narration at a steady pace."
+                }
+                edgeTtsClient.synthesizeToWav(
+                    request = EdgeTtsRequest(
+                        text = sampleText,
+                        voiceId = voice.shortName,
+                        ratePercent = 0,
+                        pitchHz = s.edgePitchHz,
+                        normalizeLoudness = s.normalizeVoiceLoudness,
+                    ),
+                    outputWavFile = sampleFile,
+                )
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(
+                        isGenerating = false,
+                        generationProgressText = "",
+                        infoMessage = "Edge TTS preview ready: ${voice.displayName} (1.0x steady).",
+                    )
+                }
+                togglePlayAudio(sampleFile.absolutePath)
+            } catch (e: CancellationException) {
+                updateVoiceOverProjectState(projectId) { it.copy(isGenerating = false, generationProgressText = "") }
+                throw e
+            } catch (e: Exception) {
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(
+                        isGenerating = false,
+                        generationProgressText = "",
+                        errorMessage = e.localizedMessage ?: "Edge TTS preview failed.",
+                    )
+                }
+            }
+        }
+    }
+
     private fun resolveUriDisplayName(uri: Uri): String {
         return runCatching {
             appContext.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -1272,176 +1524,361 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrNull().orEmpty()
     }
 
-    fun generateAllVoiceOvers(projectId: Long) {
+    fun generateAllVoiceOvers(projectId: Long, forceRegenerate: Boolean = false) {
         if (voiceJobs[projectId]?.isActive == true) return
+        val taskKey = "voice_$projectId"
         val job = viewModelScope.launch {
             try {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
                 val segments = dao.getSegments(projectId)
                 if (segments.isEmpty()) error("No segments found.")
                 val currentSettings = settingsRepo.getCurrentSettings()
-                val useVoxCpm2 = currentSettings.voiceEngine == VOICE_ENGINE_VOXCPM2
+                val skipExisting = currentSettings.skipExistingVoiceClips && !forceRegenerate
+                val normalizeLoudness = currentSettings.normalizeVoiceLoudness
+                val shortName = project.name.take(24)
 
                 val voiceDir = File(File(project.videoPath).parentFile ?: appContext.filesDir, "voiceovers").apply {
                     mkdirs()
                 }
 
-                if (useVoxCpm2) {
-                    val refFile = currentSettings.voxCpmRefAudioPath
-                        .takeIf { it.isNotBlank() }
-                        ?.let { File(it) }
-                        ?.takeIf { it.exists() }
-                    if (refFile == null && currentSettings.voxCpmControlInstruction.isBlank()) {
-                        error("Please pick/record a voice sample or enter a Voice Style description for VoxCPM2.")
-                    }
+                when (currentSettings.voiceEngine) {
+                    VOICE_ENGINE_VOXCPM2 -> {
+                        val refFile = currentSettings.voxCpmRefAudioPath
+                            .takeIf { it.isNotBlank() }
+                            ?.let { File(it) }
+                            ?.takeIf { it.exists() }
+                        if (refFile == null && currentSettings.voxCpmControlInstruction.isBlank()) {
+                            error("Please pick/record a voice sample or enter a Voice Style description for VoxCPM2.")
+                        }
 
-                    dao.updateProject(project.copy(step4Status = StepStatus.IN_PROGRESS.name))
-                    updateVoiceOverProjectState(projectId) {
-                        it.copy(
-                            isGenerating = true,
-                            currentSegmentIndex = 0,
-                            totalSegments = segments.size,
-                            generationProgressText = if (refFile != null) {
-                                "Uploading voice sample to VoxCPM2..."
+                        val toProcess = segments.filter { seg ->
+                            val text = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                            if (text.isBlank()) return@filter false
+                            if (!skipExisting) return@filter true
+                            val existingValid = seg.voiceIdUsed == "voxcpm2" &&
+                                seg.voiceAudioPath.isNotBlank() &&
+                                File(seg.voiceAudioPath).let { it.exists() && it.length() > 100L }
+                            !existingValid
+                        }
+                        val alreadyDone = segments.size - toProcess.size
+
+                        RecapBackgroundService.updateTask(appContext, taskKey, "VoxCPM2 Voice Over: $shortName")
+                        dao.updateProject(project.copy(step4Status = StepStatus.IN_PROGRESS.name))
+                        updateVoiceOverProjectState(projectId) {
+                            it.copy(
+                                isGenerating = true,
+                                currentSegmentIndex = alreadyDone,
+                                totalSegments = segments.size,
+                                generationProgressText = if (toProcess.isEmpty()) {
+                                    "All VoxCPM2 clips already ready."
+                                } else if (refFile != null) {
+                                    "Uploading sample once & starting ${currentSettings.voxCpmConcurrency}x fast clone..."
+                                } else {
+                                    "Connecting to VoxCPM2 server..."
+                                },
+                                errorMessage = null,
+                                infoMessage = null,
+                            )
+                        }
+
+                        if (toProcess.isNotEmpty()) {
+                            val remoteRefPath = if (refFile != null) {
+                                voxCpm2Client.uploadReferenceAudio(
+                                    rawServerUrl = currentSettings.voxCpmServerUrl,
+                                    hfToken = currentSettings.hfToken,
+                                    audioFile = refFile,
+                                )
                             } else {
-                                "Connecting to VoxCPM2 server..."
-                            },
-                            errorMessage = null,
-                            infoMessage = null,
-                        )
-                    }
+                                null
+                            }
 
-                    val remoteRefPath = if (refFile != null) {
-                        voxCpm2Client.uploadReferenceAudio(
-                            rawServerUrl = currentSettings.voxCpmServerUrl,
-                            hfToken = currentSettings.hfToken,
-                            audioFile = refFile,
-                        )
-                    } else {
-                        null
-                    }
+                            val workers = currentSettings.voxCpmConcurrency.coerceIn(1, 3)
+                            val semaphore = Semaphore(workers)
+                            val completedCounter = AtomicInteger(alreadyDone)
+                            val generatedCounter = AtomicInteger(0)
 
-                    var generatedCount = 0
-                    segments.forEachIndexed { idx, seg ->
-                        currentCoroutineContext().ensureActive()
-                        val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
-                        if (textToSpeak.isNotBlank()) {
+                            coroutineScope {
+                                toProcess.map { seg ->
+                                    async(Dispatchers.IO) {
+                                        semaphore.withPermit {
+                                            currentCoroutineContext().ensureActive()
+                                            val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                                            val wavFile = File(voiceDir, "seg_${seg.id}_voxcpm2.wav")
+                                            val request = VoxCpm2Request(
+                                                serverUrl = currentSettings.voxCpmServerUrl,
+                                                hfToken = currentSettings.hfToken,
+                                                text = textToSpeak,
+                                                controlInstruction = currentSettings.voxCpmControlInstruction,
+                                                uploadedRefPath = remoteRefPath,
+                                                usePromptText = currentSettings.voxCpmUsePromptText,
+                                                promptText = currentSettings.voxCpmPromptText,
+                                                cfgValue = currentSettings.voxCpmCfgValue,
+                                                denoise = currentSettings.voxCpmDenoise,
+                                                steadyPaceLock = currentSettings.voxCpmSteadyPace,
+                                                normalizeLoudness = normalizeLoudness,
+                                            )
+                                            val durationMs = try {
+                                                voxCpm2Client.synthesizeToWav(request, wavFile)
+                                            } catch (ce: CancellationException) {
+                                                throw ce
+                                            } catch (_: Exception) {
+                                                delay(700L)
+                                                currentCoroutineContext().ensureActive()
+                                                voxCpm2Client.synthesizeToWav(request, wavFile)
+                                            }
+                                            dao.updateSegment(
+                                                seg.copy(
+                                                    voiceAudioPath = wavFile.absolutePath,
+                                                    voiceDurationMs = durationMs,
+                                                    voiceIdUsed = "voxcpm2",
+                                                )
+                                            )
+                                            val doneNow = completedCounter.incrementAndGet()
+                                            generatedCounter.incrementAndGet()
+                                            RecapBackgroundService.updateTask(
+                                                appContext,
+                                                taskKey,
+                                                "Voice Clone $shortName • $doneNow/${segments.size} (${workers}x)",
+                                            )
+                                            updateVoiceOverProjectState(projectId) {
+                                                it.copy(
+                                                    currentSegmentIndex = doneNow,
+                                                    totalSegments = segments.size,
+                                                    generationProgressText =
+                                                        "VoxCPM2 (${workers}x) • $doneNow/${segments.size} (1.0x • leveled)...",
+                                                )
+                                            }
+                                        }
+                                    }
+                                }.awaitAll()
+                            }
+
+                            val latest = dao.getProject(projectId) ?: project
+                            dao.updateProject(
+                                latest.copy(
+                                    step4Status = StepStatus.COMPLETED.name,
+                                    step5Status = if (latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
+                                    updatedAt = System.currentTimeMillis(),
+                                )
+                            )
+                            val genCount = generatedCounter.get()
                             updateVoiceOverProjectState(projectId) {
                                 it.copy(
-                                    currentSegmentIndex = idx + 1,
-                                    totalSegments = segments.size,
-                                    generationProgressText =
-                                        "VoxCPM2 • Segment ${idx + 1}/${segments.size} (48 kHz clone)...",
+                                    isGenerating = false,
+                                    generationProgressText = "Cloned $genCount clips ($alreadyDone skipped) • Leveled 1.0x",
+                                    infoMessage = "VoxCPM2 done ($genCount new, $alreadyDone skipped). Volume leveled & pace locked at 1.0x.",
                                 )
                             }
-                            val wavFile = File(voiceDir, "seg_${seg.id}_voxcpm2.wav")
-                            val durationMs = voxCpm2Client.synthesizeToWav(
-                                request = VoxCpm2Request(
-                                    serverUrl = currentSettings.voxCpmServerUrl,
-                                    hfToken = currentSettings.hfToken,
-                                    text = textToSpeak,
-                                    controlInstruction = currentSettings.voxCpmControlInstruction,
-                                    uploadedRefPath = remoteRefPath,
-                                    usePromptText = currentSettings.voxCpmUsePromptText,
-                                    promptText = currentSettings.voxCpmPromptText,
-                                    cfgValue = currentSettings.voxCpmCfgValue,
-                                    denoise = currentSettings.voxCpmDenoise,
-                                ),
-                                outputWavFile = wavFile,
-                            )
-                            dao.updateSegment(
-                                seg.copy(
-                                    voiceAudioPath = wavFile.absolutePath,
-                                    voiceDurationMs = durationMs,
-                                    voiceIdUsed = "voxcpm2",
+                        } else {
+                            val latest = dao.getProject(projectId) ?: project
+                            dao.updateProject(
+                                latest.copy(
+                                    step4Status = StepStatus.COMPLETED.name,
+                                    step5Status = if (latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
+                                    updatedAt = System.currentTimeMillis(),
                                 )
                             )
-                            generatedCount++
+                            updateVoiceOverProjectState(projectId) {
+                                it.copy(
+                                    isGenerating = false,
+                                    generationProgressText = "All ${segments.size} VoxCPM2 clips already ready",
+                                    infoMessage = "Skipped existing clips. Turn off 'Skip existing' or tap Regenerate All to re-clone.",
+                                )
+                            }
                         }
+                        return@launch
                     }
 
-                    val latest = dao.getProject(projectId) ?: project
-                    dao.updateProject(
-                        latest.copy(
-                            step4Status = StepStatus.COMPLETED.name,
-                            step5Status = if (latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
-                            updatedAt = System.currentTimeMillis(),
-                        )
-                    )
-                    updateVoiceOverProjectState(projectId) {
-                        it.copy(
-                            isGenerating = false,
-                            generationProgressText = "Generated $generatedCount clips with VoxCPM2 (48 kHz)",
-                            infoMessage = "All voiceovers cloned with OpenBMB VoxCPM2.",
-                        )
-                    }
-                    return@launch
-                }
+                    VOICE_ENGINE_EDGE -> {
+                        val voice = EdgeTtsVoice.byId(currentSettings.edgeVoiceId)
+                        val edgeKey = "edge:${voice.shortName}"
+                        val toProcess = segments.filter { seg ->
+                            val text = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                            if (text.isBlank()) return@filter false
+                            if (!skipExisting) return@filter true
+                            val existingValid = seg.voiceIdUsed == edgeKey &&
+                                seg.voiceAudioPath.isNotBlank() &&
+                                File(seg.voiceAudioPath).let { it.exists() && it.length() > 100L }
+                            !existingValid
+                        }
+                        val alreadyDone = segments.size - toProcess.size
 
-                // Default: Nara Mini v1 local ONNX CPU synthesis
-                if (!modelDownloader.isVoiceInstalled(project.selectedVoiceId)) {
-                    error("Please download the ${VoiceProfile.byId(project.selectedVoiceId).displayName} ONNX model pack first.")
-                }
+                        RecapBackgroundService.updateTask(appContext, taskKey, "Edge TTS: $shortName (${voice.displayName})")
+                        dao.updateProject(project.copy(step4Status = StepStatus.IN_PROGRESS.name))
+                        updateVoiceOverProjectState(projectId) {
+                            it.copy(
+                                isGenerating = true,
+                                currentSegmentIndex = alreadyDone,
+                                totalSegments = segments.size,
+                                generationProgressText = "Microsoft Edge TTS • Starting fast synthesis...",
+                                errorMessage = null,
+                                infoMessage = null,
+                            )
+                        }
 
-                dao.updateProject(project.copy(step4Status = StepStatus.IN_PROGRESS.name))
+                        val semaphore = Semaphore(3)
+                        val completedCounter = AtomicInteger(alreadyDone)
+                        val generatedCounter = AtomicInteger(0)
 
-                updateVoiceOverProjectState(projectId) {
-                    it.copy(
-                        isGenerating = true,
-                        currentSegmentIndex = 0,
-                        totalSegments = segments.size,
-                        generationProgressText = "Waiting for local TTS engine...",
-                        errorMessage = null,
-                        infoMessage = null,
-                    )
-                }
-
-                segments.forEachIndexed { idx, seg ->
-                    val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
-                    if (textToSpeak.isNotBlank()) {
-                        val wavFile = File(voiceDir, "seg_${seg.id}_${project.selectedVoiceId}.wav")
-                        val durationMs = ttsMutex.withLock {
-                            ttsEngine.synthesizeToWav(
-                                text = textToSpeak,
-                                voiceId = project.selectedVoiceId,
-                                speed = project.voiceSpeed,
-                                outputWavFile = wavFile,
-                            ) { chunkIdx, chunkTotal ->
-                                updateVoiceOverProjectState(projectId) {
-                                    it.copy(
-                                        currentSegmentIndex = idx + 1,
-                                        totalSegments = segments.size,
-                                        generationProgressText =
-                                            "Segment ${idx + 1}/${segments.size} (chunk $chunkIdx/$chunkTotal) • 24kHz Mono",
-                                    )
+                        coroutineScope {
+                            toProcess.map { seg ->
+                                async(Dispatchers.IO) {
+                                    semaphore.withPermit {
+                                        currentCoroutineContext().ensureActive()
+                                        val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                                        val wavFile = File(voiceDir, "seg_${seg.id}_edge.wav")
+                                        val req = EdgeTtsRequest(
+                                            text = textToSpeak,
+                                            voiceId = voice.shortName,
+                                            ratePercent = 0,
+                                            pitchHz = currentSettings.edgePitchHz,
+                                            normalizeLoudness = normalizeLoudness,
+                                        )
+                                        val durationMs = try {
+                                            edgeTtsClient.synthesizeToWav(req, wavFile)
+                                        } catch (ce: CancellationException) {
+                                            throw ce
+                                        } catch (_: Exception) {
+                                            delay(400L)
+                                            currentCoroutineContext().ensureActive()
+                                            edgeTtsClient.synthesizeToWav(req, wavFile)
+                                        }
+                                        dao.updateSegment(
+                                            seg.copy(
+                                                voiceAudioPath = wavFile.absolutePath,
+                                                voiceDurationMs = durationMs,
+                                                voiceIdUsed = edgeKey,
+                                            )
+                                        )
+                                        val doneNow = completedCounter.incrementAndGet()
+                                        generatedCounter.incrementAndGet()
+                                        RecapBackgroundService.updateTask(
+                                            appContext,
+                                            taskKey,
+                                            "Edge TTS $shortName • $doneNow/${segments.size}",
+                                        )
+                                        updateVoiceOverProjectState(projectId) {
+                                            it.copy(
+                                                currentSegmentIndex = doneNow,
+                                                totalSegments = segments.size,
+                                                generationProgressText =
+                                                    "Edge TTS (${voice.displayName}) • $doneNow/${segments.size} (1.0x • leveled)...",
+                                            )
+                                        }
+                                    }
                                 }
-                            }
+                            }.awaitAll()
                         }
-                        dao.updateSegment(
-                            seg.copy(
-                                voiceAudioPath = wavFile.absolutePath,
-                                voiceDurationMs = durationMs,
-                                voiceIdUsed = project.selectedVoiceId,
+
+                        val latest = dao.getProject(projectId) ?: project
+                        dao.updateProject(
+                            latest.copy(
+                                step4Status = StepStatus.COMPLETED.name,
+                                step5Status = if (latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
+                                updatedAt = System.currentTimeMillis(),
                             )
                         )
+                        val genCount = generatedCounter.get()
+                        updateVoiceOverProjectState(projectId) {
+                            it.copy(
+                                isGenerating = false,
+                                generationProgressText = "Edge TTS ready ($genCount new, $alreadyDone skipped • 1.0x leveled)",
+                                infoMessage = "All voiceovers synthesized with Microsoft Edge TTS (${voice.displayName}).",
+                            )
+                        }
+                        return@launch
                     }
-                }
 
-                val latest = dao.getProject(projectId) ?: project
-                dao.updateProject(
-                    latest.copy(
-                        step4Status = StepStatus.COMPLETED.name,
-                        step5Status = if (latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                )
+                    else -> {
+                        // Default: Nara Mini v1 local ONNX CPU synthesis (locked to steady 1.0x; volume leveled)
+                        if (!modelDownloader.isVoiceInstalled(project.selectedVoiceId)) {
+                            error("Please download the ${VoiceProfile.byId(project.selectedVoiceId).displayName} ONNX model pack first.")
+                        }
 
-                updateVoiceOverProjectState(projectId) {
-                    it.copy(
-                        isGenerating = false,
-                        generationProgressText = "Generated ${segments.size} voiceover clips (24 kHz Mono)",
-                        infoMessage = "All voiceovers generated locally on CPU.",
-                    )
+                        RecapBackgroundService.updateTask(appContext, taskKey, "Voice Over: $shortName")
+                        dao.updateProject(project.copy(step4Status = StepStatus.IN_PROGRESS.name))
+
+                        updateVoiceOverProjectState(projectId) {
+                            it.copy(
+                                isGenerating = true,
+                                currentSegmentIndex = 0,
+                                totalSegments = segments.size,
+                                generationProgressText = "Waiting for local TTS engine...",
+                                errorMessage = null,
+                                infoMessage = null,
+                            )
+                        }
+
+                        var skipped = 0
+                        var generated = 0
+                        segments.forEachIndexed { idx, seg ->
+                            val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                            if (textToSpeak.isNotBlank()) {
+                                val existingValid = skipExisting &&
+                                    seg.voiceIdUsed == project.selectedVoiceId &&
+                                    seg.voiceAudioPath.isNotBlank() &&
+                                    File(seg.voiceAudioPath).let { it.exists() && it.length() > 100L }
+                                if (existingValid) {
+                                    skipped++
+                                    updateVoiceOverProjectState(projectId) {
+                                        it.copy(currentSegmentIndex = idx + 1, totalSegments = segments.size)
+                                    }
+                                    return@forEachIndexed
+                                }
+                                RecapBackgroundService.updateTask(
+                                    appContext,
+                                    taskKey,
+                                    "Voice Over $shortName • ${idx + 1}/${segments.size}",
+                                )
+                                val wavFile = File(voiceDir, "seg_${seg.id}_${project.selectedVoiceId}.wav")
+                                val durationMs = ttsMutex.withLock {
+                                    ttsEngine.synthesizeToWav(
+                                        text = textToSpeak,
+                                        voiceId = project.selectedVoiceId,
+                                        speed = 1.0f,
+                                        outputWavFile = wavFile,
+                                    ) { chunkIdx, chunkTotal ->
+                                        updateVoiceOverProjectState(projectId) {
+                                            it.copy(
+                                                currentSegmentIndex = idx + 1,
+                                                totalSegments = segments.size,
+                                                generationProgressText =
+                                                    "Segment ${idx + 1}/${segments.size} (chunk $chunkIdx/$chunkTotal) • 1.0x steady",
+                                            )
+                                        }
+                                    }
+                                }
+                                if (normalizeLoudness) {
+                                    AudioLoudnessNormalizer.normalizeWav(wavFile, wavFile)
+                                }
+                                dao.updateSegment(
+                                    seg.copy(
+                                        voiceAudioPath = wavFile.absolutePath,
+                                        voiceDurationMs = durationMs,
+                                        voiceIdUsed = project.selectedVoiceId,
+                                    )
+                                )
+                                generated++
+                            }
+                        }
+
+                        val latest = dao.getProject(projectId) ?: project
+                        dao.updateProject(
+                            latest.copy(
+                                step4Status = StepStatus.COMPLETED.name,
+                                step5Status = if (latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                        )
+
+                        updateVoiceOverProjectState(projectId) {
+                            it.copy(
+                                isGenerating = false,
+                                generationProgressText = "Generated $generated clips ($skipped skipped) • 1.0x leveled",
+                                infoMessage = "All voiceovers generated at steady 1.0x with uniform volume.",
+                            )
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 dao.getProject(projectId)?.let { p ->
@@ -1463,6 +1900,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 voiceJobs.remove(projectId)
+                RecapBackgroundService.finishTask(appContext, taskKey)
             }
         }
         voiceJobs[projectId] = job
@@ -1675,13 +2113,16 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         if (renderJobs[projectId]?.isActive == true) return
         val renderer = OnDeviceVideoRenderer(appContext)
         activeRenderers[projectId] = renderer
+        val taskKey = "render_$projectId"
         val job = viewModelScope.launch {
             try {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
                 val segments = dao.getSegments(projectId)
                 val syncMode = SyncMode.valueOf(project.syncMode)
                 val currentSettings = settingsRepo.getCurrentSettings()
+                val shortName = project.name.take(24)
 
+                RecapBackgroundService.updateTask(appContext, taskKey, "Rendering: $shortName (preparing)")
                 dao.updateProject(project.copy(step5Status = StepStatus.IN_PROGRESS.name))
                 updateRenderState(projectId) { prev ->
                     prev.copy(
@@ -1708,8 +2149,14 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     voiceSpeed = currentSettings.renderVoiceSpeed,
                     voicePitchSemitones = currentSettings.renderVoicePitchSemitones,
                     preferHevc = currentSettings.preferHevc,
+                    normalizeVoiceLoudness = currentSettings.normalizeVoiceLoudness,
                     outputFile = outFile,
                 ) { prog ->
+                    RecapBackgroundService.updateTask(
+                        appContext,
+                        taskKey,
+                        "Rendering $shortName • ${prog.percentage}%",
+                    )
                     updateRenderState(projectId) { it.copy(progress = prog) }
                 }
 
@@ -1752,6 +2199,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 activeRenderers.remove(projectId)
                 renderJobs.remove(projectId)
+                RecapBackgroundService.finishTask(appContext, taskKey)
             }
         }
         renderJobs[projectId] = job

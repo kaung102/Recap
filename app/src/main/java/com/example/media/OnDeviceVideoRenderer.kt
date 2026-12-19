@@ -156,6 +156,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
         voiceSpeed: Float = 1.0f,
         voicePitchSemitones: Float = 0f,
         preferHevc: Boolean = false,
+        normalizeVoiceLoudness: Boolean = true,
         outputFile: File,
         onProgress: (RenderProgress) -> Unit,
     ): File = withContext(Dispatchers.Default) {
@@ -254,8 +255,15 @@ class OnDeviceVideoRenderer(private val context: Context) {
                 .build()
             videoItems.add(videoEdited)
 
-            // Voiceover WAV item with optional Sonic/SoundTouch tempo & pitch shifting
-            val voiceFile = File(slot.segment.voiceAudioPath)
+            // Voiceover WAV item with optional loudness leveling + Sonic/SoundTouch tempo & pitch shifting
+            val rawVoiceFile = File(slot.segment.voiceAudioPath)
+            val voiceFile = if (normalizeVoiceLoudness) {
+                val normFile = File(workDir, "norm_$idx.wav")
+                val ok = com.example.tts.AudioLoudnessNormalizer.normalizeWav(rawVoiceFile, normFile)
+                if (ok && normFile.exists()) normFile else rawVoiceFile
+            } else {
+                rawVoiceFile
+            }
             val voiceProcessors = mutableListOf<AudioProcessor>()
             if (useSonic) {
                 val sonic = SonicAudioProcessor().apply {
@@ -276,8 +284,9 @@ class OnDeviceVideoRenderer(private val context: Context) {
             val effectiveVideoUs = (vDurUs / slot.speedFactor).toLong()
             val gapMs = ((effectiveVideoUs - aDurUs) / 1000L)
             if (gapMs > 60L) {
+                val (clipSampleRate, clipChannels) = com.example.tts.VoxCpm2Client.readWavFormat(voiceFile)
                 val silenceFile = File(workDir, "silence_$idx.wav")
-                createSilenceWav24kMono(gapMs, silenceFile)
+                createSilenceWav(gapMs, clipSampleRate, clipChannels, silenceFile)
                 voiceItems.add(
                     EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(silenceFile))).build()
                 )
@@ -458,10 +467,12 @@ class OnDeviceVideoRenderer(private val context: Context) {
         return bitmap
     }
 
-    private fun createSilenceWav24kMono(durationMs: Long, outFile: File) {
-        val sampleRate = 24_000
-        val numSamples = ((sampleRate * durationMs) / 1000L).toInt().coerceAtLeast(240)
-        val dataBytes = numSamples * 2
+    private fun createSilenceWav(durationMs: Long, sampleRate: Int, channels: Int, outFile: File) {
+        val safeRate = sampleRate.coerceIn(8_000, 96_000)
+        val safeChannels = channels.coerceIn(1, 2)
+        val bytesPerFrame = safeChannels * 2
+        val numFrames = ((safeRate * durationMs) / 1000L).toInt().coerceAtLeast(safeRate / 100)
+        val dataBytes = numFrames * bytesPerFrame
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray())
             putInt(36 + dataBytes)
@@ -469,10 +480,10 @@ class OnDeviceVideoRenderer(private val context: Context) {
             put("fmt ".toByteArray())
             putInt(16)
             putShort(1)
-            putShort(1)
-            putInt(sampleRate)
-            putInt(sampleRate * 2)
-            putShort(2)
+            putShort(safeChannels.toShort())
+            putInt(safeRate)
+            putInt(safeRate * bytesPerFrame)
+            putShort(bytesPerFrame.toShort())
             putShort(16)
             put("data".toByteArray())
             putInt(dataBytes)

@@ -34,6 +34,8 @@ data class VoxCpm2Request(
     val cfgValue: Float = 2.0f,
     val doNormalize: Boolean = false,
     val denoise: Boolean = true,
+    val steadyPaceLock: Boolean = true,
+    val normalizeLoudness: Boolean = true,
 )
 
 class VoxCpm2Client {
@@ -139,6 +141,10 @@ class VoxCpm2Client {
             }
         } finally {
             if (tempFile.exists()) tempFile.delete()
+        }
+
+        if (request.normalizeLoudness) {
+            AudioLoudnessNormalizer.normalizeWav(outputWavFile, outputWavFile)
         }
 
         readAudioDurationMs(outputWavFile)
@@ -273,6 +279,8 @@ class VoxCpm2Client {
     }
 
     companion object {
+        private const val STEADY_PACE_CUE = "steady, even speaking pace, consistent normal speed, no rushing or dragging"
+
         fun normalizeBaseUrl(rawUrl: String): String {
             var clean = rawUrl.trim().trimEnd('/')
             if (clean.isBlank()) return DEFAULT_VOXCPM2_SERVER_URL
@@ -280,6 +288,32 @@ class VoxCpm2Client {
                 !clean.startsWith("https://", ignoreCase = true)
             ) {
                 clean = "https://$clean"
+            }
+            return clean
+        }
+
+        fun buildEffectiveControlInstruction(rawControl: String, steadyPaceLock: Boolean): String {
+            val clean = rawControl.trim()
+            if (!steadyPaceLock) return clean
+            if (clean.isBlank()) return STEADY_PACE_CUE
+            val lower = clean.lowercase()
+            return if (lower.contains("steady") || lower.contains("even pace") || lower.contains("consistent speed")) {
+                clean
+            } else {
+                "$clean, $STEADY_PACE_CUE"
+            }
+        }
+
+        fun normalizeTextForSteadyPace(rawText: String, steadyPaceLock: Boolean): String {
+            var clean = rawText.trim().replace(Regex("\\s+"), " ")
+            if (steadyPaceLock) {
+                clean = clean
+                    .replace(Regex("[.]{3,}"), " ")
+                    .replace("…", " ")
+                    .replace(Regex("[။]{2,}"), "။")
+                    .replace(Regex("[၊]{2,}"), "၊")
+                    .replace(Regex("[!?]{2,}"), "")
+                    .trim()
             }
             return clean
         }
@@ -292,9 +326,11 @@ class VoxCpm2Client {
                     put("meta", JSONObject().put("_type", "gradio.FileData"))
                 }
             }
+            val effectiveText = normalizeTextForSteadyPace(request.text, request.steadyPaceLock)
+            val effectiveControl = buildEffectiveControlInstruction(request.controlInstruction, request.steadyPaceLock)
             return JSONObject().apply {
-                put("text_input", request.text.trim())
-                put("control_instruction", request.controlInstruction.trim())
+                put("text_input", effectiveText)
+                put("control_instruction", effectiveControl)
                 put("reference_wav_path_input", refObj ?: JSONObject.NULL)
                 put("use_prompt_text", usePrompt)
                 put("prompt_text_input", if (usePrompt) request.promptText.trim() else "")
@@ -312,9 +348,11 @@ class VoxCpm2Client {
                     put("meta", JSONObject().put("_type", "gradio.FileData"))
                 }
             }
+            val effectiveText = normalizeTextForSteadyPace(request.text, request.steadyPaceLock)
+            val effectiveControl = buildEffectiveControlInstruction(request.controlInstruction, request.steadyPaceLock)
             val dataArr = JSONArray().apply {
-                put(request.text.trim())
-                put(request.controlInstruction.trim())
+                put(effectiveText)
+                put(effectiveControl)
                 put(refObj ?: JSONObject.NULL)
                 put(usePrompt)
                 put(if (usePrompt) request.promptText.trim() else "")
@@ -414,6 +452,18 @@ class VoxCpm2Client {
                     (dataBytes * 1000L) / byteRate
                 }
             }.getOrDefault(0L)
+        }
+
+        fun readWavFormat(audioFile: File): Pair<Int, Int> {
+            if (!audioFile.exists() || audioFile.length() < 44L) return 24_000 to 1
+            return runCatching {
+                RandomAccessFile(audioFile, "r").use { raf ->
+                    raf.seek(22L)
+                    val channels = java.lang.Short.reverseBytes(raf.readShort()).toInt().coerceIn(1, 2)
+                    val sampleRate = Integer.reverseBytes(raf.readInt()).takeIf { it in 8_000..96_000 } ?: 24_000
+                    sampleRate to channels
+                }
+            }.getOrDefault(24_000 to 1)
         }
     }
 }

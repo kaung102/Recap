@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
+import com.example.tts.EdgeTtsVoice
+import com.example.tts.SavedVoiceClone
 import com.example.ui.theme.DEFAULT_SUBTITLE_FONT_SIZE_PX
 import com.example.ui.theme.DEFAULT_SUBTITLE_SHOW_BACKDROP
 import com.example.ui.theme.MyanmarSubtitleFont
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.map
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "recap_settings")
 
 const val VOICE_ENGINE_NARA = "nara"
+const val VOICE_ENGINE_EDGE = "edge"
 const val VOICE_ENGINE_VOXCPM2 = "voxcpm2"
 const val DEFAULT_VOXCPM2_SERVER_URL = "https://openbmb-voxcpm-demo.hf.space"
 const val VIDEO_CODEC_H264 = "h264"
@@ -42,6 +45,13 @@ data class ApiKeySettings(
     val voxCpmUsePromptText: Boolean = false,
     val voxCpmDenoise: Boolean = true,
     val voxCpmCfgValue: Float = 2.0f,
+    val voxCpmSteadyPace: Boolean = true,
+    val voxCpmConcurrency: Int = 2,
+    val skipExistingVoiceClips: Boolean = true,
+    val normalizeVoiceLoudness: Boolean = true,
+    val edgeVoiceId: String = EdgeTtsVoice.DEFAULT_VOICE_ID,
+    val edgePitchHz: Int = 0,
+    val savedVoiceClonesJson: String = "[]",
     val renderVoiceSpeed: Float = 1.0f,
     val renderVoicePitchSemitones: Float = 0f,
     val renderVideoCodec: String = VIDEO_CODEC_H264,
@@ -49,7 +59,9 @@ data class ApiKeySettings(
     val hasAssemblyAiKey: Boolean get() = assemblyAiApiKey.isNotBlank()
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
     val isVoxCpm2Selected: Boolean get() = voiceEngine == VOICE_ENGINE_VOXCPM2
+    val isEdgeTtsSelected: Boolean get() = voiceEngine == VOICE_ENGINE_EDGE
     val preferHevc: Boolean get() = renderVideoCodec == VIDEO_CODEC_HEVC
+    val savedVoiceClones: List<SavedVoiceClone> get() = SavedVoiceClone.decodeList(savedVoiceClonesJson)
 }
 
 class SettingsRepository(private val context: Context) {
@@ -72,6 +84,13 @@ class SettingsRepository(private val context: Context) {
         val VOXCPM_USE_PROMPT_TEXT = booleanPreferencesKey("voxcpm_use_prompt_text")
         val VOXCPM_DENOISE = booleanPreferencesKey("voxcpm_denoise")
         val VOXCPM_CFG_VALUE = floatPreferencesKey("voxcpm_cfg_value")
+        val VOXCPM_STEADY_PACE = booleanPreferencesKey("voxcpm_steady_pace")
+        val VOXCPM_CONCURRENCY = androidx.datastore.preferences.core.intPreferencesKey("voxcpm_concurrency")
+        val SKIP_EXISTING_VOICE_CLIPS = booleanPreferencesKey("skip_existing_voice_clips")
+        val NORMALIZE_VOICE_LOUDNESS = booleanPreferencesKey("normalize_voice_loudness")
+        val EDGE_VOICE_ID = stringPreferencesKey("edge_voice_id")
+        val EDGE_PITCH_HZ = androidx.datastore.preferences.core.intPreferencesKey("edge_pitch_hz")
+        val SAVED_VOICE_CLONES_JSON = stringPreferencesKey("saved_voice_clones_json")
         val RENDER_VOICE_SPEED = floatPreferencesKey("render_voice_speed")
         val RENDER_VOICE_PITCH = floatPreferencesKey("render_voice_pitch_semitones")
         val RENDER_VIDEO_CODEC = stringPreferencesKey("render_video_codec")
@@ -101,6 +120,13 @@ class SettingsRepository(private val context: Context) {
             voxCpmUsePromptText = prefs[Keys.VOXCPM_USE_PROMPT_TEXT] ?: false,
             voxCpmDenoise = prefs[Keys.VOXCPM_DENOISE] ?: true,
             voxCpmCfgValue = prefs[Keys.VOXCPM_CFG_VALUE] ?: 2.0f,
+            voxCpmSteadyPace = prefs[Keys.VOXCPM_STEADY_PACE] ?: true,
+            voxCpmConcurrency = (prefs[Keys.VOXCPM_CONCURRENCY] ?: 2).coerceIn(1, 3),
+            skipExistingVoiceClips = prefs[Keys.SKIP_EXISTING_VOICE_CLIPS] ?: true,
+            normalizeVoiceLoudness = prefs[Keys.NORMALIZE_VOICE_LOUDNESS] ?: true,
+            edgeVoiceId = prefs[Keys.EDGE_VOICE_ID]?.takeIf { it.isNotBlank() } ?: EdgeTtsVoice.DEFAULT_VOICE_ID,
+            edgePitchHz = (prefs[Keys.EDGE_PITCH_HZ] ?: 0).coerceIn(-30, 30),
+            savedVoiceClonesJson = prefs[Keys.SAVED_VOICE_CLONES_JSON] ?: "[]",
             renderVoiceSpeed = prefs[Keys.RENDER_VOICE_SPEED] ?: 1.0f,
             renderVoicePitchSemitones = prefs[Keys.RENDER_VOICE_PITCH] ?: 0f,
             renderVideoCodec = prefs[Keys.RENDER_VIDEO_CODEC] ?: VIDEO_CODEC_H264,
@@ -133,7 +159,11 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun saveVoiceEngine(engine: String) {
         context.settingsDataStore.edit { prefs ->
-            prefs[Keys.VOICE_ENGINE] = if (engine == VOICE_ENGINE_VOXCPM2) VOICE_ENGINE_VOXCPM2 else VOICE_ENGINE_NARA
+            prefs[Keys.VOICE_ENGINE] = when (engine) {
+                VOICE_ENGINE_VOXCPM2 -> VOICE_ENGINE_VOXCPM2
+                VOICE_ENGINE_EDGE -> VOICE_ENGINE_EDGE
+                else -> VOICE_ENGINE_NARA
+            }
         }
     }
 
@@ -173,6 +203,49 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.RENDER_VOICE_SPEED] = voiceSpeed.coerceIn(0.75f, 1.45f)
             prefs[Keys.RENDER_VOICE_PITCH] = pitchSemitones.coerceIn(-5f, 5f)
             prefs[Keys.RENDER_VIDEO_CODEC] = if (videoCodec == VIDEO_CODEC_HEVC) VIDEO_CODEC_HEVC else VIDEO_CODEC_H264
+        }
+    }
+
+    suspend fun saveVoxCpmSteadyPace(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.VOXCPM_STEADY_PACE] = enabled
+        }
+    }
+
+    suspend fun saveRenderVoiceSpeed(voiceSpeed: Float) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_VOICE_SPEED] = voiceSpeed.coerceIn(0.75f, 1.45f)
+        }
+    }
+
+    suspend fun saveVoiceClonesList(clones: List<SavedVoiceClone>) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SAVED_VOICE_CLONES_JSON] = SavedVoiceClone.encodeList(clones)
+        }
+    }
+
+    suspend fun saveVoxCpmConcurrency(workers: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.VOXCPM_CONCURRENCY] = workers.coerceIn(1, 3)
+        }
+    }
+
+    suspend fun saveSkipExistingVoiceClips(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SKIP_EXISTING_VOICE_CLIPS] = enabled
+        }
+    }
+
+    suspend fun saveNormalizeVoiceLoudness(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.NORMALIZE_VOICE_LOUDNESS] = enabled
+        }
+    }
+
+    suspend fun saveEdgeTtsConfig(voiceId: String, pitchHz: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.EDGE_VOICE_ID] = voiceId
+            prefs[Keys.EDGE_PITCH_HZ] = pitchHz.coerceIn(-30, 30)
         }
     }
 
