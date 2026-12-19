@@ -55,4 +55,77 @@ class ThumbnailAiParserTest {
         assertEquals(5, ThumbnailTextPosition.entries.size)
         assertEquals(ThumbnailTextPosition.BOTTOM_CENTER, ThumbnailTextPosition.byId("bottom_center"))
     }
+
+    @Test
+    fun `parseDiscoveredModels prioritizes 2026 text and image models over deprecated 2_5 lite`() {
+        val raw = """
+            {
+              "models": [
+                {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-flash-image", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3-pro-image", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.1-flash-image", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-nano-banana-3", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-embedding-001", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]}
+              ]
+            }
+        """.trimIndent()
+
+        val discovered = GeminiThumbnailService.parseDiscoveredModels(raw)
+
+        assertEquals("gemini-3.5-flash-lite", discovered.textModels.first())
+        assertTrue(discovered.textModels.indexOf("gemini-3.5-flash-lite") < discovered.textModels.indexOf("gemini-2.5-flash-lite"))
+        assertTrue(discovered.textModels.none { it.contains("tts") || it.contains("embedding") })
+
+        assertEquals(
+            listOf(
+                "gemini-nano-banana-3",
+                "gemini-3.1-flash-image",
+                "gemini-3-pro-image",
+                "gemini-2.5-flash-image",
+            ),
+            discovered.imageModels,
+        )
+    }
+
+    @Test
+    fun `buildPosterGenerationPrompt enforces fresh story-matched artwork without text or watermarks`() {
+        val prompt = GeminiThumbnailService.buildPosterGenerationPrompt(
+            genre = ThumbnailGenre.MURIM,
+            selectedTitle = "နဂါးဘုရင် ပြန်လည်နိုးထလာပြီ",
+            storySceneBrief = "A lone cultivator standing before a glowing ancient pagoda surrounded by golden qi dragons.",
+        )
+
+        assertTrue(prompt.contains("DO NOT copy", ignoreCase = true))
+        assertTrue(prompt.contains("glowing ancient pagoda"))
+        assertTrue(prompt.contains("RIGHT-CENTER", ignoreCase = true))
+        assertTrue(prompt.contains("UPPER-LEFT", ignoreCase = true))
+        assertTrue(prompt.contains("NO text", ignoreCase = true))
+        assertTrue(prompt.contains("NO watermarks", ignoreCase = true))
+        assertTrue(prompt.contains("NO subtitles", ignoreCase = true))
+        assertTrue(prompt.contains("16:9"))
+    }
+
+    @Test
+    fun `ThumbnailPosterRenderer splits explicit newline and highlights Latin hook keywords`() {
+        val explicit = com.example.media.ThumbnailPosterRenderer.splitIntoHeadlineLines(
+            "တောင်ကြီးတစ်ခုလုံးကို\nသူပိုင်သွားပြီ!"
+        )
+        assertEquals(listOf("တောင်ကြီးတစ်ခုလုံးကို", "သူပိုင်သွားပြီ!"), explicit)
+
+        val autoSplit = com.example.media.ThumbnailPosterRenderer.splitIntoHeadlineLines(
+            "နှုတ်ဆိုးတွေကို NPC အဖြစ်ခန့်ပြီး ကမ္ဘာကျော်စခန်း တည်ဆောက်ခဲ့တာ"
+        )
+        assertEquals(2, autoSplit.size)
+
+        val line = "နှုတ်ဆိုးတွေကို NPC အဖြစ်ခန့်ပြီး S+ 100%"
+        val ranges = com.example.media.ThumbnailPosterRenderer.findYellowHighlightRanges(line)
+        val tokens = ranges.map { line.substring(it) }
+        assertTrue(tokens.contains("NPC"))
+        assertTrue(tokens.contains("100%"))
+    }
 }
+

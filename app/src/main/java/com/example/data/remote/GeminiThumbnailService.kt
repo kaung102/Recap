@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 enum class ThumbnailGenre(
@@ -36,7 +37,7 @@ enum class ThumbnailGenre(
         "murim",
         "🐉",
         "သိုင်းလောက / Murim",
-        "3D Chinese Donghua Xianxia Murim cultivation poster, ancient sword/pagoda energy, swirling golden qi dragon mist, dramatic dark storm clouds and ethereal glowing moonlight",
+        "3D Chinese Donghua Xianxia Murim cultivation movie poster, ancient glowing pagoda and flying swords, swirling golden qi dragon energy, dramatic dark storm clouds and ethereal moonlight",
     ),
     ROMANCE(
         "romance",
@@ -82,6 +83,12 @@ data class YouTubeMetadataResult(
     val description: String,
 )
 
+internal data class DiscoveredGeminiModels(
+    val textModels: List<String>,
+    val imageModels: List<String>,
+    val fetchedAtMs: Long,
+)
+
 class GeminiThumbnailService {
 
     private val client = OkHttpClient.Builder()
@@ -90,17 +97,59 @@ class GeminiThumbnailService {
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    private val textModels = listOf(
+    private val modelCache = ConcurrentHashMap<String, DiscoveredGeminiModels>()
+
+    private val fallbackTextModels = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
         "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-2.5-flash-lite",
     )
 
-    private val imageModels = listOf(
+    private val fallbackImageModels = listOf(
+        "gemini-nano-banana-3",
+        "gemini-3.1-flash-image",
+        "gemini-3.1-flash-lite-image",
+        "gemini-3-pro-image",
         "gemini-2.5-flash-image",
-        "gemini-2.5-flash-image-preview",
-        "gemini-2.0-flash-exp-image-generation",
     )
+
+    private fun discoverModels(apiKey: String): DiscoveredGeminiModels {
+        val now = System.currentTimeMillis()
+        val cacheKey = apiKey.takeLast(12)
+        val cached = modelCache[cacheKey]
+        if (cached != null && now - cached.fetchedAtMs < 15 * 60_000L) {
+            return cached
+        }
+
+        val fetched = runCatching {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val raw = resp.body?.string().orEmpty()
+                parseDiscoveredModels(raw)
+            }
+        }.getOrNull()
+
+        val textList = buildList {
+            fetched?.textModels?.forEach { if (!contains(it)) add(it) }
+            fallbackTextModels.forEach { if (!contains(it)) add(it) }
+        }
+        val imageList = buildList {
+            fetched?.imageModels?.forEach { if (!contains(it)) add(it) }
+            fallbackImageModels.forEach { if (!contains(it)) add(it) }
+        }
+
+        return DiscoveredGeminiModels(
+            textModels = textList,
+            imageModels = imageList,
+            fetchedAtMs = now,
+        ).also { modelCache[cacheKey] = it }
+    }
 
     suspend fun generate15Titles(
         apiKey: String,
@@ -120,7 +169,8 @@ class GeminiThumbnailService {
                     "text",
                     """
                     You are a viral Burmese YouTube Movie Recap / Donghua thumbnail copywriter.
-                    Analyze the attached images carefully (characters, weapons, aura, monsters, setting, emotion).
+                    Analyze the attached frames carefully (characters, weapons, aura, monsters, setting, conflict, emotion).
+                    Ignore any watermarks, logos, or existing subtitles in the frames.
                     Genre: ${genre.label} (${genre.promptStyle}).
 
                     Generate EXACTLY 15 catchy, high-CTR Burmese thumbnail titles (ခေါင်းစဉ် ၁၅ ခု).
@@ -145,8 +195,9 @@ class GeminiThumbnailService {
             )
         }.toString()
 
+        val models = discoverModels(cleanKey).textModels
         var lastError: Throwable? = null
-        for (model in textModels) {
+        for (model in models.take(6)) {
             try {
                 val raw = postGenerateContent(cleanKey, model, body)
                 val text = extractFirstText(raw)
@@ -159,6 +210,12 @@ class GeminiThumbnailService {
         throw lastError ?: IllegalStateException("ခေါင်းစဉ် ၁၅ ခု ထုတ်လုပ်မရပါ။")
     }
 
+    /**
+     * Generates a brand-new, story-matched 16:9 3D Donghua Poster image using Gemini native
+     * image generation. First extracts a clean visual story brief from the video frames
+     * (explicitly discarding subtitles, timestamps, and watermarks), then paints a completely
+     * original poster matching the story.
+     */
     suspend fun generate3dDonghuaPoster(
         apiKey: String,
         referenceBitmaps: List<Bitmap>,
@@ -169,27 +226,32 @@ class GeminiThumbnailService {
         require(cleanKey.isNotBlank()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
         require(referenceBitmaps.isNotEmpty()) { "ပုံ (သို့) Video Frame အနည်းဆုံး ၁ ပုံ ရွေးပေးပါ။" }
 
+        val discovered = discoverModels(cleanKey)
+        val storySceneBrief = runCatching {
+            buildStoryScenePrompt(cleanKey, discovered.textModels, referenceBitmaps, genre, selectedTitle)
+        }.getOrDefault("")
+
+        val effectivePrompt = buildPosterGenerationPrompt(genre, selectedTitle, storySceneBrief)
+
         val parts = JSONArray().apply {
-            referenceBitmaps.take(4).forEach { bmp ->
-                put(bitmapToInlinePart(bmp, maxDim = 896, quality = 82))
+            referenceBitmaps.take(3).forEach { bmp ->
+                put(bitmapToInlinePart(bmp, maxDim = 768, quality = 80))
             }
-            put(
-                JSONObject().put(
-                    "text",
-                    """
-                    Create a stunning 16:9 widescreen YouTube thumbnail composite poster combining the key characters, creatures, and dramatic elements from these reference images.
-                    Visual style: ${genre.promptStyle}.
-                    Theme / mood inspired by: "$selectedTitle".
-                    Strict rules:
-                    - Ultra-detailed cinematic 3D Donghua poster quality, dramatic rim lighting, deep contrast, vibrant glowing energy effects.
-                    - Balanced composition with clear negative space for Burmese title overlay.
-                    - NO text, NO letters, NO logos, NO watermarks, NO timestamps anywhere in the image.
-                    """.trimIndent(),
-                )
-            )
+            put(JSONObject().put("text", effectivePrompt))
         }
 
-        val body = JSONObject().apply {
+        val bodyWithAspect = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("responseModalities", JSONArray().put("IMAGE").put("TEXT"))
+                    put("imageConfig", JSONObject().put("aspectRatio", "16:9"))
+                },
+            )
+        }.toString()
+
+        val bodySimple = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().put("parts", parts)))
             put(
                 "generationConfig",
@@ -200,9 +262,18 @@ class GeminiThumbnailService {
         }.toString()
 
         var lastError: Throwable? = null
-        for (model in imageModels) {
+        for (model in discovered.imageModels.take(6)) {
             try {
-                val raw = postGenerateContent(cleanKey, model, body)
+                val raw = try {
+                    postGenerateContent(cleanKey, model, bodyWithAspect)
+                } catch (e: Exception) {
+                    val msg = e.message.orEmpty()
+                    if (msg.contains("imageConfig", ignoreCase = true) || msg.contains("aspectRatio", ignoreCase = true) || msg.contains("HTTP 400")) {
+                        postGenerateContent(cleanKey, model, bodySimple)
+                    } else {
+                        throw e
+                    }
+                }
                 val bmp = extractFirstImageBitmap(raw)
                 if (bmp != null) return@withContext bmp
             } catch (e: Exception) {
@@ -210,9 +281,50 @@ class GeminiThumbnailService {
             }
         }
         throw IllegalStateException(
-            lastError?.localizedMessage?.take(220)
-                ?: "AI Poster ဖန်တီးမရပါ။ မူရင်းပုံပေါ်မှာပဲ မြန်မာစာ တိုက်ရိုက်ရိုက်ထည့်ပြီး သိမ်းနိုင်ပါတယ်။",
+            lastError?.localizedMessage?.take(260)
+                ?: "AI Image Generation model မရရှိနိုင်သေးပါ။ Gemini API Key မှာ Image Generation access စစ်ဆေးပေးပါ။",
         )
+    }
+
+    private fun buildStoryScenePrompt(
+        apiKey: String,
+        textModels: List<String>,
+        referenceBitmaps: List<Bitmap>,
+        genre: ThumbnailGenre,
+        selectedTitle: String,
+    ): String {
+        val parts = JSONArray().apply {
+            referenceBitmaps.take(4).forEach { bmp ->
+                put(bitmapToInlinePart(bmp, maxDim = 640, quality = 75))
+            }
+            put(
+                JSONObject().put(
+                    "text",
+                    """
+                    Analyze these video frames and describe ONE epic, dramatic movie-poster scene in English that captures the STORY and main characters (NOT copying any frame layout).
+                    Ignore all subtitles, Chinese/Burmese text, UI icons, and watermarks completely.
+                    Genre: ${genre.label}. Title mood: "$selectedTitle".
+                    Describe in 2-3 vivid sentences:
+                    - Main protagonist(s) appearance, clothing, weapon/power, dynamic pose, facial emotion
+                    - Supporting hero/heroine or villain/monster silhouette in the background
+                    - Epic environment, dramatic lighting, glowing energy/effects, color palette
+                    Return ONLY the English scene description, no preamble.
+                    """.trimIndent(),
+                )
+            )
+        }
+        val body = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put("generationConfig", JSONObject().put("temperature", 0.7))
+        }.toString()
+
+        for (model in textModels.take(3)) {
+            val res = runCatching {
+                extractFirstText(postGenerateContent(apiKey, model, body))
+            }.getOrNull().orEmpty()
+            if (res.length >= 25) return res.take(700)
+        }
+        return ""
     }
 
     suspend fun generateYoutubeMetadata(
@@ -256,8 +368,9 @@ class GeminiThumbnailService {
             )
         }.toString()
 
+        val models = discoverModels(cleanKey).textModels
         var lastError: Throwable? = null
-        for (model in textModels) {
+        for (model in models.take(6)) {
             try {
                 val raw = postGenerateContent(cleanKey, model, body)
                 val text = extractFirstText(raw)
@@ -309,6 +422,88 @@ class GeminiThumbnailService {
     }
 
     companion object {
+        fun buildPosterGenerationPrompt(
+            genre: ThumbnailGenre,
+            selectedTitle: String,
+            storySceneBrief: String,
+        ): String = buildString {
+            appendLine("Generate a BRAND-NEW, ORIGINAL 16:9 widescreen cinematic YouTube movie poster illustration inspired by the characters and story in the attached reference frames.")
+            appendLine("DO NOT copy, paste, or lightly edit a raw video screenshot! Re-imagine and re-compose a completely fresh, dramatic key-art poster matching the story.")
+            appendLine("Art style: ${genre.promptStyle}.")
+            if (storySceneBrief.isNotBlank()) {
+                appendLine("Story scene to paint: $storySceneBrief")
+            }
+            if (selectedTitle.isNotBlank()) {
+                appendLine("Theme / emotion inspired by title: \"$selectedTitle\".")
+            }
+            appendLine("Strict composition & visual rules:")
+            appendLine("- Place the main protagonist prominently on the RIGHT-CENTER side, glowing with intense warm golden/amber energy aura against an ornate grand palace, pagoda, or epic realm backdrop.")
+            appendLine("- Place a dramatic rival, villain, mystical spirit, or monster silhouette softly in the UPPER-LEFT background surrounded by cool blue/purple lightning mist for strong warm-vs-cool contrast.")
+            appendLine("- Keep the MIDDLE-LEFT area slightly darker and uncluttered so a bold two-line title fits cleanly without covering the hero's face, and keep the bottom strip dark and atmospheric for a horizontal banner.")
+            appendLine("- Ultra-detailed 3D Donghua key-art rendering, intense rim lighting, drifting embers, crisp depth of field.")
+            appendLine("- Keep character faces, hair, and outfits consistent with the story references.")
+            appendLine("- ABSOLUTELY NO text, NO Chinese characters, NO Burmese text, NO subtitles, NO channel logos, NO watermarks, NO timestamps anywhere in the generated artwork.")
+        }.trim()
+
+        internal fun parseDiscoveredModels(rawJson: String): DiscoveredGeminiModels {
+            val arr = JSONObject(rawJson).optJSONArray("models") ?: JSONArray()
+            val textCandidates = mutableListOf<String>()
+            val imageCandidates = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name").removePrefix("models/").trim()
+                if (!name.contains("gemini", ignoreCase = true)) continue
+                val methods = obj.optJSONArray("supportedGenerationMethods")
+                val supportsGenerate = (0 until (methods?.length() ?: 0)).any {
+                    methods?.optString(it) == "generateContent"
+                }
+                if (!supportsGenerate) continue
+                val lower = name.lowercase()
+                if (lower.contains("embedding") || lower.contains("tts") || lower.contains("audio") || lower.contains("live")) {
+                    continue
+                }
+                if (lower.contains("image") || lower.contains("nano-banana")) {
+                    imageCandidates.add(name)
+                } else {
+                    textCandidates.add(name)
+                }
+            }
+            val textSorted = textCandidates.sortedByDescending { modelPriorityScore(it, isImage = false) }
+            val imageSorted = imageCandidates.sortedByDescending { modelPriorityScore(it, isImage = true) }
+            return DiscoveredGeminiModels(
+                textModels = textSorted,
+                imageModels = imageSorted,
+                fetchedAtMs = System.currentTimeMillis(),
+            )
+        }
+
+        private fun modelPriorityScore(name: String, isImage: Boolean): Int {
+            val l = name.lowercase()
+            return if (isImage) {
+                when {
+                    l.contains("nano-banana-3") -> 100
+                    l.contains("3.1-flash-image") -> 95
+                    l.contains("3-pro-image") -> 90
+                    l.contains("3.1-flash-lite-image") -> 85
+                    l.contains("3") && l.contains("image") -> 80
+                    l.contains("2.5-flash-image") -> 60
+                    else -> 40
+                }
+            } else {
+                when {
+                    l.contains("3.5-flash-lite") -> 100
+                    l.contains("3.8-flash") -> 98
+                    l.contains("3-flash") -> 95
+                    l.contains("4-hydrogen") -> 92
+                    l.contains("3") && l.contains("flash") -> 90
+                    l.contains("2.5-flash") && !l.contains("lite") -> 70
+                    l.contains("2.5-pro") -> 65
+                    l.contains("2.5-flash-lite") -> 20
+                    else -> 40
+                }
+            }
+        }
+
         fun extractFirstText(rawJson: String): String {
             val root = JSONObject(rawJson)
             val candidates = root.optJSONArray("candidates") ?: return ""

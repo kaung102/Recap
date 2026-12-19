@@ -252,6 +252,7 @@ fun ResultPosterCard(
     selectedPosition: ThumbnailTextPosition,
     onSelectPosition: (ThumbnailTextPosition) -> Unit,
     onRegeneratePoster: () -> Unit,
+    onUseOriginalFrame: () -> Unit = {},
     onBurnAndSave: () -> Unit,
 ) {
     DarkStudioCard {
@@ -294,19 +295,19 @@ fun ResultPosterCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "ပေါင်းစပ်ဖန်တီးပြီးသော Thumbnail ပုံ",
+                text = "AI ဖန်တီးထားသော ဇာတ်လမ်း Poster ပုံ",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary,
                 modifier = Modifier.weight(1f),
             )
-            if (fallbackBitmap != null && !isGeneratingPoster) {
+            if ((fallbackBitmap != null || posterBitmap != null) && !isGeneratingPoster) {
                 Surface(
                     shape = CircleShape,
                     color = CardSurfaceElevated,
                     border = BorderStroke(1.dp, SubtleBorder),
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onRegeneratePoster)
                         .testTag("thumb_regen_poster_button"),
@@ -314,7 +315,7 @@ fun ResultPosterCard(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Rounded.Refresh,
-                            contentDescription = "Regenerate poster",
+                            contentDescription = "Regenerate AI poster",
                             tint = EmberRed,
                             modifier = Modifier.size(20.dp),
                         )
@@ -348,7 +349,7 @@ fun ResultPosterCard(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "ပုံများကို ပေါင်းစပ်ပြီး 3D Donghua Thumbnail ဖန်တီးနေပါသည်...",
+                            text = "ဇာတ်လမ်းကို လေ့လာပြီး 3D Donghua Poster အသစ် ဖန်တီးနေပါသည်...",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFFFF8B3D),
@@ -372,12 +373,69 @@ fun ResultPosterCard(
                     )
                 }
                 fallbackBitmap != null -> {
-                    Image(
-                        bitmap = fallbackBitmap.asImageBitmap(),
-                        contentDescription = "Reference thumbnail",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = EmberRed,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Video ထဲက ဇာတ်လမ်းနဲ့ကိုက်ညီတဲ့\n3D Donghua Poster အသစ်ကို AI နဲ့ ဖန်တီးပေးပါမည်",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = EmberRed.copy(alpha = 0.2f),
+                                border = BorderStroke(1.dp, EmberRed),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onRegeneratePoster)
+                                    .testTag("thumb_retry_ai_poster_button"),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "AI Poster ဖန်တီးမည်",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextPrimary,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = CardSurfaceElevated,
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onUseOriginalFrame)
+                                    .testTag("thumb_use_original_frame_button"),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "မူရင်း Frame သုံးမည်",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 else -> {
                     Text(
@@ -402,11 +460,11 @@ fun ResultPosterCard(
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = CardSurfaceElevated.copy(alpha = 0.6f),
-            border = BorderStroke(1.2.dp, EmberRed.copy(alpha = 0.7f)),
+            border = BorderStroke(1.2.dp, EmberRed.copy(alpha = if (posterBitmap != null) 0.7f else 0.35f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .clickable(enabled = (posterBitmap != null || fallbackBitmap != null) && !isBusy && !isGeneratingPoster) {
+                .clickable(enabled = posterBitmap != null && !isBusy && !isGeneratingPoster) {
                     onBurnAndSave()
                 }
                 .testTag("thumb_burn_burmese_button"),
@@ -421,7 +479,7 @@ fun ResultPosterCard(
                 Icon(
                     imageVector = Icons.Rounded.AutoAwesome,
                     contentDescription = null,
-                    tint = EmberRed,
+                    tint = if (posterBitmap != null) EmberRed else TextMuted,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -429,7 +487,7 @@ fun ResultPosterCard(
                     text = if (isBusy) "မြန်မာစာ ရိုက်ထည့်နေပါသည်..." else "ပုံပေါ်သို့ မြန်မာစာ ရိုက်ထည့်မည် (Download အသင့်)",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = TextPrimary,
+                    color = if (posterBitmap != null) TextPrimary else TextMuted,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -482,6 +540,7 @@ fun YouTubePreviewCard(
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color(0xFF101014)),
+            contentAlignment = Alignment.Center,
         ) {
             if (activeBmp != null) {
                 Image(
@@ -490,10 +549,18 @@ fun YouTubePreviewCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+            } else {
+                Text(
+                    text = "AI Poster အသစ် ဖန်တီးပြီးပါက ဤနေရာတွင် မြင်ရပါမည်",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(16.dp),
+                )
             }
 
             // Show live Burmese overlay preview if not yet baked into renderedBitmap
-            if (renderedBitmap == null && headline.isNotBlank()) {
+            if (renderedBitmap == null && activeBmp != null && headline.isNotBlank()) {
                 if (showScrim) {
                     Box(
                         modifier = Modifier

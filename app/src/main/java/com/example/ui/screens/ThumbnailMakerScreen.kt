@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.ThumbnailGenre
 import com.example.data.remote.ThumbnailTextPosition
+import com.example.media.ThumbnailPosterStyle
 import com.example.media.VideoMetadataHelper
 import com.example.ui.ThumbnailMakerUiState
 import com.example.ui.components.DarkStudioCard
@@ -107,23 +108,42 @@ fun ThumbnailMakerScreen(
     onRemoveRefAt: (Int) -> Unit,
     onSeekVideoFrame: (Long) -> Unit,
     onSelectGenre: (ThumbnailGenre) -> Unit,
+    onSelectPosterStyle: (ThumbnailPosterStyle) -> Unit = {},
     onSelectPosition: (ThumbnailTextPosition) -> Unit,
     onSelectTitle: (String) -> Unit,
-    onGenerateAll: () -> Unit,
-    onRegeneratePoster: () -> Unit,
-    onRegenerateMetadata: () -> Unit,
-    onBurnBurmeseAndSave: (
+    onUpdateBottomHook: (String) -> Unit = {},
+    onRefreshLivePreview: (
         headline: String,
+        bottomHookText: String,
         badgeText: String,
+        channelName: String,
         accentColorArgb: Int,
         showScrim: Boolean,
         sizeTier: Int,
         position: ThumbnailTextPosition,
+        style: ThumbnailPosterStyle,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onGenerateAll: () -> Unit,
+    onRegeneratePoster: () -> Unit,
+    onUseOriginalFrame: () -> Unit = {},
+    onRegenerateMetadata: () -> Unit,
+    onBurnBurmeseAndSave: (
+        headline: String,
+        bottomHookText: String,
+        badgeText: String,
+        channelName: String,
+        accentColorArgb: Int,
+        showScrim: Boolean,
+        sizeTier: Int,
+        position: ThumbnailTextPosition,
+        style: ThumbnailPosterStyle,
     ) -> Unit,
     onClearMessages: () -> Unit,
 ) {
     var headline by remember { mutableStateOf(uiState.selectedTitle) }
-    var badgeText by remember { mutableStateOf("") }
+    var bottomHookText by remember { mutableStateOf(uiState.bottomHookText) }
+    var badgeText by remember { mutableStateOf("Season 1-2") }
+    var channelName by remember { mutableStateOf("") }
     var showScrim by remember { mutableStateOf(true) }
     var accentIndex by remember { mutableIntStateOf(0) }
     var sizeTier by remember { mutableIntStateOf(1) }
@@ -132,6 +152,11 @@ fun ThumbnailMakerScreen(
     LaunchedEffect(uiState.selectedTitle) {
         if (uiState.selectedTitle.isNotBlank() && uiState.selectedTitle != headline) {
             headline = uiState.selectedTitle
+        }
+    }
+    LaunchedEffect(uiState.bottomHookText) {
+        if (uiState.bottomHookText.isNotBlank() && uiState.bottomHookText != bottomHookText) {
+            bottomHookText = uiState.bottomHookText
         }
     }
 
@@ -144,6 +169,34 @@ fun ThumbnailMakerScreen(
         )
     }
     val selectedAccent = accentColors[accentIndex]
+
+    // Auto-render live Epic Donghua brush-stroke + ornate gold banner preview
+    LaunchedEffect(
+        uiState.generatedPosterBitmap,
+        headline,
+        bottomHookText,
+        badgeText,
+        channelName,
+        accentIndex,
+        showScrim,
+        sizeTier,
+        uiState.textPosition,
+        uiState.posterStyle,
+    ) {
+        if (uiState.generatedPosterBitmap != null) {
+            onRefreshLivePreview(
+                headline,
+                bottomHookText,
+                badgeText,
+                channelName,
+                selectedAccent.toArgb(),
+                showScrim,
+                sizeTier,
+                uiState.textPosition,
+                uiState.posterStyle,
+            )
+        }
+    }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -454,18 +507,36 @@ fun ThumbnailMakerScreen(
                     }
                 }
 
-                // Editable Burmese Title + Optional Advanced Styling
+                // Editable Burmese Title + Epic Donghua Style Controls
                 item {
                     DarkStudioCard {
+                        Text(
+                            text = "Poster စတိုင် (Design Style)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextSecondary,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SegmentedToggle(
+                            options = listOf("Epic Donghua", "Classic"),
+                            selectedIndex = if (uiState.posterStyle == ThumbnailPosterStyle.EPIC_DONGHUA) 0 else 1,
+                            onSelect = { idx ->
+                                onSelectPosterStyle(
+                                    if (idx == 0) ThumbnailPosterStyle.EPIC_DONGHUA else ThumbnailPosterStyle.CLASSIC
+                                )
+                            },
+                            testTagPrefix = "thumb_poster_style_toggle",
+                        )
+
+                        Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             value = headline,
                             onValueChange = {
                                 headline = it
                                 onSelectTitle(it)
                             },
-                            label = { Text("Thumbnail မြန်မာစာ (ပြင်ဆင်နိုင်သည်)", color = TextSecondary) },
-                            placeholder = { Text("အင်အားကြီးဂိုဏ်းကြီးတွေကို တုန်လှုပ်စေမယ့်...", color = TextMuted) },
-                            maxLines = 3,
+                            label = { Text("အဓိက ခေါင်းစဉ် (အဝါ/အဖြူ Brush Stroke)", color = TextSecondary) },
+                            placeholder = { Text("တောင်ကြီးတစ်ခုလုံးကို\nသူပိုင်သွားပြီ!", color = TextMuted) },
+                            maxLines = 2,
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = ObsidianBg,
@@ -480,6 +551,76 @@ fun ThumbnailMakerScreen(
                                 .testTag("thumb_headline_input"),
                         )
 
+                        if (uiState.posterStyle == ThumbnailPosterStyle.EPIC_DONGHUA) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = bottomHookText,
+                                onValueChange = {
+                                    bottomHookText = it
+                                    onUpdateBottomHook(it)
+                                },
+                                label = { Text("အောက်ခြေ Gold Banner စာသား (Hook)", color = TextSecondary) },
+                                placeholder = { Text("နှုတ်ဆိုးတွေကို NPC အဖြစ်ခန့်ပြီး\nကမ္ဘာကျော်အပန်းဖြေစခန်း တည်ဆောက်ခဲ့တာ", color = TextMuted) },
+                                maxLines = 2,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = ObsidianBg,
+                                    unfocusedContainerColor = ObsidianBg,
+                                    focusedBorderColor = Color(0xFFFBBF24),
+                                    unfocusedBorderColor = SubtleBorder,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("thumb_bottom_hook_input"),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = badgeText,
+                                    onValueChange = { badgeText = it },
+                                    label = { Text("Season / Part", color = TextSecondary) },
+                                    placeholder = { Text("Season 1-2", color = TextMuted) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = ObsidianBg,
+                                        unfocusedContainerColor = ObsidianBg,
+                                        focusedBorderColor = EmberRed,
+                                        unfocusedBorderColor = SubtleBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("thumb_season_badge_input"),
+                                )
+                                OutlinedTextField(
+                                    value = channelName,
+                                    onValueChange = { channelName = it },
+                                    label = { Text("Channel Logo (Optional)", color = TextSecondary) },
+                                    placeholder = { Text("e.g. Recap TV", color = TextMuted) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = ObsidianBg,
+                                        unfocusedContainerColor = ObsidianBg,
+                                        focusedBorderColor = Color(0xFFFBBF24),
+                                        unfocusedBorderColor = SubtleBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("thumb_channel_name_input"),
+                                )
+                            }
+                        }
+
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier
@@ -491,7 +632,7 @@ fun ThumbnailMakerScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Badge / Font Size / Scrim ဆက်တင်များ",
+                                text = "Font Size / Scrim ဆက်တင်များ",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = TextSecondary,
                             )
@@ -503,23 +644,25 @@ fun ThumbnailMakerScreen(
                         }
 
                         if (showAdvancedStyle) {
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = badgeText,
-                                onValueChange = { badgeText = it },
-                                label = { Text("Optional Badge (e.g. PART 1)", color = TextSecondary) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = ObsidianBg,
-                                    unfocusedContainerColor = ObsidianBg,
-                                    focusedBorderColor = EmberRed,
-                                    unfocusedBorderColor = SubtleBorder,
-                                    focusedTextColor = TextPrimary,
-                                    unfocusedTextColor = TextPrimary,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            if (uiState.posterStyle == ThumbnailPosterStyle.CLASSIC) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = badgeText,
+                                    onValueChange = { badgeText = it },
+                                    label = { Text("Optional Badge (e.g. PART 1)", color = TextSecondary) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = ObsidianBg,
+                                        unfocusedContainerColor = ObsidianBg,
+                                        focusedBorderColor = EmberRed,
+                                        unfocusedBorderColor = SubtleBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                             Spacer(Modifier.height(10.dp))
                             SegmentedToggle(
                                 options = listOf("Compact", "Bold", "Giant"),
@@ -580,14 +723,18 @@ fun ThumbnailMakerScreen(
                         selectedPosition = uiState.textPosition,
                         onSelectPosition = onSelectPosition,
                         onRegeneratePoster = onRegeneratePoster,
+                        onUseOriginalFrame = onUseOriginalFrame,
                         onBurnAndSave = {
                             onBurnBurmeseAndSave(
                                 headline,
+                                bottomHookText,
                                 badgeText,
+                                channelName,
                                 selectedAccent.toArgb(),
                                 showScrim,
                                 sizeTier,
                                 uiState.textPosition,
+                                uiState.posterStyle,
                             )
                         },
                     )
@@ -623,7 +770,7 @@ fun ThumbnailMakerScreen(
                 item {
                     YouTubePreviewCard(
                         renderedBitmap = uiState.renderedCoverBitmap,
-                        posterBitmap = uiState.generatedPosterBitmap ?: uiState.sourceBitmap ?: uiState.referencePhotos.lastOrNull(),
+                        posterBitmap = uiState.generatedPosterBitmap,
                         headline = headline,
                         durationLabel = uiState.durationLabel,
                         textPosition = uiState.textPosition,

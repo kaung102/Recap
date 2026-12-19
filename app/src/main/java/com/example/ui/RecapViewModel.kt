@@ -60,6 +60,8 @@ import com.example.media.RenderProgress
 import com.example.media.RenderSettings
 import com.example.media.RenderStudioConfig
 import com.example.media.SubtitleCue
+import com.example.media.ThumbnailPosterRenderer
+import com.example.media.ThumbnailPosterStyle
 import com.example.media.VideoFrameExtractor
 import com.example.media.VideoMetadataHelper
 import com.example.media.VideoProbeResult
@@ -217,9 +219,11 @@ data class ThumbnailMakerUiState(
     val generatedPosterBitmap: Bitmap? = null,
     val renderedCoverBitmap: Bitmap? = null,
     val selectedGenre: ThumbnailGenre = ThumbnailGenre.MURIM,
-    val textPosition: ThumbnailTextPosition = ThumbnailTextPosition.BOTTOM_CENTER,
+    val posterStyle: ThumbnailPosterStyle = ThumbnailPosterStyle.EPIC_DONGHUA,
+    val textPosition: ThumbnailTextPosition = ThumbnailTextPosition.TOP_LEFT,
     val suggestedTitles: List<String> = emptyList(),
     val selectedTitle: String = "",
+    val bottomHookText: String = "",
     val youtubeTitle: String = "",
     val youtubeDescription: String = "",
     val isGeneratingTitles: Boolean = false,
@@ -321,6 +325,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private val activeRenderers = mutableMapOf<Long, OnDeviceVideoRenderer>()
     private val ttsMutex = Mutex()
     private var frameExtractJob: Job? = null
+    private var thumbnailPreviewJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
 
     private fun updateTranscriptionState(
@@ -2945,12 +2950,56 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         _thumbnailState.update { it.copy(selectedGenre = genre) }
     }
 
+    fun selectThumbnailPosterStyle(style: ThumbnailPosterStyle) {
+        _thumbnailState.update { it.copy(posterStyle = style) }
+    }
+
     fun selectThumbnailTextPosition(position: ThumbnailTextPosition) {
-        _thumbnailState.update { it.copy(textPosition = position, renderedCoverBitmap = null) }
+        _thumbnailState.update { it.copy(textPosition = position) }
     }
 
     fun selectThumbnailHeadline(title: String) {
-        _thumbnailState.update { it.copy(selectedTitle = title, renderedCoverBitmap = null) }
+        _thumbnailState.update { it.copy(selectedTitle = title) }
+    }
+
+    fun updateThumbnailBottomHook(hook: String) {
+        _thumbnailState.update { it.copy(bottomHookText = hook) }
+    }
+
+    fun refreshThumbnailLivePreview(
+        headline: String,
+        bottomHookText: String,
+        badgeText: String,
+        channelName: String,
+        accentColorArgb: Int,
+        showScrim: Boolean,
+        sizeTier: Int,
+        position: ThumbnailTextPosition,
+        style: ThumbnailPosterStyle,
+    ) {
+        val base = _thumbnailState.value.generatedPosterBitmap ?: return
+        thumbnailPreviewJob?.cancel()
+        thumbnailPreviewJob = viewModelScope.launch {
+            delay(140L)
+            val fontId = settingsRepo.getCurrentSettings().subtitleFontId
+            val rendered = withContext(Dispatchers.IO) {
+                ThumbnailPosterRenderer.render(
+                    context = appContext,
+                    source = base,
+                    headline = headline,
+                    bottomHookText = bottomHookText,
+                    badgeText = badgeText,
+                    channelName = channelName,
+                    accentColorArgb = accentColorArgb,
+                    showScrim = showScrim,
+                    sizeTier = sizeTier,
+                    position = position,
+                    fontId = fontId,
+                    style = style,
+                )
+            }
+            _thumbnailState.update { it.copy(renderedCoverBitmap = rendered) }
+        }
     }
 
     fun generateThumbnailTitlesAndPoster() {
@@ -2991,11 +3040,13 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val chosenTitle = titles.firstOrNull().orEmpty()
-            _thumbnailState.update {
-                it.copy(
+            val suggestedHook = titles.getOrNull(1).orEmpty()
+            _thumbnailState.update { prev ->
+                prev.copy(
                     isGeneratingTitles = false,
                     suggestedTitles = titles,
                     selectedTitle = chosenTitle,
+                    bottomHookText = prev.bottomHookText.ifBlank { suggestedHook },
                     renderedCoverBitmap = null,
                 )
             }
@@ -3016,19 +3067,38 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             val metaRes = metaDeferred.await()
 
             _thumbnailState.update { prev ->
+                val posterErr = posterRes.exceptionOrNull()?.localizedMessage?.take(220)
                 prev.copy(
                     isGeneratingPoster = false,
                     isGeneratingMetadata = false,
-                    generatedPosterBitmap = posterRes.getOrNull() ?: prev.generatedPosterBitmap,
+                    generatedPosterBitmap = posterRes.getOrNull(),
                     youtubeTitle = metaRes.getOrNull()?.title ?: chosenTitle,
                     youtubeDescription = metaRes.getOrNull()?.description ?: prev.youtubeDescription,
+                    errorMessage = if (posterRes.isFailure) {
+                        "AI Poster ဖန်တီးမရပါ: ${posterErr ?: "image model error"}"
+                    } else {
+                        null
+                    },
                     infoMessage = when {
-                        posterRes.isSuccess && metaRes.isSuccess -> "ခေါင်းစဉ် ၁၅ ခု၊ 3D Donghua Poster နဲ့ YouTube Title/Description အားလုံး အဆင်သင့်ဖြစ်ပါပြီ။"
-                        posterRes.isFailure -> "ခေါင်းစဉ် ၁၅ ခု ထွက်လာပါပြီ။ AI Poster မရပါသဖြင့် မူရင်းပုံပေါ်မှာ မြန်မာစာ တိုက်ရိုက်ရိုက်ထည့်နိုင်ပါတယ် (${posterRes.exceptionOrNull()?.localizedMessage?.take(90) ?: "no image quota"})."
-                        else -> "ခေါင်းစဉ် ၁၅ ခု နဲ့ Poster အဆင်သင့်ဖြစ်ပါပြီ။"
+                        posterRes.isSuccess && metaRes.isSuccess -> "ခေါင်းစဉ် ၁၅ ခု၊ ဇာတ်လမ်းနဲ့ကိုက်တဲ့ 3D Donghua Poster အသစ် နဲ့ YouTube Title/Description အားလုံး အဆင်သင့်ဖြစ်ပါပြီ။"
+                        posterRes.isFailure -> "ခေါင်းစဉ် ၁၅ ခု ထွက်လာပါပြီ။ Poster အတွက် Retry ပြန်နှိပ်နိုင်သလို လိုအပ်ပါက မူရင်း Frame ကို ရွေးသုံးနိုင်ပါသည်။"
+                        else -> "ခေါင်းစဉ် ၁၅ ခု နဲ့ Poster အသစ် အဆင်သင့်ဖြစ်ပါပြီ။"
                     },
                 )
             }
+        }
+    }
+
+    fun useOriginalFrameAsThumbnailPoster() {
+        val prev = _thumbnailState.value
+        val frame = prev.sourceBitmap ?: prev.referencePhotos.lastOrNull() ?: return
+        _thumbnailState.update {
+            it.copy(
+                generatedPosterBitmap = frame,
+                renderedCoverBitmap = null,
+                errorMessage = null,
+                infoMessage = "မူရင်း Video Frame ကို ရွေးချယ်ပြီးပါပြီ။ မြန်မာစာ ရိုက်ထည့်နိုင်ပါသည်။",
+            )
         }
     }
 
@@ -3113,11 +3183,14 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun burnBurmeseTextAndSaveThumbnail(
         headline: String,
+        bottomHookText: String = "",
         badgeText: String,
+        channelName: String = "",
         accentColorArgb: Int,
         showScrim: Boolean,
         sizeTier: Int,
         position: ThumbnailTextPosition,
+        style: ThumbnailPosterStyle = _thumbnailState.value.posterStyle,
     ) {
         val state = _thumbnailState.value
         val base = state.generatedPosterBitmap ?: state.sourceBitmap ?: return
@@ -3126,15 +3199,19 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val fontId = settingsRepo.getCurrentSettings().subtitleFontId
                 val rendered = withContext(Dispatchers.IO) {
-                    renderCoverBitmap1280x720(
+                    ThumbnailPosterRenderer.render(
+                        context = appContext,
                         source = base,
                         headline = headline,
+                        bottomHookText = bottomHookText,
                         badgeText = badgeText,
+                        channelName = channelName,
                         accentColorArgb = accentColorArgb,
                         showScrim = showScrim,
                         sizeTier = sizeTier,
                         position = position,
                         fontId = fontId,
+                        style = style,
                     )
                 }
                 FastVideoTools.saveThumbnailBitmapToGallery(
@@ -3147,7 +3224,9 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         isBusy = false,
                         renderedCoverBitmap = rendered,
                         textPosition = position,
-                        infoMessage = "မြန်မာစာ ရိုက်ထည့်ပြီး Pictures/RecapStudio ထဲသို့ သိမ်းပြီးပါပြီ။",
+                        posterStyle = style,
+                        bottomHookText = bottomHookText,
+                        infoMessage = "Epic Donghua Thumbnail ကို Pictures/RecapStudio ထဲသို့ သိမ်းပြီးပါပြီ။",
                     )
                 }
             } catch (e: Exception) {
@@ -3228,146 +3307,25 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         accentColorArgb: Int,
         showScrim: Boolean,
         sizeTier: Int,
-        position: ThumbnailTextPosition = ThumbnailTextPosition.BOTTOM_CENTER,
+        position: ThumbnailTextPosition = ThumbnailTextPosition.TOP_LEFT,
         fontId: String = MyanmarSubtitleFont.NOTO_SANS.id,
-    ): Bitmap {
-        val outW = 1280
-        val outH = 720
-        val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-
-        // Center-crop source bitmap to 16:9 canvas
-        val srcRatio = source.width.toFloat() / source.height.coerceAtLeast(1).toFloat()
-        val dstRatio = outW.toFloat() / outH.toFloat()
-        val dstRect = RectF(0f, 0f, outW.toFloat(), outH.toFloat())
-        if (srcRatio > dstRatio) {
-            val scaledW = outH * srcRatio
-            val left = (outW - scaledW) / 2f
-            dstRect.set(left, 0f, left + scaledW, outH.toFloat())
-        } else {
-            val scaledH = outW / srcRatio
-            val top = (outH - scaledH) / 2f
-            dstRect.set(0f, top, outW.toFloat(), top + scaledH)
-        }
-        canvas.drawBitmap(source, null, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-
-        if (showScrim) {
-            val (topA, midA, botA) = when (position) {
-                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.TOP_RIGHT -> Triple(195, 75, 45)
-                ThumbnailTextPosition.CENTER -> Triple(95, 175, 95)
-                else -> Triple(35, 70, 225)
-            }
-            val scrimPaint = Paint().apply {
-                shader = LinearGradient(
-                    0f,
-                    0f,
-                    0f,
-                    outH.toFloat(),
-                    intArrayOf(
-                        AndroidColor.argb(topA, 0, 0, 0),
-                        AndroidColor.argb(midA, 0, 0, 0),
-                        AndroidColor.argb(botA, 0, 0, 0),
-                    ),
-                    floatArrayOf(0f, 0.45f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), scrimPaint)
-        }
-
-        val cleanBadge = badgeText.trim()
-        if (cleanBadge.isNotEmpty()) {
-            val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (accentColorArgb == AndroidColor.parseColor("#FFFF4D29")) {
-                    AndroidColor.WHITE
-                } else {
-                    AndroidColor.parseColor("#0A0A0D")
-                }
-                textSize = 32f
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            }
-            val textW = badgeTextPaint.measureText(cleanBadge)
-            val badgeLeft = if (position == ThumbnailTextPosition.TOP_LEFT) outW - textW - 96f else 48f
-            val badgeRect = RectF(badgeLeft, 44f, badgeLeft + textW + 48f, 44f + 56f)
-            val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColorArgb }
-            canvas.drawRoundRect(badgeRect, 18f, 18f, badgeBgPaint)
-            canvas.drawText(cleanBadge, badgeRect.left + 24f, badgeRect.top + 39f, badgeTextPaint)
-        }
-
-        val cleanHeadline = headline.trim()
-        if (cleanHeadline.isNotEmpty()) {
-            val myanmarTypeface = runCatching {
-                MyanmarSubtitleFont.byId(fontId).resolveTypeface(appContext)
-            }.getOrDefault(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD))
-
-            val fontSize = when (sizeTier) {
-                0 -> 50f
-                1 -> 64f
-                else -> 78f
-            }
-            val textMaxW = when (position) {
-                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.TOP_RIGHT -> (outW * 0.56f).toInt()
-                else -> outW - 140
-            }
-            val alignment = when (position) {
-                ThumbnailTextPosition.BOTTOM_CENTER, ThumbnailTextPosition.CENTER -> Layout.Alignment.ALIGN_CENTER
-                ThumbnailTextPosition.TOP_RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
-                else -> Layout.Alignment.ALIGN_NORMAL
-            }
-
-            // Stroke pass (thick black outline for viral YouTube readability)
-            val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = AndroidColor.BLACK
-                style = Paint.Style.STROKE
-                strokeWidth = 14f
-                strokeJoin = Paint.Join.ROUND
-                textSize = fontSize
-                typeface = myanmarTypeface
-                isFakeBoldText = true
-            }
-            val strokeLayout = StaticLayout.Builder
-                .obtain(cleanHeadline, 0, cleanHeadline.length, strokePaint, textMaxW)
-                .setAlignment(alignment)
-                .setLineSpacing(10f, 1.08f)
-                .setMaxLines(4)
-                .build()
-
-            val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = AndroidColor.WHITE
-                style = Paint.Style.FILL
-                textSize = fontSize
-                typeface = myanmarTypeface
-                isFakeBoldText = true
-                setShadowLayer(16f, 0f, 4f, AndroidColor.argb(235, 0, 0, 0))
-            }
-            val fillLayout = StaticLayout.Builder
-                .obtain(cleanHeadline, 0, cleanHeadline.length, fillPaint, textMaxW)
-                .setAlignment(alignment)
-                .setLineSpacing(10f, 1.08f)
-                .setMaxLines(4)
-                .build()
-
-            val textX = when (position) {
-                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.BOTTOM_LEFT -> 48f
-                ThumbnailTextPosition.TOP_RIGHT -> (outW - textMaxW - 48).toFloat()
-                ThumbnailTextPosition.BOTTOM_CENTER, ThumbnailTextPosition.CENTER -> ((outW - textMaxW) / 2f)
-            }
-            val textY = when (position) {
-                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.TOP_RIGHT -> 56f
-                ThumbnailTextPosition.CENTER -> ((outH - fillLayout.height) / 2f).coerceAtLeast(48f)
-                ThumbnailTextPosition.BOTTOM_CENTER, ThumbnailTextPosition.BOTTOM_LEFT ->
-                    (outH - 52f - fillLayout.height).coerceAtLeast(80f)
-            }
-
-            canvas.save()
-            canvas.translate(textX, textY)
-            strokeLayout.draw(canvas)
-            fillLayout.draw(canvas)
-            canvas.restore()
-        }
-
-        return output
-    }
+        bottomHookText: String = "",
+        channelName: String = "",
+        style: ThumbnailPosterStyle = ThumbnailPosterStyle.CLASSIC,
+    ): Bitmap = ThumbnailPosterRenderer.render(
+        context = appContext,
+        source = source,
+        headline = headline,
+        bottomHookText = bottomHookText,
+        badgeText = badgeText,
+        channelName = channelName,
+        accentColorArgb = accentColorArgb,
+        showScrim = showScrim,
+        sizeTier = sizeTier,
+        position = position,
+        fontId = fontId,
+        style = style,
+    )
 
     fun clearThumbnailMessages() {
         _thumbnailState.update { it.copy(errorMessage = null, infoMessage = null) }

@@ -219,13 +219,39 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 onRemoveRefAt = { idx -> viewModel.removeThumbnailReferenceAt(idx) },
                 onSeekVideoFrame = { posMs -> viewModel.seekThumbnailVideoFrame(posMs) },
                 onSelectGenre = { genre -> viewModel.selectThumbnailGenre(genre) },
+                onSelectPosterStyle = { style -> viewModel.selectThumbnailPosterStyle(style) },
                 onSelectPosition = { pos -> viewModel.selectThumbnailTextPosition(pos) },
                 onSelectTitle = { title -> viewModel.selectThumbnailHeadline(title) },
+                onUpdateBottomHook = { hook -> viewModel.updateThumbnailBottomHook(hook) },
+                onRefreshLivePreview = { headline, hook, badge, channel, accent, scrim, tier, position, style ->
+                    viewModel.refreshThumbnailLivePreview(
+                        headline = headline,
+                        bottomHookText = hook,
+                        badgeText = badge,
+                        channelName = channel,
+                        accentColorArgb = accent,
+                        showScrim = scrim,
+                        sizeTier = tier,
+                        position = position,
+                        style = style,
+                    )
+                },
                 onGenerateAll = { viewModel.generateThumbnailTitlesAndPoster() },
                 onRegeneratePoster = { viewModel.regenerateThumbnailPoster() },
+                onUseOriginalFrame = { viewModel.useOriginalFrameAsThumbnailPoster() },
                 onRegenerateMetadata = { viewModel.regenerateYoutubeMetadata() },
-                onBurnBurmeseAndSave = { headline, badge, accent, scrim, tier, position ->
-                    viewModel.burnBurmeseTextAndSaveThumbnail(headline, badge, accent, scrim, tier, position)
+                onBurnBurmeseAndSave = { headline, hook, badge, channel, accent, scrim, tier, position, style ->
+                    viewModel.burnBurmeseTextAndSaveThumbnail(
+                        headline = headline,
+                        bottomHookText = hook,
+                        badgeText = badge,
+                        channelName = channel,
+                        accentColorArgb = accent,
+                        showScrim = scrim,
+                        sizeTier = tier,
+                        position = position,
+                        style = style,
+                    )
                 },
                 onClearMessages = { viewModel.clearThumbnailMessages() },
             )
