@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +63,7 @@ import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.MyanmarSubtitleStyleSection
 import com.example.ui.components.RenderAudioPitchSection
+import com.example.ui.components.RenderLookOverlaySection
 import com.example.ui.components.SegmentedToggle
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.ThumbnailExtractorSection
@@ -90,6 +92,14 @@ fun RenderScreen(
     onUpdateSettings: (SyncMode, Boolean, Float) -> Unit,
     onUpdateSubtitleStyle: (String, Float, Boolean) -> Unit,
     onUpdateAudioCodec: (Float, Float, String) -> Unit,
+    onUpdateLook: (String, Float, Boolean, Float) -> Unit,
+    onPickLogoUri: (Uri) -> Unit,
+    onClearLogo: () -> Unit,
+    onUpdateLogoStyle: (Float, Float, String) -> Unit,
+    onUpdateWatermark: (String, Float, String) -> Unit,
+    onPickBgmUri: (Uri) -> Unit,
+    onClearBgm: () -> Unit,
+    onUpdateBgmVolume: (Float) -> Unit,
     onExtractFrames: () -> Unit,
     onExtractCustomFrame: (Long) -> Unit,
     onSelectFrame: (Long) -> Unit,
@@ -114,8 +124,7 @@ fun RenderScreen(
     }
     val rawVoiceMs = readyVoiceClips.sumOf { it.voiceDurationMs }
     val totalVoiceMs = (rawVoiceMs.toFloat() / settings.renderVoiceSpeed.coerceIn(0.75f, 1.45f)).toLong()
-    val hasVoxCpmClips = readyVoiceClips.any { it.voiceIdUsed == "voxcpm2" }
-    val audioFormatLabel = if (hasVoxCpmClips) "48 kHz AAC" else "24 kHz AAC"
+    val audioFormatLabel = "44.1 kHz AAC"
     val previewSubtitleText = remember(segments) {
         segments.firstOrNull { it.translatedText.isNotBlank() }?.translatedText
             ?: segments.firstOrNull { it.sourceText.isNotBlank() }?.sourceText
@@ -164,12 +173,12 @@ fun RenderScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "100% On-Device Render (No Server)",
+                                    text = "On-Device Render (runOnDeviceRender)",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                 )
                                 Text(
-                                    text = "Media3 + MediaCodec • ${codecInfo.summaryLabel}",
+                                    text = "GlPartRenderer (EGL) • Mp4Tools concat & AAC mix-mux • ${codecInfo.summaryLabel}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = SuccessGreen,
                                 )
@@ -319,7 +328,22 @@ fun RenderScreen(
                     }
                 }
 
-                // Voice Speed & Pitch (SoundTouch / Sonic) + MediaCodec Encoder Selection
+                // LookSpec, OverlaySpec (Logo & Watermark) & Optional BGM Mixing
+                item {
+                    RenderLookOverlaySection(
+                        settings = settings,
+                        onUpdateLook = onUpdateLook,
+                        onPickLogoUri = onPickLogoUri,
+                        onClearLogo = onClearLogo,
+                        onUpdateLogoStyle = onUpdateLogoStyle,
+                        onUpdateWatermark = onUpdateWatermark,
+                        onPickBgmUri = onPickBgmUri,
+                        onClearBgm = onClearBgm,
+                        onUpdateBgmVolume = onUpdateBgmVolume,
+                    )
+                }
+
+                // Voice Speed & Pitch (Narration Audio Processing) + MediaCodec Encoder Selection
                 item {
                     RenderAudioPitchSection(
                         voiceSpeed = settings.renderVoiceSpeed,

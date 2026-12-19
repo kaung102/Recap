@@ -456,6 +456,20 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onUpdateAudioCodec = { speed, pitch, codec ->
                         viewModel.saveRenderAudioCodec(speed, pitch, codec)
                     },
+                    onUpdateLook = { aspectId, zoom, mirror, bgBlur ->
+                        viewModel.saveRenderLook(aspectId, zoom, mirror, bgBlur)
+                    },
+                    onPickLogoUri = { uri -> viewModel.saveRenderLogoFromUri(uri) },
+                    onClearLogo = { viewModel.clearRenderLogo() },
+                    onUpdateLogoStyle = { scale, alpha, cornerId ->
+                        viewModel.saveRenderLogoStyle(scale, alpha, cornerId)
+                    },
+                    onUpdateWatermark = { text, alpha, cornerId ->
+                        viewModel.saveRenderWatermark(text, alpha, cornerId)
+                    },
+                    onPickBgmUri = { uri -> viewModel.saveRenderBgmFromUri(uri) },
+                    onClearBgm = { viewModel.clearRenderBgm() },
+                    onUpdateBgmVolume = { vol -> viewModel.saveRenderBgmVolume(vol) },
                     onExtractFrames = { viewModel.extractProjectThumbnailFrames(projectId) },
                     onExtractCustomFrame = { ms -> viewModel.extractCustomThumbnailFrame(projectId, ms) },
                     onSelectFrame = { ms -> viewModel.selectExtractedFrame(projectId, ms) },

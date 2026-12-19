@@ -264,12 +264,12 @@ fun HomeHubScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Nara Mini v1 + On-Device Media3",
+                                    text = "Nara Mini v1 + On-Device GL Render",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                 )
                                 Text(
-                                    text = "4 local Burmese voices (24 kHz) • Audio-synced local MP4 rendering",
+                                    text = "Local voices • GlPartRenderer + Mp4Tools AAC muxing",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                 )

@@ -55,6 +55,21 @@ data class ApiKeySettings(
     val renderVoiceSpeed: Float = 1.0f,
     val renderVoicePitchSemitones: Float = 0f,
     val renderVideoCodec: String = VIDEO_CODEC_H264,
+    val renderAspectRatioId: String = "original",
+    val renderZoom: Float = 1.0f,
+    val renderMirrorHorizontal: Boolean = false,
+    val renderBackgroundBlur: Float = 0.45f,
+    val renderLogoPath: String = "",
+    val renderLogoName: String = "",
+    val renderLogoScale: Float = 0.16f,
+    val renderLogoAlpha: Float = 0.85f,
+    val renderLogoCornerId: String = "top_right",
+    val renderWatermarkText: String = "",
+    val renderWatermarkAlpha: Float = 0.55f,
+    val renderWatermarkCornerId: String = "top_left",
+    val renderBgmPath: String = "",
+    val renderBgmName: String = "",
+    val renderBgmVolume: Float = 0.18f,
 ) {
     val hasAssemblyAiKey: Boolean get() = assemblyAiApiKey.isNotBlank()
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
@@ -94,6 +109,21 @@ class SettingsRepository(private val context: Context) {
         val RENDER_VOICE_SPEED = floatPreferencesKey("render_voice_speed")
         val RENDER_VOICE_PITCH = floatPreferencesKey("render_voice_pitch_semitones")
         val RENDER_VIDEO_CODEC = stringPreferencesKey("render_video_codec")
+        val RENDER_ASPECT_RATIO = stringPreferencesKey("render_aspect_ratio")
+        val RENDER_ZOOM = floatPreferencesKey("render_zoom")
+        val RENDER_MIRROR = booleanPreferencesKey("render_mirror_horizontal")
+        val RENDER_BG_BLUR = floatPreferencesKey("render_background_blur")
+        val RENDER_LOGO_PATH = stringPreferencesKey("render_logo_path")
+        val RENDER_LOGO_NAME = stringPreferencesKey("render_logo_name")
+        val RENDER_LOGO_SCALE = floatPreferencesKey("render_logo_scale")
+        val RENDER_LOGO_ALPHA = floatPreferencesKey("render_logo_alpha")
+        val RENDER_LOGO_CORNER = stringPreferencesKey("render_logo_corner")
+        val RENDER_WATERMARK_TEXT = stringPreferencesKey("render_watermark_text")
+        val RENDER_WATERMARK_ALPHA = floatPreferencesKey("render_watermark_alpha")
+        val RENDER_WATERMARK_CORNER = stringPreferencesKey("render_watermark_corner")
+        val RENDER_BGM_PATH = stringPreferencesKey("render_bgm_path")
+        val RENDER_BGM_NAME = stringPreferencesKey("render_bgm_name")
+        val RENDER_BGM_VOLUME = floatPreferencesKey("render_bgm_volume")
     }
 
     val settingsFlow: Flow<ApiKeySettings> = context.settingsDataStore.data.map { prefs ->
@@ -130,6 +160,21 @@ class SettingsRepository(private val context: Context) {
             renderVoiceSpeed = prefs[Keys.RENDER_VOICE_SPEED] ?: 1.0f,
             renderVoicePitchSemitones = prefs[Keys.RENDER_VOICE_PITCH] ?: 0f,
             renderVideoCodec = prefs[Keys.RENDER_VIDEO_CODEC] ?: VIDEO_CODEC_H264,
+            renderAspectRatioId = prefs[Keys.RENDER_ASPECT_RATIO] ?: "original",
+            renderZoom = (prefs[Keys.RENDER_ZOOM] ?: 1.0f).coerceIn(1.0f, 1.6f),
+            renderMirrorHorizontal = prefs[Keys.RENDER_MIRROR] ?: false,
+            renderBackgroundBlur = (prefs[Keys.RENDER_BG_BLUR] ?: 0.45f).coerceIn(0f, 1f),
+            renderLogoPath = prefs[Keys.RENDER_LOGO_PATH].orEmpty(),
+            renderLogoName = prefs[Keys.RENDER_LOGO_NAME].orEmpty(),
+            renderLogoScale = (prefs[Keys.RENDER_LOGO_SCALE] ?: 0.16f).coerceIn(0.08f, 0.35f),
+            renderLogoAlpha = (prefs[Keys.RENDER_LOGO_ALPHA] ?: 0.85f).coerceIn(0.2f, 1.0f),
+            renderLogoCornerId = prefs[Keys.RENDER_LOGO_CORNER] ?: "top_right",
+            renderWatermarkText = prefs[Keys.RENDER_WATERMARK_TEXT].orEmpty(),
+            renderWatermarkAlpha = (prefs[Keys.RENDER_WATERMARK_ALPHA] ?: 0.55f).coerceIn(0.15f, 0.9f),
+            renderWatermarkCornerId = prefs[Keys.RENDER_WATERMARK_CORNER] ?: "top_left",
+            renderBgmPath = prefs[Keys.RENDER_BGM_PATH].orEmpty(),
+            renderBgmName = prefs[Keys.RENDER_BGM_NAME].orEmpty(),
+            renderBgmVolume = (prefs[Keys.RENDER_BGM_VOLUME] ?: 0.18f).coerceIn(0f, 0.6f),
         )
     }
 
@@ -246,6 +291,56 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.EDGE_VOICE_ID] = voiceId
             prefs[Keys.EDGE_PITCH_HZ] = pitchHz.coerceIn(-30, 30)
+        }
+    }
+
+    suspend fun saveRenderLook(
+        aspectRatioId: String,
+        zoom: Float,
+        mirrorHorizontal: Boolean,
+        backgroundBlur: Float,
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_ASPECT_RATIO] = aspectRatioId
+            prefs[Keys.RENDER_ZOOM] = zoom.coerceIn(1.0f, 1.6f)
+            prefs[Keys.RENDER_MIRROR] = mirrorHorizontal
+            prefs[Keys.RENDER_BG_BLUR] = backgroundBlur.coerceIn(0f, 1.0f)
+        }
+    }
+
+    suspend fun saveRenderLogo(path: String, displayName: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_LOGO_PATH] = path
+            prefs[Keys.RENDER_LOGO_NAME] = displayName
+        }
+    }
+
+    suspend fun saveRenderLogoStyle(scale: Float, alpha: Float, cornerId: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_LOGO_SCALE] = scale.coerceIn(0.08f, 0.35f)
+            prefs[Keys.RENDER_LOGO_ALPHA] = alpha.coerceIn(0.2f, 1.0f)
+            prefs[Keys.RENDER_LOGO_CORNER] = cornerId
+        }
+    }
+
+    suspend fun saveRenderWatermark(text: String, alpha: Float, cornerId: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_WATERMARK_TEXT] = text
+            prefs[Keys.RENDER_WATERMARK_ALPHA] = alpha.coerceIn(0.15f, 0.9f)
+            prefs[Keys.RENDER_WATERMARK_CORNER] = cornerId
+        }
+    }
+
+    suspend fun saveRenderBgm(path: String, displayName: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_BGM_PATH] = path
+            prefs[Keys.RENDER_BGM_NAME] = displayName
+        }
+    }
+
+    suspend fun saveRenderBgmVolume(volume: Float) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_BGM_VOLUME] = volume.coerceIn(0f, 0.6f)
         }
     }
 

@@ -218,7 +218,7 @@ fun ProjectPipelineScreen(
                     stepNumber = 5,
                     title = "Render",
                     status = step5Status,
-                    subtitle = "On-device Media3 • Audio-synced video",
+                    subtitle = "GlPartRenderer • Mp4Tools AAC mix-mux",
                     enabled = step5Status != StepStatus.LOCKED,
                     onClick = onOpenRender,
                     testTag = "step_card_5",

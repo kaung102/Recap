@@ -41,8 +41,14 @@ import com.example.data.remote.TranslationBatchResult
 import com.example.media.AudioExtractor
 import com.example.media.ExtractedVideoFrame
 import com.example.media.FastVideoTools
+import com.example.media.AspectRatioPreset
+import com.example.media.BurnIn
+import com.example.media.LookSpec
 import com.example.media.OnDeviceVideoRenderer
+import com.example.media.OverlayCorner
+import com.example.media.OverlaySpec
 import com.example.media.RenderProgress
+import com.example.media.RenderSettings
 import com.example.media.SubtitleCue
 import com.example.media.VideoFrameExtractor
 import com.example.media.VideoMetadataHelper
@@ -1977,6 +1983,76 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveRenderLook(
+        aspectRatioId: String,
+        zoom: Float,
+        mirrorHorizontal: Boolean,
+        backgroundBlur: Float,
+    ) {
+        viewModelScope.launch {
+            settingsRepo.saveRenderLook(aspectRatioId, zoom, mirrorHorizontal, backgroundBlur)
+        }
+    }
+
+    fun saveRenderLogoStyle(scale: Float, alpha: Float, cornerId: String) {
+        viewModelScope.launch {
+            settingsRepo.saveRenderLogoStyle(scale, alpha, cornerId)
+        }
+    }
+
+    fun saveRenderWatermark(text: String, alpha: Float, cornerId: String) {
+        viewModelScope.launch {
+            settingsRepo.saveRenderWatermark(text, alpha, cornerId)
+        }
+    }
+
+    fun saveRenderBgmVolume(volume: Float) {
+        viewModelScope.launch {
+            settingsRepo.saveRenderBgmVolume(volume)
+        }
+    }
+
+    fun saveRenderLogoFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val dir = File(appContext.filesDir, "overlays").apply { mkdirs() }
+                val dest = File(dir, "render_logo_${System.currentTimeMillis()}.png")
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
+                } ?: error("Cannot read selected image")
+                val name = resolveUriDisplayName(uri).ifBlank { "channel_logo.png" }
+                settingsRepo.saveRenderLogo(dest.absolutePath, name)
+            }
+        }
+    }
+
+    fun clearRenderLogo() {
+        viewModelScope.launch {
+            settingsRepo.saveRenderLogo("", "")
+        }
+    }
+
+    fun saveRenderBgmFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val dir = File(appContext.filesDir, "bgm").apply { mkdirs() }
+                val name = resolveUriDisplayName(uri).ifBlank { "background_music.mp3" }
+                val ext = name.substringAfterLast('.', "mp3").lowercase().take(5)
+                val dest = File(dir, "render_bgm_${System.currentTimeMillis()}.$ext")
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
+                } ?: error("Cannot read selected audio file")
+                settingsRepo.saveRenderBgm(dest.absolutePath, name)
+            }
+        }
+    }
+
+    fun clearRenderBgm() {
+        viewModelScope.launch {
+            settingsRepo.saveRenderBgm("", "")
+        }
+    }
+
     fun extractProjectThumbnailFrames(projectId: Long) {
         viewModelScope.launch {
             try {
@@ -2136,20 +2212,43 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 val exportDir = File(appContext.filesDir, "exports").apply { mkdirs() }
                 val outFile = File(exportDir, "recap_${project.id}_${System.currentTimeMillis()}.mp4")
 
-                renderer.renderRecapVideo(
-                    project = project,
-                    segments = segments,
+                val renderSettings = RenderSettings(
                     syncMode = syncMode,
-                    burnSubtitles = project.burnSubtitles,
-                    subtitleFontId = currentSettings.subtitleFontId,
-                    subtitleFontSizePx = currentSettings.subtitleFontSizePx,
-                    showSubtitleBackdrop = currentSettings.subtitleShowBackdrop,
+                    burnIn = BurnIn(
+                        enabled = project.burnSubtitles,
+                        fontId = currentSettings.subtitleFontId,
+                        fontSizePx = currentSettings.subtitleFontSizePx,
+                        showBackdrop = currentSettings.subtitleShowBackdrop,
+                    ),
+                    overlay = OverlaySpec(
+                        logoPath = currentSettings.renderLogoPath,
+                        logoScale = currentSettings.renderLogoScale,
+                        logoAlpha = currentSettings.renderLogoAlpha,
+                        logoCorner = OverlayCorner.byId(currentSettings.renderLogoCornerId),
+                        watermarkText = currentSettings.renderWatermarkText,
+                        watermarkAlpha = currentSettings.renderWatermarkAlpha,
+                        watermarkCorner = OverlayCorner.byId(currentSettings.renderWatermarkCornerId),
+                    ),
+                    look = LookSpec(
+                        aspectRatio = AspectRatioPreset.byId(currentSettings.renderAspectRatioId),
+                        zoom = currentSettings.renderZoom,
+                        mirrorHorizontal = currentSettings.renderMirrorHorizontal,
+                        backgroundBlur = currentSettings.renderBackgroundBlur,
+                    ),
                     originalAudioVolume = project.originalAudioVolume,
+                    bgmAudioPath = currentSettings.renderBgmPath,
+                    bgmVolume = currentSettings.renderBgmVolume,
                     targetHeight = targetHeight,
                     voiceSpeed = currentSettings.renderVoiceSpeed,
                     voicePitchSemitones = currentSettings.renderVoicePitchSemitones,
                     preferHevc = currentSettings.preferHevc,
                     normalizeVoiceLoudness = currentSettings.normalizeVoiceLoudness,
+                )
+
+                renderer.renderWithSettings(
+                    project = project,
+                    segments = segments,
+                    settings = renderSettings,
                     outputFile = outFile,
                 ) { prog ->
                     RecapBackgroundService.updateTask(

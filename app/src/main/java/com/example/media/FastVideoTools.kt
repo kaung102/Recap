@@ -200,8 +200,8 @@ object FastVideoTools {
         }
     }
 
-    private const val SUBTITLE_CANVAS_WIDTH = 1080
-    private const val SUBTITLE_CANVAS_HEIGHT = 360
+    private const val SUBTITLE_CANVAS_WIDTH = SubtitleOverlayHelper.CANVAS_WIDTH
+    private const val SUBTITLE_CANVAS_HEIGHT = SubtitleOverlayHelper.CANVAS_HEIGHT
 
     /**
      * Subtitle Mode: Burns SRT cues onto any video locally on device using Media3 OverlayEffect
@@ -219,11 +219,30 @@ object FastVideoTools {
     ): Uri {
         if (cues.isEmpty()) error("No subtitle cues to burn.")
 
+        val (hasAudio, outputWidth) = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, videoUri)
+                val metaAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                val audioPresent = metaAudio == "yes" || metaAudio == "true"
+                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val displayW = if (rot == 90 || rot == 270) rawH else rawW
+                audioPresent to displayW
+            } catch (_: Exception) {
+                true to SUBTITLE_CANVAS_WIDTH
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
         val subtitleTypeface = MyanmarSubtitleFont.byId(subtitleFontId).resolveTypeface(context)
         val sortedCues = cues.sortedBy { it.startUs }
-        val overlaySettings = StaticOverlaySettings.Builder()
-            .setBackgroundFrameAnchor(0f, -0.78f)
-            .build()
+        val overlaySettings = SubtitleOverlayHelper.buildOverlaySettings(
+            outputVideoWidth = outputWidth,
+            canvasWidth = SUBTITLE_CANVAS_WIDTH,
+        )
 
         val emptyBitmap = Bitmap.createBitmap(
             SUBTITLE_CANVAS_WIDTH,
@@ -248,19 +267,6 @@ object FastVideoTools {
             }
 
             override fun getOverlaySettings(presentationTimeUs: Long) = overlaySettings
-        }
-
-        val hasAudio = withContext(Dispatchers.IO) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(context, videoUri)
-                val meta = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
-                meta == "yes" || meta == "true"
-            } catch (_: Exception) {
-                true
-            } finally {
-                runCatching { retriever.release() }
-            }
         }
 
         val edited = EditedMediaItem.Builder(MediaItem.fromUri(videoUri))
@@ -431,13 +437,14 @@ object FastVideoTools {
             setShadowLayer(shadowRadius, 0f, 2f, Color.argb(235, 0, 0, 0))
         }
 
-        val maxTextWidth = (canvasWidth * 0.86f).toInt()
+        val maxTextWidth = (canvasWidth * 0.88f).toInt()
         val staticLayout = StaticLayout.Builder
             .obtain(text, 0, text.length, textPaint, maxTextWidth)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(8f, 1.12f)
+            .setLineSpacing(10f, 1.18f)
             .setIncludePad(true)
             .setMaxLines(3)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
             .build()
 
         val textHeight = staticLayout.height.toFloat()
@@ -448,15 +455,15 @@ object FastVideoTools {
 
         val padX = 32f
         val padY = 20f
-        val bottomMargin = 24f
-        val boxWidth = (maxLineWidth + padX * 2).coerceAtMost(canvasWidth * 0.92f)
+        val bottomMargin = 16f
+        val boxWidth = (maxLineWidth + padX * 2).coerceAtMost(canvasWidth * 0.94f)
         val boxLeft = (canvasWidth - boxWidth) / 2f
         val boxBottom = canvasHeight - bottomMargin
         val boxTop = (boxBottom - textHeight - padY * 2).coerceAtLeast(8f)
 
         if (showBackdrop) {
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(180, 12, 12, 16)
+                color = Color.argb(190, 12, 12, 16)
             }
             canvas.drawRoundRect(
                 RectF(boxLeft, boxTop, boxLeft + boxWidth, boxBottom),

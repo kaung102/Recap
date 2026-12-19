@@ -70,13 +70,13 @@ fun RenderAudioPitchSection(
 
     DarkStudioCard {
         Text(
-            text = "Voice Speed & Pitch (SoundTouch / Sonic)",
+            text = "Narration Tempo & Pitch (Audio Processing)",
             style = MaterialTheme.typography.titleMedium,
             color = TextPrimary,
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Time-stretch narration speed & shift pitch independently without chipmunk distortion.",
+            text = "Time-stretch narration & shift pitch via Sonic/SoundTouch before AAC mix-mux.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
         )
