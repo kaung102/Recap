@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
@@ -31,16 +34,22 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.media.VideoMetadataHelper
@@ -58,7 +68,6 @@ import com.example.ui.EpisodeMakerUiState
 import com.example.ui.components.DarkStudioCard
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
-import com.example.ui.components.SegmentedToggle
 import com.example.ui.components.TopStudioBar
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
@@ -68,8 +77,24 @@ import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.SuccessGreenBg
 import com.example.ui.theme.SuccessGreenBorder
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+
+internal fun computeEpisodeRanges(durationMs: Long, chunkMinutes: Int): List<Pair<Long, Long>> {
+    if (durationMs <= 0L || chunkMinutes <= 0) return emptyList()
+    val stepMs = chunkMinutes * 60_000L
+    val list = mutableListOf<Pair<Long, Long>>()
+    var cursor = 0L
+    while (cursor < durationMs) {
+        val end = minOf(cursor + stepMs, durationMs)
+        if (end - cursor >= 1000L) {
+            list.add(cursor to end)
+        }
+        cursor = end
+    }
+    return list
+}
 
 @Composable
 fun EpisodeMakerScreen(
@@ -79,11 +104,14 @@ fun EpisodeMakerScreen(
     onCutEpisodes: (List<Pair<Long, Long>>) -> Unit,
     onClearMessages: () -> Unit,
 ) {
-    var splitPresetIndex by remember { mutableIntStateOf(1) } // 0=5min, 1=10min, 2=15min
-    val chunkMinutes = when (splitPresetIndex) {
-        0 -> 5
-        1 -> 10
-        else -> 15
+    var chunkMinutes by remember { mutableIntStateOf(10) }
+    var minutesInput by remember { mutableStateOf("10") }
+    val quickPresets = remember { listOf(5, 10, 15, 20, 30, 45, 60) }
+
+    fun setMinutes(value: Int) {
+        val clamped = value.coerceIn(1, 720)
+        chunkMinutes = clamped
+        minutesInput = clamped.toString()
     }
 
     val videoPicker = rememberLauncherForActivityResult(
@@ -93,22 +121,12 @@ fun EpisodeMakerScreen(
     }
 
     val probe = uiState.probeResult
+    val maxSliderMinutes = remember(probe?.durationMs) {
+        val durMin = ((probe?.durationMs ?: 0L) / 60_000L).toInt()
+        durMin.coerceIn(15, 240)
+    }
     val plannedRanges = remember(probe?.durationMs, chunkMinutes) {
-        val total = probe?.durationMs ?: 0L
-        if (total <= 0L) emptyList()
-        else {
-            val stepMs = chunkMinutes * 60_000L
-            val list = mutableListOf<Pair<Long, Long>>()
-            var cursor = 0L
-            while (cursor < total) {
-                val end = minOf(cursor + stepMs, total)
-                if (end - cursor >= 1000L) {
-                    list.add(cursor to end)
-                }
-                cursor = end
-            }
-            list
-        }
+        computeEpisodeRanges(probe?.durationMs ?: 0L, chunkMinutes)
     }
 
     Scaffold(
@@ -230,18 +248,156 @@ fun EpisodeMakerScreen(
                                 color = TextSecondary,
                             )
                             Spacer(Modifier.height(14.dp))
-                            Text(
-                                text = "Split Episode Length",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Split Episode Length",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                )
+                                Text(
+                                    text = "Every $chunkMinutes min • ${plannedRanges.size} eps",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = EmberRed,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+
+                            // Quick presets: 5m .. 60m
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                quickPresets.forEach { presetMin ->
+                                    val selected = chunkMinutes == presetMin
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) EmberRed.copy(alpha = 0.22f) else ObsidianBg,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) EmberRed else SubtleBorder,
+                                        ),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { setMinutes(presetMin) }
+                                            .testTag("episode_preset_${presetMin}m"),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "${presetMin}m",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) EmberRed else TextPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+
+                            // Custom minutes input + - / + stepper
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CardSurfaceElevated,
+                                    border = BorderStroke(1.dp, SubtleBorder),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { setMinutes(chunkMinutes - 1) }
+                                        .testTag("episode_minutes_minus"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Remove,
+                                            contentDescription = "Decrease episode minutes",
+                                            tint = TextPrimary,
+                                        )
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = minutesInput,
+                                    onValueChange = { raw ->
+                                        val digits = raw.filter { it.isDigit() }.take(3)
+                                        minutesInput = digits
+                                        val parsed = digits.toIntOrNull()
+                                        if (parsed != null && parsed >= 1) {
+                                            chunkMinutes = parsed.coerceAtMost(720)
+                                        }
+                                    },
+                                    label = { Text("ကြိုက်တဲ့ မိနစ် (Minutes)", color = TextSecondary) },
+                                    placeholder = { Text("e.g. 25", color = TextMuted) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    suffix = { Text("min", color = TextSecondary) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = ObsidianBg,
+                                        unfocusedContainerColor = ObsidianBg,
+                                        focusedBorderColor = EmberRed,
+                                        unfocusedBorderColor = SubtleBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("episode_custom_minutes_input"),
+                                )
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CardSurfaceElevated,
+                                    border = BorderStroke(1.dp, SubtleBorder),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { setMinutes(chunkMinutes + 1) }
+                                        .testTag("episode_minutes_plus"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Increase episode minutes",
+                                            tint = TextPrimary,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(6.dp))
+                            Slider(
+                                value = chunkMinutes.coerceIn(1, maxSliderMinutes).toFloat(),
+                                onValueChange = { setMinutes(it.toInt().coerceAtLeast(1)) },
+                                valueRange = 1f..maxSliderMinutes.toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = EmberRed,
+                                    activeTrackColor = EmberRed,
+                                    inactiveTrackColor = CardSurfaceElevated,
+                                ),
+                                modifier = Modifier.testTag("episode_minutes_slider"),
                             )
-                            Spacer(Modifier.height(8.dp))
-                            SegmentedToggle(
-                                options = listOf("Every 5m", "Every 10m", "Every 15m"),
-                                selectedIndex = splitPresetIndex,
-                                onSelect = { splitPresetIndex = it },
-                                testTagPrefix = "episode_length_toggle",
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("1m", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                Text("${maxSliderMinutes}m", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            }
                             Spacer(Modifier.height(14.dp))
                             if (uiState.isSplitting) {
                                 Text(
