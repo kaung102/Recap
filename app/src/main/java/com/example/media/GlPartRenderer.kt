@@ -37,6 +37,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 data class GlPartResult(
     val outputFile: File,
@@ -56,19 +59,29 @@ data class SourceVideoSpecs(
     val mediaFormat: MediaFormat,
 )
 
+data class PreparedPhotoOverlay(
+    val item: PhotoOverlayItem,
+    val bitmap: Bitmap,
+)
+
+data class PreparedTextOverlay(
+    val item: TextOverlayItem,
+    val bitmap: Bitmap,
+)
+
 /**
  * App-owned on-device OpenGL ES 2.0 / EGL14 video part renderer.
  *
- * For each timeline segment, decodes source frames via [MediaExtractor] + [MediaCodec] onto a
- * [SurfaceTexture], applies [LookSpec] (aspect ratio, blurred background fill, zoom, horizontal
- * mirror), [BurnIn] (Burmese subtitle bitmap anchored safely above bottom edge), and [OverlaySpec]
- * (logo image + watermark text), and encodes directly into an H.264/HEVC video-only MP4 part via
- * [MediaCodec] input Surface + [MediaMuxer].
+ * Applies per-part transformations & effects straight in GL shaders:
+ * - Aspect ratio framing (7 presets) + Fill Mode (`Blur` / `Black` / `Crop`)
+ * - Video Size, Pan Move (X/Y), Zoom, Mirror (`Off` / `Full` / `Random`), subtle Motion Effect
+ * - Film Grain noise, YIQ Hue rotation, 11 Look Filter color presets
+ * - Masked frosted Blur Box over original subtitles/watermarks
+ * - Multi-layer draggable Photo & Text overlays, bouncing Text Watermark, and Burmese subtitle burn-in
  */
 class GlPartRenderer(private val context: Context) {
 
     companion object {
-        private const val EGL_RECORDABLE_ANDROID = 0x3142
         private const val TIMEOUT_US = 10_000L
         private const val MAX_IDLE_POLLS = 600
         const val DEFAULT_IFRAME_INTERVAL_SEC = 1
@@ -143,21 +156,27 @@ class GlPartRenderer(private val context: Context) {
             val canvas = Canvas(bitmap)
             canvas.drawColor(Color.TRANSPARENT)
 
+            val subColor = burnIn.colorArgb.toInt()
             val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = burnIn.fontSizePx.coerceIn(24f, 68f)
+                color = subColor
+                textSize = burnIn.fontSizePx.coerceIn(22f, 72f)
                 this.typeface = typeface
                 val shadowRadius = if (burnIn.showBackdrop) 4f else 7f
                 setShadowLayer(shadowRadius, 0f, 2f, Color.argb(235, 0, 0, 0))
             }
 
             val maxTextWidth = (canvasWidth * 0.88f).toInt()
+            val displayText = if (burnIn.shortChunks && text.length > 68) {
+                text.take(66).trimEnd() + "…"
+            } else {
+                text
+            }
             val staticLayout = StaticLayout.Builder
-                .obtain(text, 0, text.length, textPaint, maxTextWidth)
+                .obtain(displayText, 0, displayText.length, textPaint, maxTextWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setLineSpacing(10f, 1.18f)
                 .setIncludePad(true)
-                .setMaxLines(3)
+                .setMaxLines(if (burnIn.shortChunks) 2 else 3)
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .build()
 
@@ -195,19 +214,39 @@ class GlPartRenderer(private val context: Context) {
             return bitmap
         }
 
-        fun renderWatermarkBitmap(text: String, alpha: Float): Bitmap {
+        fun renderTextOverlayBitmap(text: String, colorArgb: Long, sizeScale: Float = 1.0f): Bitmap {
+            val clean = text.trim().ifEmpty { " " }
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = colorArgb.toInt()
+                textSize = (46f * sizeScale.coerceIn(0.5f, 2.0f)).coerceIn(22f, 96f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setShadowLayer(5f, 0f, 2f, Color.argb(210, 0, 0, 0))
+            }
+            val padX = 24
+            val padY = 14
+            val w = (paint.measureText(clean) + padX * 2).toInt().coerceIn(80, 960)
+            val fm = paint.fontMetrics
+            val h = ((fm.descent - fm.ascent) + padY * 2).toInt().coerceIn(48, 220)
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(Color.TRANSPARENT)
+            canvas.drawText(clean, padX.toFloat(), padY - fm.ascent, paint)
+            return bitmap
+        }
+
+        fun renderWatermarkBitmap(text: String, alpha: Float, sizeScale: Float = 1.0f): Bitmap {
             val clean = text.trim()
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb((alpha.coerceIn(0.15f, 1f) * 255).toInt(), 255, 255, 255)
-                textSize = 40f
+                textSize = (40f * sizeScale.coerceIn(0.5f, 1.8f)).coerceIn(20f, 84f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 setShadowLayer(4f, 0f, 2f, Color.argb((alpha.coerceIn(0.15f, 1f) * 200).toInt(), 0, 0, 0))
             }
             val padX = 22
             val padY = 14
-            val w = (paint.measureText(clean) + padX * 2).toInt().coerceIn(80, 720)
+            val w = (paint.measureText(clean) + padX * 2).toInt().coerceIn(80, 760)
             val fm = paint.fontMetrics
-            val h = ((fm.descent - fm.ascent) + padY * 2).toInt().coerceIn(48, 140)
+            val h = ((fm.descent - fm.ascent) + padY * 2).toInt().coerceIn(48, 180)
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             canvas.drawColor(Color.TRANSPARENT)
@@ -216,10 +255,8 @@ class GlPartRenderer(private val context: Context) {
         }
     }
 
-    /**
-     * Renders one clip part into [outputPartFile] (video-only MP4 with H.264/HEVC).
-     */
     fun renderPart(
+        partIndex: Int = 0,
         sourceFile: File,
         sourceSpecs: SourceVideoSpecs,
         outputDims: OutputDimensions,
@@ -232,10 +269,14 @@ class GlPartRenderer(private val context: Context) {
         overlay: OverlaySpec,
         look: LookSpec,
         outputPartFile: File,
+        partGlobalStartSec: Float = 0f,
         cachedLogoBitmap: Bitmap? = null,
         cachedWatermarkBitmap: Bitmap? = null,
+        preparedPhotos: List<PreparedPhotoOverlay> = emptyList(),
+        preparedTexts: List<PreparedTextOverlay> = emptyList(),
         subtitleTypeface: Typeface = MyanmarSubtitleFont.byId(burnIn.fontId).resolveTypeface(context),
         isCancelled: AtomicBoolean = AtomicBoolean(false),
+        isPaused: AtomicBoolean = AtomicBoolean(false),
     ): GlPartResult {
         outputPartFile.parentFile?.mkdirs()
         if (outputPartFile.exists()) outputPartFile.delete()
@@ -292,8 +333,10 @@ class GlPartRenderer(private val context: Context) {
             }
             glScene.uploadOverlays(
                 subtitleBitmap = subtitleBitmap,
-                logoBitmap = if (overlay.hasLogo) cachedLogoBitmap else null,
+                logoBitmap = if (overlay.logoPath.isNotBlank()) cachedLogoBitmap else null,
                 watermarkBitmap = if (overlay.hasWatermark) cachedWatermarkBitmap else null,
+                photoOverlays = preparedPhotos,
+                textOverlays = preparedTexts,
             )
 
             extractor = MediaExtractor().apply {
@@ -317,6 +360,8 @@ class GlPartRenderer(private val context: Context) {
                 outputWidth = outputDims.width,
                 outputHeight = outputDims.height,
                 zoom = look.safeZoom,
+                videoSize = look.safeVideoSize,
+                fillMode = look.fillMode,
             )
             val drawBlurredBg = RenderPipelineMath.needsAspectFill(
                 sourceWidth = sourceSpecs.displayWidth,
@@ -324,7 +369,10 @@ class GlPartRenderer(private val context: Context) {
                 outputWidth = outputDims.width,
                 outputHeight = outputDims.height,
                 zoom = look.safeZoom,
+                videoSize = look.safeVideoSize,
+                fillMode = look.fillMode,
             )
+            val flipPart = look.isFlippedForPart(partIndex)
 
             var inputDone = false
             var decoderDone = false
@@ -332,19 +380,14 @@ class GlPartRenderer(private val context: Context) {
             var idlePolls = 0
 
             val drainEncoder = { endOfStream: Boolean ->
-                if (endOfStream) {
-                    encoder.signalEndOfInputStream()
-                }
+                if (endOfStream) encoder.signalEndOfInputStream()
                 var done = false
                 while (!done) {
                     val outIdx = encoder.dequeueOutputBuffer(encInfo, if (endOfStream) TIMEOUT_US else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) done = true
-                            else {
-                                idlePolls++
-                                if (idlePolls > MAX_IDLE_POLLS) done = true
-                            }
+                            else if (++idlePolls > MAX_IDLE_POLLS) done = true
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (!muxerStarted) {
@@ -376,9 +419,11 @@ class GlPartRenderer(private val context: Context) {
             }
 
             while (!encoderDone) {
-                if (isCancelled.get()) {
-                    throw InterruptedException("Render cancelled")
+                if (isCancelled.get()) throw InterruptedException("Render cancelled")
+                while (isPaused.get() && !isCancelled.get()) {
+                    Thread.sleep(150L)
                 }
+                if (isCancelled.get()) throw InterruptedException("Render cancelled")
 
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
@@ -387,13 +432,7 @@ class GlPartRenderer(private val context: Context) {
                         val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
                         val sampleTimeUs = extractor.sampleTime
                         if (sampleSize < 0 || sampleTimeUs > clipEndUs) {
-                            decoder.queueInputBuffer(
-                                inIdx,
-                                0,
-                                0,
-                                0L,
-                                MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                            )
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
                             decoder.queueInputBuffer(inIdx, 0, sampleSize, sampleTimeUs, 0)
@@ -405,12 +444,8 @@ class GlPartRenderer(private val context: Context) {
                 if (!decoderDone) {
                     val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
                     when {
-                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                            // Continue draining encoder
-                        }
-                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            // SurfaceTexture handles format change internally
-                        }
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
                         outIdx >= 0 -> {
                             val isEos = decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             val inRange = decInfo.size > 0 && decInfo.presentationTimeUs >= clipStartUs
@@ -431,18 +466,36 @@ class GlPartRenderer(private val context: Context) {
                                     }
                                     lastPtsUs = monotonicPtsUs
 
+                                    val localTimeSec = monotonicPtsUs / 1_000_000f
+                                    val globalTimeSec = partGlobalStartSec + localTimeSec
+                                    val motionScale = if (look.motionEffect) {
+                                        1.0f + 0.045f * (0.5f + 0.5f * sin(globalTimeSec * 0.9f).toFloat())
+                                    } else {
+                                        1.0f
+                                    }
+                                    val animatedScales = GlViewportScales(
+                                        fgScaleX = scales.fgScaleX / motionScale,
+                                        fgScaleY = scales.fgScaleY / motionScale,
+                                        bgScaleX = scales.bgScaleX,
+                                        bgScaleY = scales.bgScaleY,
+                                    )
+
                                     glScene.drawFrame(
                                         stMatrix = stMatrix,
                                         outputWidth = outputDims.width,
                                         outputHeight = outputDims.height,
-                                        scales = scales,
+                                        scales = animatedScales,
+                                        panOffsetX = -(look.safePanX / 100f) * 0.45f,
+                                        panOffsetY = (look.safePanY / 100f) * 0.45f,
                                         drawBlurredBackground = drawBlurredBg,
                                         blurStrength = look.safeBlur,
-                                        mirrorHorizontal = look.mirrorHorizontal,
+                                        mirrorHorizontal = flipPart,
+                                        look = look,
                                         burnIn = burnIn,
                                         overlay = overlay,
+                                        globalTimeSec = globalTimeSec,
                                         subtitleDims = subtitleBitmap?.let { it.width to it.height },
-                                        logoDims = cachedLogoBitmap?.takeIf { overlay.hasLogo }?.let { it.width to it.height },
+                                        logoDims = cachedLogoBitmap?.takeIf { overlay.logoPath.isNotBlank() }?.let { it.width to it.height },
                                         watermarkDims = cachedWatermarkBitmap?.takeIf { overlay.hasWatermark }?.let { it.width to it.height },
                                     )
                                     eglSurface.setPresentationTime(monotonicPtsUs * 1000L)
@@ -497,9 +550,6 @@ class GlPartRenderer(private val context: Context) {
     }
 }
 
-/**
- * EGL14 offscreen window surface bound to MediaCodec's encoder input Surface.
- */
 private class EglCodecSurface(private val surface: Surface) {
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -519,7 +569,7 @@ private class EglCodecSurface(private val surface: Surface) {
             EGL14.EGL_BLUE_SIZE, 8,
             EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            0x3142, 1, // EGL_RECORDABLE_ANDROID
+            0x3142, 1,
             EGL14.EGL_NONE,
         )
         val configs = arrayOfNulls<EGLConfig>(1)
@@ -564,10 +614,6 @@ private class EglCodecSurface(private val surface: Surface) {
     }
 }
 
-/**
- * Dedicated HandlerThread-backed SurfaceTexture so MediaCodec decoder frames arrive reliably
- * without deadlocking the rendering thread.
- */
 private class GlOutputTextureSurface(textureId: Int) : SurfaceTexture.OnFrameAvailableListener {
     private val frameSync = Object()
     private var frameAvailable = false
@@ -615,10 +661,16 @@ private class GlOutputTextureSurface(textureId: Int) : SurfaceTexture.OnFrameAva
     }
 }
 
-/**
- * OpenGL ES 2.0 shader scene for video frame transformations (aspect-ratio fill, blur, zoom,
- * mirror) plus alpha-blended 2D overlay quads (subtitles, logo, watermark).
- */
+private data class UploadedOverlay(
+    val texId: Int,
+    val centerX: Float,
+    val centerY: Float,
+    val sizeFraction: Float,
+    val opacity: Float,
+    val bitmapW: Int,
+    val bitmapH: Int,
+)
+
 private class GlPartScene {
     private var videoProgram = 0
     private var overlayProgram = 0
@@ -626,18 +678,30 @@ private class GlPartScene {
     private var subtitleTexId = 0
     private var logoTexId = 0
     private var watermarkTexId = 0
+    private val uploadedPhotos = mutableListOf<UploadedOverlay>()
+    private val uploadedTexts = mutableListOf<UploadedOverlay>()
 
-    // Video uniforms & attrs
     private var vPosLoc = 0
     private var vTexLoc = 0
     private var vStMatrixLoc = 0
     private var vScaleLoc = 0
+    private var vPanLoc = 0
     private var vMirrorLoc = 0
     private var vBlurLoc = 0
     private var vDimLoc = 0
     private var vClipBoundsLoc = 0
+    private var vGrainLoc = 0
+    private var vTimeLoc = 0
+    private var vHueSinLoc = 0
+    private var vHueCosLoc = 0
+    private var vSatLoc = 0
+    private var vContrastLoc = 0
+    private var vBrightLoc = 0
+    private var vTintLoc = 0
+    private var vBlurBoxEnabledLoc = 0
+    private var vBlurBoxRectLoc = 0
+    private var vBlurBoxStrengthLoc = 0
 
-    // Overlay uniforms & attrs
     private var oPosLoc = 0
     private var oTexLoc = 0
     private var oAlphaLoc = 0
@@ -654,7 +718,6 @@ private class GlPartScene {
         0f, 1f,
         1f, 1f,
     )
-    // Android Bitmap top row is row 0 -> map top NDC y to v = 0, bottom NDC y to v = 1
     private val overlayTexCoords: FloatBuffer = floatBufferOf(
         0f, 1f,
         1f, 1f,
@@ -673,10 +736,22 @@ private class GlPartScene {
         vTexLoc = GLES20.glGetAttribLocation(videoProgram, "aTexCoord")
         vStMatrixLoc = GLES20.glGetUniformLocation(videoProgram, "uSTMatrix")
         vScaleLoc = GLES20.glGetUniformLocation(videoProgram, "uScale")
+        vPanLoc = GLES20.glGetUniformLocation(videoProgram, "uPan")
         vMirrorLoc = GLES20.glGetUniformLocation(videoProgram, "uMirror")
         vBlurLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurStrength")
         vDimLoc = GLES20.glGetUniformLocation(videoProgram, "uDim")
         vClipBoundsLoc = GLES20.glGetUniformLocation(videoProgram, "uClipBounds")
+        vGrainLoc = GLES20.glGetUniformLocation(videoProgram, "uGrain")
+        vTimeLoc = GLES20.glGetUniformLocation(videoProgram, "uTime")
+        vHueSinLoc = GLES20.glGetUniformLocation(videoProgram, "uHueSin")
+        vHueCosLoc = GLES20.glGetUniformLocation(videoProgram, "uHueCos")
+        vSatLoc = GLES20.glGetUniformLocation(videoProgram, "uSaturation")
+        vContrastLoc = GLES20.glGetUniformLocation(videoProgram, "uContrast")
+        vBrightLoc = GLES20.glGetUniformLocation(videoProgram, "uBrightness")
+        vTintLoc = GLES20.glGetUniformLocation(videoProgram, "uTint")
+        vBlurBoxEnabledLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBoxEnabled")
+        vBlurBoxRectLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBoxRect")
+        vBlurBoxStrengthLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBoxStrength")
 
         overlayProgram = createProgram(OVERLAY_VERTEX_SHADER, OVERLAY_FRAGMENT_SHADER)
         oPosLoc = GLES20.glGetAttribLocation(overlayProgram, "aPosition")
@@ -700,10 +775,38 @@ private class GlPartScene {
         subtitleBitmap: Bitmap?,
         logoBitmap: Bitmap?,
         watermarkBitmap: Bitmap?,
+        photoOverlays: List<PreparedPhotoOverlay>,
+        textOverlays: List<PreparedTextOverlay>,
     ) {
         if (subtitleBitmap != null) subtitleTexId = uploadBitmapTexture(subtitleBitmap)
         if (logoBitmap != null) logoTexId = uploadBitmapTexture(logoBitmap)
         if (watermarkBitmap != null) watermarkTexId = uploadBitmapTexture(watermarkBitmap)
+        photoOverlays.forEach { p ->
+            uploadedPhotos.add(
+                UploadedOverlay(
+                    texId = uploadBitmapTexture(p.bitmap),
+                    centerX = p.item.centerX,
+                    centerY = p.item.centerY,
+                    sizeFraction = p.item.sizeFraction,
+                    opacity = p.item.opacity,
+                    bitmapW = p.bitmap.width,
+                    bitmapH = p.bitmap.height,
+                )
+            )
+        }
+        textOverlays.forEach { t ->
+            uploadedTexts.add(
+                UploadedOverlay(
+                    texId = uploadBitmapTexture(t.bitmap),
+                    centerX = t.item.centerX,
+                    centerY = t.item.centerY,
+                    sizeFraction = t.item.sizeFraction,
+                    opacity = t.item.opacity,
+                    bitmapW = t.bitmap.width,
+                    bitmapH = t.bitmap.height,
+                )
+            )
+        }
     }
 
     private fun uploadBitmapTexture(bitmap: Bitmap): Int {
@@ -724,11 +827,15 @@ private class GlPartScene {
         outputWidth: Int,
         outputHeight: Int,
         scales: GlViewportScales,
+        panOffsetX: Float,
+        panOffsetY: Float,
         drawBlurredBackground: Boolean,
         blurStrength: Float,
         mirrorHorizontal: Boolean,
+        look: LookSpec,
         burnIn: BurnIn,
         overlay: OverlaySpec,
+        globalTimeSec: Float,
         subtitleDims: Pair<Int, Int>?,
         logoDims: Pair<Int, Int>?,
         watermarkDims: Pair<Int, Int>?,
@@ -738,11 +845,32 @@ private class GlPartScene {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glDisable(GLES20.GL_BLEND)
 
+        val filter = look.filterPreset
+        val hueRad = look.safeHue * (PI.toFloat() / 180f)
+
         GLES20.glUseProgram(videoProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
         GLES20.glUniformMatrix4fv(vStMatrixLoc, 1, false, stMatrix, 0)
         GLES20.glUniform1f(vMirrorLoc, if (mirrorHorizontal) 1f else 0f)
+        GLES20.glUniform1f(vGrainLoc, look.safeGrain / 100f)
+        GLES20.glUniform1f(vTimeLoc, globalTimeSec)
+        GLES20.glUniform1f(vHueSinLoc, sin(hueRad))
+        GLES20.glUniform1f(vHueCosLoc, cos(hueRad))
+        GLES20.glUniform1f(vSatLoc, filter.saturation)
+        GLES20.glUniform1f(vContrastLoc, filter.contrast)
+        GLES20.glUniform1f(vBrightLoc, filter.brightness)
+        GLES20.glUniform3f(vTintLoc, filter.tintR, filter.tintG, filter.tintB)
+
+        val bb = overlay.blurBox
+        GLES20.glUniform1f(vBlurBoxEnabledLoc, if (bb.enabled && bb.safeBlur > 0) 1f else 0f)
+        // Convert top-origin normalized rect to GL bottom-origin vTexCoord space
+        val bbLeft = bb.safeLeft
+        val bbBottom = (1f - (bb.safeTop + bb.safeHeight)).coerceIn(0f, 1f)
+        val bbRight = (bb.safeLeft + bb.safeWidth).coerceIn(0f, 1f)
+        val bbTop = (1f - bb.safeTop).coerceIn(0f, 1f)
+        GLES20.glUniform4f(vBlurBoxRectLoc, bbLeft, bbBottom, bbRight, bbTop)
+        GLES20.glUniform1f(vBlurBoxStrengthLoc, (bb.safeBlur / 40f).coerceIn(0.05f, 1f))
 
         quadVertices.position(0)
         GLES20.glEnableVertexAttribArray(vPosLoc)
@@ -752,24 +880,28 @@ private class GlPartScene {
         GLES20.glEnableVertexAttribArray(vTexLoc)
         GLES20.glVertexAttribPointer(vTexLoc, 2, GLES20.GL_FLOAT, false, 0, videoTexCoords)
 
-        // Pass 1: Blurred cover background when aspect ratios differ (pillarbox / letterbox fill)
+        // Pass 1: Blurred cover background when FillMode == BLUR and aspects differ
         if (drawBlurredBackground) {
             GLES20.glUniform2f(vScaleLoc, scales.bgScaleX, scales.bgScaleY)
+            GLES20.glUniform2f(vPanLoc, 0f, 0f)
             GLES20.glUniform1f(vBlurLoc, blurStrength.coerceIn(0f, 1f))
             GLES20.glUniform1f(vDimLoc, if (blurStrength > 0.02f) 0.65f else 0.35f)
             GLES20.glUniform1f(vClipBoundsLoc, 0f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
 
-        // Pass 2: Crisp foreground frame (contain + zoom + optional mirror)
+        // Pass 2: Foreground frame (contain/crop + size + zoom + pan + mirror + look + blur box)
         GLES20.glUniform2f(vScaleLoc, scales.fgScaleX, scales.fgScaleY)
+        GLES20.glUniform2f(vPanLoc, panOffsetX, panOffsetY)
         GLES20.glUniform1f(vBlurLoc, 0f)
         GLES20.glUniform1f(vDimLoc, 1.0f)
-        GLES20.glUniform1f(vClipBoundsLoc, if (drawBlurredBackground) 1f else 0f)
+        GLES20.glUniform1f(vClipBoundsLoc, if (drawBlurredBackground || look.safeVideoSize < 0.99f) 1f else 0f)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-        // Pass 3: 2D RGBA overlays (logo, watermark, burned-in Myanmar subtitle)
-        if (logoTexId != 0 || watermarkTexId != 0 || subtitleTexId != 0) {
+        // Pass 3: 2D RGBA Overlays (photo layers, legacy logo, text layers, bouncing watermark, subtitles)
+        val hasAnyOverlay = logoTexId != 0 || watermarkTexId != 0 || subtitleTexId != 0 ||
+            uploadedPhotos.isNotEmpty() || uploadedTexts.isNotEmpty()
+        if (hasAnyOverlay) {
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             GLES20.glUseProgram(overlayProgram)
@@ -778,32 +910,59 @@ private class GlPartScene {
             GLES20.glEnableVertexAttribArray(oTexLoc)
             GLES20.glVertexAttribPointer(oTexLoc, 2, GLES20.GL_FLOAT, false, 0, overlayTexCoords)
 
-            if (logoTexId != 0 && logoDims != null) {
-                val rect = computeCornerRect(
+            // Multi-photo overlays
+            uploadedPhotos.forEach { p ->
+                val rect = computeCenteredRect(
                     outputWidth = outputWidth,
                     outputHeight = outputHeight,
-                    bitmapW = logoDims.first,
-                    bitmapH = logoDims.second,
-                    targetWidthFraction = overlay.logoScale.coerceIn(0.08f, 0.35f),
-                    corner = overlay.logoCorner,
+                    bitmapW = p.bitmapW,
+                    bitmapH = p.bitmapH,
+                    centerX = p.centerX,
+                    centerY = p.centerY,
+                    widthFraction = p.sizeFraction.coerceIn(0.06f, 0.70f),
+                )
+                drawOverlayQuad(p.texId, rect, p.opacity.coerceIn(0f, 1f))
+            }
+
+            // Legacy single logo fallback
+            if (uploadedPhotos.isEmpty() && logoTexId != 0 && logoDims != null) {
+                val rect = computeCornerRect(
+                    outputWidth, outputHeight, logoDims.first, logoDims.second,
+                    overlay.logoScale.coerceIn(0.08f, 0.35f), overlay.logoCorner,
                 )
                 drawOverlayQuad(logoTexId, rect, overlay.logoAlpha.coerceIn(0.15f, 1f))
             }
 
-            if (watermarkTexId != 0 && watermarkDims != null) {
-                val targetWFrac = (watermarkDims.first.toFloat() / outputWidth.coerceAtLeast(1) * 0.85f)
-                    .coerceIn(0.14f, 0.42f)
-                val rect = computeCornerRect(
+            // Multi-text overlays
+            uploadedTexts.forEach { t ->
+                val widthFrac = (t.sizeFraction * (t.bitmapW.toFloat() / t.bitmapH.coerceAtLeast(1))).coerceIn(0.08f, 0.85f)
+                val rect = computeCenteredRect(
                     outputWidth = outputWidth,
                     outputHeight = outputHeight,
-                    bitmapW = watermarkDims.first,
-                    bitmapH = watermarkDims.second,
-                    targetWidthFraction = targetWFrac,
-                    corner = overlay.watermarkCorner,
+                    bitmapW = t.bitmapW,
+                    bitmapH = t.bitmapH,
+                    centerX = t.centerX,
+                    centerY = t.centerY,
+                    widthFraction = widthFrac,
+                )
+                drawOverlayQuad(t.texId, rect, t.opacity.coerceIn(0f, 1f))
+            }
+
+            // Moving floating watermark text
+            if (watermarkTexId != 0 && watermarkDims != null) {
+                val (cx, cy) = RenderPipelineMath.computeMovingWatermarkCenter(
+                    timeSec = globalTimeSec,
+                    speed = overlay.watermark.speed,
+                )
+                val wFrac = (watermarkDims.first.toFloat() / outputWidth.coerceAtLeast(1) * 0.85f)
+                    .coerceIn(0.12f, 0.48f)
+                val rect = computeCenteredRect(
+                    outputWidth, outputHeight, watermarkDims.first, watermarkDims.second, cx, cy, wFrac,
                 )
                 drawOverlayQuad(watermarkTexId, rect, 1.0f)
             }
 
+            // Burned-in Burmese subtitle (pinned safely above bottom edge)
             if (subtitleTexId != 0 && subtitleDims != null) {
                 val rect = RenderPipelineMath.computeSubtitleNdcRect(
                     outputWidth = outputWidth,
@@ -817,6 +976,25 @@ private class GlPartScene {
 
             GLES20.glDisable(GLES20.GL_BLEND)
         }
+    }
+
+    private fun computeCenteredRect(
+        outputWidth: Int,
+        outputHeight: Int,
+        bitmapW: Int,
+        bitmapH: Int,
+        centerX: Float,
+        centerY: Float,
+        widthFraction: Float,
+    ): FloatArray {
+        val drawW = outputWidth * widthFraction
+        val scale = drawW / bitmapW.coerceAtLeast(1).toFloat()
+        val drawH = bitmapH * scale
+        val halfW = (drawW / outputWidth.coerceAtLeast(1).toFloat()).coerceIn(0.04f, 0.95f)
+        val halfH = (drawH / outputHeight.coerceAtLeast(1).toFloat()).coerceIn(0.03f, 0.85f)
+        val ndcX = (centerX.coerceIn(0f, 1f) * 2f) - 1f
+        val ndcY = 1f - (centerY.coerceIn(0f, 1f) * 2f)
+        return floatArrayOf(ndcX - halfW, ndcY - halfH, ndcX + halfW, ndcY + halfH)
     }
 
     private fun computeCornerRect(
@@ -873,9 +1051,15 @@ private class GlPartScene {
     }
 
     fun release() {
-        val texIds = intArrayOf(oesTextureId, subtitleTexId, logoTexId, watermarkTexId)
-            .filter { it != 0 }.toIntArray()
-        if (texIds.isNotEmpty()) GLES20.glDeleteTextures(texIds.size, texIds, 0)
+        val ids = buildList {
+            if (oesTextureId != 0) add(oesTextureId)
+            if (subtitleTexId != 0) add(subtitleTexId)
+            if (logoTexId != 0) add(logoTexId)
+            if (watermarkTexId != 0) add(watermarkTexId)
+            uploadedPhotos.forEach { if (it.texId != 0) add(it.texId) }
+            uploadedTexts.forEach { if (it.texId != 0) add(it.texId) }
+        }.toIntArray()
+        if (ids.isNotEmpty()) GLES20.glDeleteTextures(ids.size, ids, 0)
         if (videoProgram != 0) GLES20.glDeleteProgram(videoProgram)
         if (overlayProgram != 0) GLES20.glDeleteProgram(overlayProgram)
     }
@@ -939,10 +1123,22 @@ private class GlPartScene {
         uniform samplerExternalOES sTexture;
         uniform mat4 uSTMatrix;
         uniform vec2 uScale;
+        uniform vec2 uPan;
         uniform float uMirror;
         uniform float uBlurStrength;
         uniform float uDim;
         uniform float uClipBounds;
+        uniform float uGrain;
+        uniform float uTime;
+        uniform float uHueSin;
+        uniform float uHueCos;
+        uniform float uSaturation;
+        uniform float uContrast;
+        uniform float uBrightness;
+        uniform vec3 uTint;
+        uniform float uBlurBoxEnabled;
+        uniform vec4 uBlurBoxRect;
+        uniform float uBlurBoxStrength;
 
         vec4 sampleTransformed(vec2 uv) {
             vec2 muv = uv;
@@ -953,8 +1149,46 @@ private class GlPartScene {
             return texture2D(sTexture, mapped);
         }
 
+        vec3 applyColorLook(vec3 rgb) {
+            // YIQ hue rotation (preserves brightness)
+            vec3 yiq = vec3(
+                dot(rgb, vec3(0.299, 0.587, 0.114)),
+                dot(rgb, vec3(0.596, -0.274, -0.322)),
+                dot(rgb, vec3(0.211, -0.523, 0.312))
+            );
+            float i2 = yiq.y * uHueCos - yiq.z * uHueSin;
+            float q2 = yiq.y * uHueSin + yiq.z * uHueCos;
+            vec3 c = vec3(
+                yiq.x + 0.956 * i2 + 0.621 * q2,
+                yiq.x - 0.272 * i2 - 0.647 * q2,
+                yiq.x - 1.106 * i2 + 1.703 * q2
+            );
+            float luma = dot(c, vec3(0.299, 0.587, 0.114));
+            c = mix(vec3(luma), c, uSaturation);
+            c = (c - 0.5) * uContrast + 0.5 + uBrightness;
+            c *= uTint;
+            return clamp(c, 0.0, 1.0);
+        }
+
+        float rand(vec2 co) {
+            return fract(sin(dot(co, vec2(12.9898, 78.233))) * 43758.5453);
+        }
+
+        vec4 blurredSample(vec2 uv, float radius) {
+            vec4 sum = sampleTransformed(uv) * 0.20;
+            sum += sampleTransformed(clamp(uv + vec2(radius, 0.0), 0.0, 1.0)) * 0.12;
+            sum += sampleTransformed(clamp(uv - vec2(radius, 0.0), 0.0, 1.0)) * 0.12;
+            sum += sampleTransformed(clamp(uv + vec2(0.0, radius), 0.0, 1.0)) * 0.12;
+            sum += sampleTransformed(clamp(uv - vec2(0.0, radius), 0.0, 1.0)) * 0.12;
+            sum += sampleTransformed(clamp(uv + vec2(radius, radius), 0.0, 1.0)) * 0.08;
+            sum += sampleTransformed(clamp(uv + vec2(-radius, radius), 0.0, 1.0)) * 0.08;
+            sum += sampleTransformed(clamp(uv + vec2(radius, -radius), 0.0, 1.0)) * 0.08;
+            sum += sampleTransformed(clamp(uv + vec2(-radius, -radius), 0.0, 1.0)) * 0.08;
+            return sum;
+        }
+
         void main() {
-            vec2 centered = (vTexCoord - vec2(0.5)) * uScale + vec2(0.5);
+            vec2 centered = (vTexCoord - vec2(0.5)) * uScale + vec2(0.5) + uPan;
             if (uClipBounds > 0.5) {
                 if (centered.x < 0.0 || centered.x > 1.0 || centered.y < 0.0 || centered.y > 1.0) {
                     discard;
@@ -963,21 +1197,20 @@ private class GlPartScene {
             vec2 clamped = clamp(centered, 0.0, 1.0);
             vec4 color;
             if (uBlurStrength > 0.01) {
-                float r = uBlurStrength * 0.032;
-                vec4 sum = sampleTransformed(clamped) * 0.20;
-                sum += sampleTransformed(clamp(clamped + vec2(r, 0.0), 0.0, 1.0)) * 0.12;
-                sum += sampleTransformed(clamp(clamped - vec2(r, 0.0), 0.0, 1.0)) * 0.12;
-                sum += sampleTransformed(clamp(clamped + vec2(0.0, r), 0.0, 1.0)) * 0.12;
-                sum += sampleTransformed(clamp(clamped - vec2(0.0, r), 0.0, 1.0)) * 0.12;
-                sum += sampleTransformed(clamp(clamped + vec2(r, r), 0.0, 1.0)) * 0.08;
-                sum += sampleTransformed(clamp(clamped + vec2(-r, r), 0.0, 1.0)) * 0.08;
-                sum += sampleTransformed(clamp(clamped + vec2(r, -r), 0.0, 1.0)) * 0.08;
-                sum += sampleTransformed(clamp(clamped + vec2(-r, -r), 0.0, 1.0)) * 0.08;
-                color = sum;
+                color = blurredSample(clamped, uBlurStrength * 0.032);
+            } else if (uBlurBoxEnabled > 0.5 &&
+                       vTexCoord.x >= uBlurBoxRect.x && vTexCoord.x <= uBlurBoxRect.z &&
+                       vTexCoord.y >= uBlurBoxRect.y && vTexCoord.y <= uBlurBoxRect.w) {
+                color = blurredSample(clamped, uBlurBoxStrength * 0.040);
             } else {
                 color = sampleTransformed(clamped);
             }
-            gl_FragColor = vec4(color.rgb * uDim, 1.0);
+            vec3 graded = applyColorLook(color.rgb) * uDim;
+            if (uGrain > 0.01 && uBlurStrength <= 0.01) {
+                float n = (rand(vTexCoord + fract(uTime * 1.37)) - 0.5) * uGrain * 0.22;
+                graded = clamp(graded + n, 0.0, 1.0);
+            }
+            gl_FragColor = vec4(graded, 1.0);
         }
     """.trimIndent()
 

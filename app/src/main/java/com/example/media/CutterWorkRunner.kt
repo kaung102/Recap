@@ -26,6 +26,7 @@ class CutterWorkRunner(private val context: Context) {
         settings: RenderSettings,
         partsDir: File,
         isCancelled: AtomicBoolean,
+        isPaused: AtomicBoolean = AtomicBoolean(false),
         onPartProgress: (completedParts: Int, totalParts: Int, stageLabel: String) -> Unit,
     ): CutterRunResult {
         partsDir.mkdirs()
@@ -41,13 +42,25 @@ class CutterWorkRunner(private val context: Context) {
 
         val subtitleTypeface = MyanmarSubtitleFont.byId(settings.burnIn.fontId).resolveTypeface(context)
         val cachedLogoBitmap = decodeSafeLogoBitmap(settings.overlay.logoPath)
-        val cachedWatermarkBitmap = if (settings.overlay.hasWatermark) {
+        val wmText = settings.overlay.effectiveWatermarkText
+        val cachedWatermarkBitmap = if (settings.overlay.hasWatermark && wmText.isNotBlank()) {
             GlPartRenderer.renderWatermarkBitmap(
-                text = settings.overlay.watermarkText,
-                alpha = settings.overlay.watermarkAlpha,
+                text = wmText,
+                alpha = settings.overlay.effectiveWatermarkAlpha,
+                sizeScale = settings.overlay.watermark.textSizeScale,
             )
         } else {
             null
+        }
+
+        val preparedPhotos = settings.overlay.photoOverlays.mapNotNull { item ->
+            val bmp = decodeSafeLogoBitmap(item.path) ?: return@mapNotNull null
+            PreparedPhotoOverlay(item, bmp)
+        }
+        val preparedTexts = settings.overlay.textOverlays.mapNotNull { item ->
+            if (item.text.isBlank()) return@mapNotNull null
+            val bmp = GlPartRenderer.renderTextOverlayBitmap(item.text, item.colorArgb)
+            PreparedTextOverlay(item, bmp)
         }
 
         val partRenderer = GlPartRenderer(context)
@@ -57,17 +70,21 @@ class CutterWorkRunner(private val context: Context) {
 
         try {
             timeline.forEachIndexed { idx, slot ->
-                if (isCancelled.get()) {
-                    throw InterruptedException("Render cancelled")
+                if (isCancelled.get()) throw InterruptedException("Render cancelled")
+                while (isPaused.get() && !isCancelled.get()) {
+                    Thread.sleep(150L)
                 }
+                if (isCancelled.get()) throw InterruptedException("Render cancelled")
+
                 val partNum = idx + 1
                 onPartProgress(
                     idx,
                     timeline.size,
-                    "GlPartRenderer: part $partNum/${timeline.size} (${outputDims.width}×${outputDims.height})",
+                    "Part $partNum of ${timeline.size}",
                 )
                 val partFile = File(partsDir, String.format("part_%04d.mp4", idx))
                 val res = partRenderer.renderPart(
+                    partIndex = idx,
                     sourceFile = sourceFile,
                     sourceSpecs = sourceSpecs,
                     outputDims = outputDims,
@@ -80,10 +97,14 @@ class CutterWorkRunner(private val context: Context) {
                     overlay = settings.overlay,
                     look = settings.look,
                     outputPartFile = partFile,
+                    partGlobalStartSec = totalDurationUs / 1_000_000f,
                     cachedLogoBitmap = cachedLogoBitmap,
                     cachedWatermarkBitmap = cachedWatermarkBitmap,
+                    preparedPhotos = preparedPhotos,
+                    preparedTexts = preparedTexts,
                     subtitleTypeface = subtitleTypeface,
                     isCancelled = isCancelled,
+                    isPaused = isPaused,
                 )
                 results.add(res)
                 partFiles.add(res.outputFile)
@@ -93,7 +114,7 @@ class CutterWorkRunner(private val context: Context) {
             onPartProgress(
                 timeline.size,
                 timeline.size,
-                "All ${timeline.size} video parts rendered",
+                "All ${timeline.size} parts rendered",
             )
             return CutterRunResult(
                 partFiles = partFiles,
@@ -104,6 +125,8 @@ class CutterWorkRunner(private val context: Context) {
         } finally {
             cachedLogoBitmap?.recycle()
             cachedWatermarkBitmap?.recycle()
+            preparedPhotos.forEach { it.bitmap.recycle() }
+            preparedTexts.forEach { it.bitmap.recycle() }
         }
     }
 

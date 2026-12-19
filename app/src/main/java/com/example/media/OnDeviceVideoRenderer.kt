@@ -24,11 +24,16 @@ data class RenderSegmentTimeline(
 data class RenderProgress(
     val percentage: Int,
     val stageLabel: String,
+    val stage: RenderStage = RenderStage.AUDIO,
+    val currentPart: Int = 0,
+    val totalParts: Int = 0,
+    val elapsedSec: Long = 0L,
+    val etaSec: Long? = null,
+    val isPaused: Boolean = false,
 )
 
 /**
- * Compatibility entry point delegating local rendering to [RenderRepository.runOnDeviceRender]
- * ([CutterWorkRunner] -> [GlPartRenderer] -> [Mp4Tools.concatVideoParts] -> [Mp4Tools.muxFinalMixed]).
+ * Compatibility entry point delegating local rendering to [RenderRepository.runOnDeviceRender].
  */
 class OnDeviceVideoRenderer(private val context: Context) {
 
@@ -156,6 +161,12 @@ class OnDeviceVideoRenderer(private val context: Context) {
             if (activeRepository === repo) activeRepository = null
         }
     }
+
+    fun setPaused(paused: Boolean) {
+        activeRepository?.setPaused(paused)
+    }
+
+    fun isPaused(): Boolean = activeRepository?.isPaused() == true
 
     fun cancelRender() {
         activeRepository?.cancel()

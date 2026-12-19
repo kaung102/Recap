@@ -453,32 +453,19 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onUpdateSubtitleStyle = { fontId, fontPx, backdrop ->
                         viewModel.saveSubtitleStyle(fontId, fontPx, backdrop)
                     },
-                    onUpdateAudioCodec = { speed, pitch, codec ->
-                        viewModel.saveRenderAudioCodec(speed, pitch, codec)
+                    onUpdateStudioConfig = { cfg ->
+                        viewModel.saveRenderStudioConfig(cfg)
                     },
-                    onUpdateLook = { aspectId, zoom, mirror, bgBlur ->
-                        viewModel.saveRenderLook(aspectId, zoom, mirror, bgBlur)
-                    },
-                    onPickLogoUri = { uri -> viewModel.saveRenderLogoFromUri(uri) },
-                    onClearLogo = { viewModel.clearRenderLogo() },
-                    onUpdateLogoStyle = { scale, alpha, cornerId ->
-                        viewModel.saveRenderLogoStyle(scale, alpha, cornerId)
-                    },
-                    onUpdateWatermark = { text, alpha, cornerId ->
-                        viewModel.saveRenderWatermark(text, alpha, cornerId)
+                    onAddOverlayPhotoUri = { uri ->
+                        viewModel.addRenderOverlayPhotoFromUri(uri)
                     },
                     onPickBgmUri = { uri -> viewModel.saveRenderBgmFromUri(uri) },
                     onClearBgm = { viewModel.clearRenderBgm() },
                     onUpdateBgmVolume = { vol -> viewModel.saveRenderBgmVolume(vol) },
-                    onExtractFrames = { viewModel.extractProjectThumbnailFrames(projectId) },
-                    onExtractCustomFrame = { ms -> viewModel.extractCustomThumbnailFrame(projectId, ms) },
-                    onSelectFrame = { ms -> viewModel.selectExtractedFrame(projectId, ms) },
-                    onApplyThumbnail = { ms, saveGallery ->
-                        viewModel.applyExtractedThumbnail(projectId, ms, saveGallery)
-                    },
                     onStartRender = { targetHeight ->
                         viewModel.startOnDeviceRender(projectId, targetHeight)
                     },
+                    onTogglePauseRender = { viewModel.togglePauseRender(projectId) },
                     onCancelRender = { viewModel.cancelRender(projectId) },
                     onSaveToGallery = { viewModel.saveRenderedVideoToGallery(proj) },
                     onClearMessages = { viewModel.clearRenderMessages(projectId) },

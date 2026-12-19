@@ -4,9 +4,17 @@ import com.example.data.local.SyncMode
 import com.example.ui.theme.DEFAULT_SUBTITLE_FONT_SIZE_PX
 import com.example.ui.theme.DEFAULT_SUBTITLE_SHOW_BACKDROP
 import com.example.ui.theme.MyanmarSubtitleFont
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+enum class RenderStage(val label: String) {
+    AUDIO("Preparing voice..."),
+    VIDEO("Rendering video..."),
+    SAVE("Saving MP4..."),
+}
 
 enum class AspectRatioPreset(
     val id: String,
@@ -14,14 +22,70 @@ enum class AspectRatioPreset(
     val ratioW: Int,
     val ratioH: Int,
 ) {
-    ORIGINAL("original", "Original", 0, 0),
-    PORTRAIT_9_16("9_16", "9:16", 9, 16),
     LANDSCAPE_16_9("16_9", "16:9", 16, 9),
-    SQUARE_1_1("1_1", "1:1", 1, 1);
+    PORTRAIT_9_16("9_16", "9:16", 9, 16),
+    SQUARE_1_1("1_1", "1:1", 1, 1),
+    ORIGINAL("original", "Original", 0, 0),
+    PORTRAIT_3_4("3_4", "3:4", 3, 4),
+    LANDSCAPE_4_3("4_3", "4:3", 4, 3),
+    PORTRAIT_4_5("4_5", "4:5", 4, 5);
+
+    val floatRatio: Float?
+        get() = if (ratioW > 0 && ratioH > 0) ratioW.toFloat() / ratioH.toFloat() else null
 
     companion object {
         fun byId(id: String): AspectRatioPreset =
             entries.firstOrNull { it.id == id } ?: ORIGINAL
+    }
+}
+
+enum class FrameFillMode(val id: String, val label: String) {
+    BLUR("blur", "Blur"),
+    BLACK("black", "Black"),
+    CROP("crop", "Crop");
+
+    companion object {
+        fun byId(id: String): FrameFillMode =
+            entries.firstOrNull { it.id == id } ?: BLUR
+    }
+}
+
+enum class MirrorMode(val id: String, val label: String) {
+    OFF("off", "Off"),
+    FULL("full", "Full"),
+    RANDOM("random", "Random");
+
+    companion object {
+        fun byId(id: String): MirrorMode =
+            entries.firstOrNull { it.id == id } ?: OFF
+    }
+}
+
+enum class LookFilterPreset(
+    val id: String,
+    val label: String,
+    val saturation: Float,
+    val contrast: Float,
+    val brightness: Float,
+    val tintR: Float,
+    val tintG: Float,
+    val tintB: Float,
+) {
+    NONE("none", "None", 1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f),
+    WARM("warm", "Warm", 1.12f, 1.04f, 0.02f, 1.08f, 1.01f, 0.90f),
+    COOL("cool", "Cool", 1.05f, 1.04f, 0.0f, 0.91f, 0.99f, 1.12f),
+    VIVID("vivid", "Vivid", 1.38f, 1.12f, 0.01f, 1.02f, 1.02f, 1.02f),
+    FILM("film", "Film", 0.86f, 1.08f, 0.01f, 1.05f, 1.02f, 0.94f),
+    SOFT("soft", "Soft", 0.90f, 0.93f, 0.04f, 1.02f, 1.00f, 1.00f),
+    MOODY("moody", "Moody", 0.78f, 1.18f, -0.04f, 0.94f, 0.97f, 1.04f),
+    BW("bw", "B&W", 0.0f, 1.16f, 0.0f, 1.0f, 1.0f, 1.0f),
+    RICH_COLOR("rich", "Rich Color", 1.28f, 1.15f, -0.01f, 1.06f, 1.00f, 0.96f),
+    MOONSHINE("moonshine", "Moonshine", 0.72f, 1.10f, 0.02f, 0.88f, 0.96f, 1.14f),
+    CLEAR("clear", "Clear", 1.10f, 1.10f, 0.03f, 1.0f, 1.02f, 1.03f);
+
+    companion object {
+        fun byId(id: String): LookFilterPreset =
+            entries.firstOrNull { it.id == id } ?: NONE
     }
 }
 
@@ -37,6 +101,50 @@ enum class OverlayCorner(val id: String, val label: String) {
     }
 }
 
+data class PhotoOverlayItem(
+    val id: String,
+    val path: String,
+    val name: String = "",
+    val centerX: Float = 0.22f,
+    val centerY: Float = 0.22f,
+    val sizeFraction: Float = 0.22f,
+    val opacity: Float = 1.0f,
+)
+
+data class TextOverlayItem(
+    val id: String,
+    val text: String,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.16f,
+    val sizeFraction: Float = 0.07f,
+    val opacity: Float = 1.0f,
+    val colorArgb: Long = 0xFFFFFFFFL,
+)
+
+data class BlurBoxSpec(
+    val enabled: Boolean = false,
+    val left: Float = 0.08f,
+    val top: Float = 0.76f,
+    val width: Float = 0.84f,
+    val height: Float = 0.14f,
+    val blurStrength: Int = 18,
+) {
+    val safeLeft: Float get() = left.coerceIn(0f, 0.90f)
+    val safeTop: Float get() = top.coerceIn(0f, 0.90f)
+    val safeWidth: Float get() = width.coerceIn(0.08f, 1.0f - safeLeft)
+    val safeHeight: Float get() = height.coerceIn(0.05f, 1.0f - safeTop)
+    val safeBlur: Int get() = blurStrength.coerceIn(0, 40)
+}
+
+data class WatermarkSpec(
+    val textEnabled: Boolean = false,
+    val text: String = "",
+    val textOpacity: Float = 0.55f,
+    val speed: Float = 0.30f,
+    val textSizeScale: Float = 1.0f,
+    val logoEnabled: Boolean = false,
+)
+
 data class BurnIn(
     val enabled: Boolean = true,
     val fontId: String = MyanmarSubtitleFont.NOTO_SANS.id,
@@ -44,6 +152,9 @@ data class BurnIn(
     val showBackdrop: Boolean = DEFAULT_SUBTITLE_SHOW_BACKDROP,
     /** Fraction of output frame height reserved below the bottom edge of the subtitle box. */
     val bottomMarginFraction: Float = 0.06f,
+    val colorArgb: Long = 0xFFFFFFFFL,
+    val shortChunks: Boolean = true,
+    val autoSaveSrt: Boolean = false,
 )
 
 data class OverlaySpec(
@@ -54,19 +165,236 @@ data class OverlaySpec(
     val watermarkText: String = "",
     val watermarkAlpha: Float = 0.55f,
     val watermarkCorner: OverlayCorner = OverlayCorner.TOP_LEFT,
+    val photoOverlays: List<PhotoOverlayItem> = emptyList(),
+    val textOverlays: List<TextOverlayItem> = emptyList(),
+    val blurBox: BlurBoxSpec = BlurBoxSpec(),
+    val watermark: WatermarkSpec = WatermarkSpec(),
+    val lockOverlays: Boolean = false,
 ) {
-    val hasLogo: Boolean get() = logoPath.isNotBlank()
-    val hasWatermark: Boolean get() = watermarkText.isNotBlank()
+    val hasLogo: Boolean get() = logoPath.isNotBlank() || (watermark.logoEnabled && photoOverlays.isNotEmpty())
+    val hasWatermark: Boolean get() = (watermark.textEnabled && watermark.text.isNotBlank()) || watermarkText.isNotBlank()
+    val effectiveWatermarkText: String
+        get() = if (watermark.textEnabled && watermark.text.isNotBlank()) watermark.text else watermarkText
+    val effectiveWatermarkAlpha: Float
+        get() = if (watermark.textEnabled && watermark.text.isNotBlank()) watermark.textOpacity else watermarkAlpha
 }
 
 data class LookSpec(
     val aspectRatio: AspectRatioPreset = AspectRatioPreset.ORIGINAL,
+    val videoSize: Float = 1.0f,
+    val panX: Float = 0f,
+    val panY: Float = 0f,
     val zoom: Float = 1.0f,
-    val mirrorHorizontal: Boolean = false,
+    val fillMode: FrameFillMode = FrameFillMode.BLUR,
     val backgroundBlur: Float = 0.45f,
+    val mirrorMode: MirrorMode = MirrorMode.OFF,
+    val mirrorHorizontal: Boolean = false,
+    val motionEffect: Boolean = false,
+    val grain: Int = 0,
+    val hueDegrees: Float = 0f,
+    val filterPreset: LookFilterPreset = LookFilterPreset.NONE,
 ) {
-    val safeZoom: Float get() = zoom.coerceIn(1.0f, 1.6f)
+    val safeVideoSize: Float get() = videoSize.coerceIn(0.5f, 1.5f)
+    val safePanX: Float get() = panX.coerceIn(-100f, 100f)
+    val safePanY: Float get() = panY.coerceIn(-100f, 100f)
+    val safeZoom: Float get() = zoom.coerceIn(1.0f, 2.0f)
     val safeBlur: Float get() = backgroundBlur.coerceIn(0f, 1.0f)
+    val safeGrain: Int get() = grain.coerceIn(0, 100)
+    val safeHue: Float get() = hueDegrees.coerceIn(-180f, 180f)
+    val effectiveMirrorMode: MirrorMode
+        get() = if (mirrorMode != MirrorMode.OFF) mirrorMode else if (mirrorHorizontal) MirrorMode.FULL else MirrorMode.OFF
+
+    fun isFlippedForPart(partIndex: Int): Boolean = when (effectiveMirrorMode) {
+        MirrorMode.OFF -> false
+        MirrorMode.FULL -> true
+        MirrorMode.RANDOM -> (partIndex % 2) == 1
+    }
+}
+
+data class RenderStudioConfig(
+    val aspectRatioId: String = AspectRatioPreset.LANDSCAPE_16_9.id,
+    val videoSize: Float = 1.0f,
+    val panX: Float = 0f,
+    val panY: Float = 0f,
+    val zoom: Float = 1.0f,
+    val fillModeId: String = FrameFillMode.BLUR.id,
+    val backgroundBlur: Float = 0.45f,
+    val mirrorModeId: String = MirrorMode.OFF.id,
+    val motionEffect: Boolean = false,
+    val grain: Int = 0,
+    val hueDegrees: Float = 0f,
+    val filterPresetId: String = LookFilterPreset.NONE.id,
+    val photoOverlays: List<PhotoOverlayItem> = emptyList(),
+    val textOverlays: List<TextOverlayItem> = emptyList(),
+    val blurBox: BlurBoxSpec = BlurBoxSpec(),
+    val watermark: WatermarkSpec = WatermarkSpec(),
+    val lockOverlays: Boolean = false,
+    val subtitleShortChunks: Boolean = true,
+    val autoSaveSrt: Boolean = false,
+    val subtitleColorArgb: Long = 0xFFFFFFFFL,
+) {
+    fun toJson(): String {
+        val obj = JSONObject().apply {
+            put("aspectRatioId", aspectRatioId)
+            put("videoSize", videoSize.toDouble())
+            put("panX", panX.toDouble())
+            put("panY", panY.toDouble())
+            put("zoom", zoom.toDouble())
+            put("fillModeId", fillModeId)
+            put("backgroundBlur", backgroundBlur.toDouble())
+            put("mirrorModeId", mirrorModeId)
+            put("motionEffect", motionEffect)
+            put("grain", grain)
+            put("hueDegrees", hueDegrees.toDouble())
+            put("filterPresetId", filterPresetId)
+            put("lockOverlays", lockOverlays)
+            put("subtitleShortChunks", subtitleShortChunks)
+            put("autoSaveSrt", autoSaveSrt)
+            put("subtitleColorArgb", subtitleColorArgb)
+
+            put("blurBox", JSONObject().apply {
+                put("enabled", blurBox.enabled)
+                put("left", blurBox.left.toDouble())
+                put("top", blurBox.top.toDouble())
+                put("width", blurBox.width.toDouble())
+                put("height", blurBox.height.toDouble())
+                put("blurStrength", blurBox.blurStrength)
+            })
+
+            put("watermark", JSONObject().apply {
+                put("textEnabled", watermark.textEnabled)
+                put("text", watermark.text)
+                put("textOpacity", watermark.textOpacity.toDouble())
+                put("speed", watermark.speed.toDouble())
+                put("textSizeScale", watermark.textSizeScale.toDouble())
+                put("logoEnabled", watermark.logoEnabled)
+            })
+
+            put("photoOverlays", JSONArray().apply {
+                photoOverlays.forEach { p ->
+                    put(JSONObject().apply {
+                        put("id", p.id)
+                        put("path", p.path)
+                        put("name", p.name)
+                        put("centerX", p.centerX.toDouble())
+                        put("centerY", p.centerY.toDouble())
+                        put("sizeFraction", p.sizeFraction.toDouble())
+                        put("opacity", p.opacity.toDouble())
+                    })
+                }
+            })
+
+            put("textOverlays", JSONArray().apply {
+                textOverlays.forEach { t ->
+                    put(JSONObject().apply {
+                        put("id", t.id)
+                        put("text", t.text)
+                        put("centerX", t.centerX.toDouble())
+                        put("centerY", t.centerY.toDouble())
+                        put("sizeFraction", t.sizeFraction.toDouble())
+                        put("opacity", t.opacity.toDouble())
+                        put("colorArgb", t.colorArgb)
+                    })
+                }
+            })
+        }
+        return obj.toString()
+    }
+
+    companion object {
+        fun fromJson(json: String?): RenderStudioConfig {
+            if (json.isNullOrBlank()) return RenderStudioConfig()
+            return runCatching {
+                val obj = JSONObject(json)
+                val bbObj = obj.optJSONObject("blurBox")
+                val blurBox = if (bbObj != null) {
+                    BlurBoxSpec(
+                        enabled = bbObj.optBoolean("enabled", false),
+                        left = bbObj.optDouble("left", 0.08).toFloat(),
+                        top = bbObj.optDouble("top", 0.76).toFloat(),
+                        width = bbObj.optDouble("width", 0.84).toFloat(),
+                        height = bbObj.optDouble("height", 0.14).toFloat(),
+                        blurStrength = bbObj.optInt("blurStrength", 18),
+                    )
+                } else BlurBoxSpec()
+
+                val wmObj = obj.optJSONObject("watermark")
+                val watermark = if (wmObj != null) {
+                    WatermarkSpec(
+                        textEnabled = wmObj.optBoolean("textEnabled", false),
+                        text = wmObj.optString("text", ""),
+                        textOpacity = wmObj.optDouble("textOpacity", 0.55).toFloat(),
+                        speed = wmObj.optDouble("speed", 0.30).toFloat(),
+                        textSizeScale = wmObj.optDouble("textSizeScale", 1.0).toFloat(),
+                        logoEnabled = wmObj.optBoolean("logoEnabled", false),
+                    )
+                } else WatermarkSpec()
+
+                val photos = buildList {
+                    val arr = obj.optJSONArray("photoOverlays")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val p = arr.optJSONObject(i) ?: continue
+                            add(
+                                PhotoOverlayItem(
+                                    id = p.optString("id", "photo_$i"),
+                                    path = p.optString("path", ""),
+                                    name = p.optString("name", ""),
+                                    centerX = p.optDouble("centerX", 0.22).toFloat(),
+                                    centerY = p.optDouble("centerY", 0.22).toFloat(),
+                                    sizeFraction = p.optDouble("sizeFraction", 0.22).toFloat(),
+                                    opacity = p.optDouble("opacity", 1.0).toFloat(),
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val texts = buildList {
+                    val arr = obj.optJSONArray("textOverlays")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val t = arr.optJSONObject(i) ?: continue
+                            add(
+                                TextOverlayItem(
+                                    id = t.optString("id", "text_$i"),
+                                    text = t.optString("text", ""),
+                                    centerX = t.optDouble("centerX", 0.5).toFloat(),
+                                    centerY = t.optDouble("centerY", 0.16).toFloat(),
+                                    sizeFraction = t.optDouble("sizeFraction", 0.07).toFloat(),
+                                    opacity = t.optDouble("opacity", 1.0).toFloat(),
+                                    colorArgb = t.optLong("colorArgb", 0xFFFFFFFFL),
+                                )
+                            )
+                        }
+                    }
+                }
+
+                RenderStudioConfig(
+                    aspectRatioId = obj.optString("aspectRatioId", AspectRatioPreset.LANDSCAPE_16_9.id),
+                    videoSize = obj.optDouble("videoSize", 1.0).toFloat(),
+                    panX = obj.optDouble("panX", 0.0).toFloat(),
+                    panY = obj.optDouble("panY", 0.0).toFloat(),
+                    zoom = obj.optDouble("zoom", 1.0).toFloat(),
+                    fillModeId = obj.optString("fillModeId", FrameFillMode.BLUR.id),
+                    backgroundBlur = obj.optDouble("backgroundBlur", 0.45).toFloat(),
+                    mirrorModeId = obj.optString("mirrorModeId", MirrorMode.OFF.id),
+                    motionEffect = obj.optBoolean("motionEffect", false),
+                    grain = obj.optInt("grain", 0),
+                    hueDegrees = obj.optDouble("hueDegrees", 0.0).toFloat(),
+                    filterPresetId = obj.optString("filterPresetId", LookFilterPreset.NONE.id),
+                    photoOverlays = photos,
+                    textOverlays = texts,
+                    blurBox = blurBox,
+                    watermark = watermark,
+                    lockOverlays = obj.optBoolean("lockOverlays", false),
+                    subtitleShortChunks = obj.optBoolean("subtitleShortChunks", true),
+                    autoSaveSrt = obj.optBoolean("autoSaveSrt", false),
+                    subtitleColorArgb = obj.optLong("subtitleColorArgb", 0xFFFFFFFFL),
+                )
+            }.getOrDefault(RenderStudioConfig())
+        }
+    }
 }
 
 data class RenderSettings(
@@ -112,9 +440,6 @@ object RenderPipelineMath {
         return clamped and 1.inv()
     }
 
-    /**
-     * Resolves display dimensions taking video rotation metadata into account (90/270 swaps W/H).
-     */
     fun applyRotation(rawWidth: Int, rawHeight: Int, rotationDegrees: Int): Pair<Int, Int> {
         val norm = ((rotationDegrees % 360) + 360) % 360
         return if (norm == 90 || norm == 270) {
@@ -124,10 +449,6 @@ object RenderPipelineMath {
         }
     }
 
-    /**
-     * Computes even H.264/HEVC-compliant output resolution & target bitrate from source dimensions,
-     * [LookSpec.aspectRatio], and optional [targetHeight].
-     */
     fun computeOutputDimensions(
         displaySourceWidth: Int,
         displaySourceHeight: Int,
@@ -164,9 +485,21 @@ object RenderPipelineMath {
                 val side = (targetHeight ?: baseShortEdge).coerceIn(360, 1080)
                 side to side
             }
+            AspectRatioPreset.PORTRAIT_3_4 -> {
+                val h = ((baseShortEdge * 4.0) / 3.0).toInt().coerceIn(480, 1440)
+                baseShortEdge to h
+            }
+            AspectRatioPreset.LANDSCAPE_4_3 -> {
+                val h = (targetHeight ?: baseShortEdge).coerceIn(360, 1080)
+                val w = ((h * 4.0) / 3.0).toInt()
+                w to h
+            }
+            AspectRatioPreset.PORTRAIT_4_5 -> {
+                val h = ((baseShortEdge * 5.0) / 4.0).toInt().coerceIn(450, 1350)
+                baseShortEdge to h
+            }
         }
 
-        // Guard maximum dimensions so older hardware encoders do not reject surfaces
         val maxLongEdge = 1920.0
         val longEdge = max(rawOutW, rawOutH).toDouble()
         val clampScale = if (longEdge > maxLongEdge) maxLongEdge / longEdge else 1.0
@@ -184,37 +517,23 @@ object RenderPipelineMath {
         return OutputDimensions(outW, outH, bitrate)
     }
 
-    /**
-     * Computes foreground (contain + zoom) and background (cover) UV scale multipliers
-     * for OpenGL quad rendering inside [GlPartRenderer].
-     *
-     * Multiplying texture coords around (0.5, 0.5) by these factors handles:
-     * - Fit/contain foreground (no stretching when going 16:9 -> 9:16 or 1:1)
-     * - Cover background (edge-to-edge blurred canvas behind foreground)
-     * - User [zoom] >= 1.0
-     */
     fun computeViewportScales(
         sourceWidth: Int,
         sourceHeight: Int,
         outputWidth: Int,
         outputHeight: Int,
         zoom: Float,
+        videoSize: Float = 1.0f,
+        fillMode: FrameFillMode = FrameFillMode.BLUR,
     ): GlViewportScales {
-        val safeZoom = zoom.coerceIn(1.0f, 1.6f)
+        val safeZoom = zoom.coerceIn(1.0f, 2.0f)
+        val safeSize = videoSize.coerceIn(0.5f, 1.5f)
+        val combined = safeZoom * safeSize
         if (sourceWidth <= 0 || sourceHeight <= 0 || outputWidth <= 0 || outputHeight <= 0) {
-            return GlViewportScales(1f / safeZoom, 1f / safeZoom, 1f, 1f)
+            return GlViewportScales(1f / combined, 1f / combined, 1f, 1f)
         }
         val srcAspect = sourceWidth.toFloat() / sourceHeight.toFloat()
         val outAspect = outputWidth.toFloat() / outputHeight.toFloat()
-
-        // Foreground fit (contain): leave pillarbox/letterbox if aspects differ
-        val (fitX, fitY) = if (outAspect > srcAspect) {
-            // Output is wider than source -> letterbox/pillarbox left/right
-            (outAspect / srcAspect) to 1f
-        } else {
-            // Output is taller than source -> letterbox top/bottom
-            1f to (srcAspect / outAspect)
-        }
 
         // Background cover: fill output completely (crop excess)
         val (coverX, coverY) = if (outAspect > srcAspect) {
@@ -223,33 +542,37 @@ object RenderPipelineMath {
             (outAspect / srcAspect) to 1f
         }
 
+        // Foreground fit (contain) unless fillMode == CROP
+        val (baseX, baseY) = if (fillMode == FrameFillMode.CROP) {
+            coverX to coverY
+        } else if (outAspect > srcAspect) {
+            (outAspect / srcAspect) to 1f
+        } else {
+            1f to (srcAspect / outAspect)
+        }
+
         return GlViewportScales(
-            fgScaleX = fitX / safeZoom,
-            fgScaleY = fitY / safeZoom,
+            fgScaleX = baseX / combined,
+            fgScaleY = baseY / combined,
             bgScaleX = coverX,
             bgScaleY = coverY,
         )
     }
 
-    /**
-     * Returns true when foreground does not completely fill the output frame, so blurred
-     * background fill should be rendered underneath.
-     */
     fun needsAspectFill(
         sourceWidth: Int,
         sourceHeight: Int,
         outputWidth: Int,
         outputHeight: Int,
         zoom: Float,
+        videoSize: Float = 1.0f,
+        fillMode: FrameFillMode = FrameFillMode.BLUR,
     ): Boolean {
-        val scales = computeViewportScales(sourceWidth, sourceHeight, outputWidth, outputHeight, zoom)
+        if (fillMode != FrameFillMode.BLUR) return false
+        val scales = computeViewportScales(sourceWidth, sourceHeight, outputWidth, outputHeight, zoom, videoSize, fillMode)
         return scales.fgScaleX > 1.02f || scales.fgScaleY > 1.02f
     }
 
-    /**
-     * Maps a source video sample timestamp into the part-relative output presentation timestamp,
-     * applying clip start offset and playback [speedFactor].
-     */
     fun computePartTimestampUs(
         sampleTimeUs: Long,
         clipStartUs: Long,
@@ -260,10 +583,6 @@ object RenderPipelineMath {
         return (relative.toDouble() / safeSpeed.toDouble()).toLong()
     }
 
-    /**
-     * Computes subtitle quad vertical bounds in OpenGL NDC [-1, +1] so the bottom edge of the
-     * subtitle bitmap sits safely at `-1f + 2f * bottomMarginFraction` (never clipped below -1f).
-     */
     fun computeSubtitleNdcRect(
         outputWidth: Int,
         outputHeight: Int,
@@ -282,6 +601,35 @@ object RenderPipelineMath {
         val bottomY = (-1f + 2f * margin).coerceIn(-0.96f, 0.5f)
         val topY = (bottomY + heightNdc).coerceAtMost(0.95f)
         return floatArrayOf(-halfW, bottomY, halfW, topY)
+    }
+
+    /**
+     * Smoothly bounces a floating watermark inside normalized frame coordinates [0.12..0.88].
+     */
+    fun computeMovingWatermarkCenter(timeSec: Float, speed: Float): Pair<Float, Float> {
+        val s = speed.coerceIn(0.05f, 1.0f)
+        val tx = abs(((timeSec * s * 0.22f) % 2f) - 1f)
+        val ty = abs(((timeSec * s * 0.14f + 0.35f) % 2f) - 1f)
+        return (0.14f + tx * 0.72f) to (0.12f + ty * 0.70f)
+    }
+
+    fun estimateOutputSizeMbRange(durationMs: Long, outputDims: OutputDimensions): Pair<Int, Int> {
+        val sec = (durationMs / 1000.0).coerceAtLeast(10.0)
+        val videoBytes = (outputDims.bitrate.toDouble() / 8.0) * sec
+        val audioBytes = (128_000.0 / 8.0) * sec
+        val midMb = ((videoBytes + audioBytes) / (1024.0 * 1024.0)).toInt().coerceAtLeast(5)
+        val low = (midMb * 0.75).toInt().coerceAtLeast(2)
+        val high = (midMb * 1.35).toInt().coerceAtLeast(low + 5)
+        return low to high
+    }
+
+    fun formatEstimatedSizeLabel(durationMs: Long, outputDims: OutputDimensions): String {
+        val (low, high) = estimateOutputSizeMbRange(durationMs, outputDims)
+        return if (high >= 1000) {
+            String.format(java.util.Locale.US, "~%.1f–%.1f GB", low / 1024f, high / 1024f)
+        } else {
+            "~$low–$high MB"
+        }
     }
 
     fun aspectRatioDiffers(srcW: Int, srcH: Int, outW: Int, outH: Int): Boolean {

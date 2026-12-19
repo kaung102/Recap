@@ -1,30 +1,33 @@
 package com.example.media
 
+import android.content.ContentValues
 import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Primary local on-device rendering coordinator matching the APK pipeline:
- *
- * 1. [CutterWorkRunner] invokes [GlPartRenderer.renderPart] per segment with [RenderSettings],
- *    [BurnIn], [OverlaySpec], and [LookSpec] to produce uniform video-only MP4 parts.
- * 2. [Mp4Tools.concatVideoParts] concatenates all parts into one video stream (**zero re-encoding**).
- * 3. [Mp4Tools.muxFinalMixed] mixes narration (+ optional Sonic tempo/pitch), optional ducked
- *    original audio, and optional looped BGM, encodes AAC (`audio/mp4a-latm`) via MediaCodec, and
- *    muxes it straight with the copied video track into the final MP4.
- */
 class RenderRepository(private val context: Context) {
 
     private val cancelled = AtomicBoolean(false)
+    private val paused = AtomicBoolean(false)
 
     fun cancel() {
         cancelled.set(true)
+        paused.set(false)
     }
+
+    fun setPaused(pause: Boolean) {
+        paused.set(pause)
+    }
+
+    fun isPaused(): Boolean = paused.get()
 
     suspend fun runOnDeviceRender(
         project: ProjectEntity,
@@ -34,6 +37,8 @@ class RenderRepository(private val context: Context) {
         onProgress: (RenderProgress) -> Unit,
     ): File = withContext(Dispatchers.Default) {
         cancelled.set(false)
+        paused.set(false)
+        val startMs = System.currentTimeMillis()
 
         val timelineBuilder = OnDeviceVideoRenderer(context)
         val initialTimeline = timelineBuilder.buildSyncedTimeline(
@@ -57,11 +62,43 @@ class RenderRepository(private val context: Context) {
         ).apply { mkdirs() }
         val partsDir = File(workDir, "parts").apply { mkdirs() }
         val concatVideoFile = File(workDir, "concat_video.mp4")
+        val totalParts = initialTimeline.size
+
+        fun emit(pct: Int, label: String, stage: RenderStage, partIdx: Int) {
+            val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(0L)
+            val etaSec = if (pct in 2..99 && elapsedSec >= 2L) {
+                ((elapsedSec * (100 - pct)) / pct.toLong()).coerceAtLeast(1L)
+            } else {
+                null
+            }
+            onProgress(
+                RenderProgress(
+                    percentage = pct.coerceIn(0, 100),
+                    stageLabel = label,
+                    stage = stage,
+                    currentPart = partIdx.coerceIn(0, totalParts),
+                    totalParts = totalParts,
+                    elapsedSec = elapsedSec,
+                    etaSec = etaSec,
+                    isPaused = paused.get(),
+                )
+            )
+        }
 
         try {
-            onProgress(RenderProgress(3, "Inspecting video specs & RenderSettings..."))
+            emit(0, "Preparing voice...", RenderStage.AUDIO, 0)
 
-            // Stage 1: Per-part OpenGL ES / EGL rendering (0-70%)
+            // Quick audio pre-check pass (shown cleanly in AUDIO step)
+            initialTimeline.forEachIndexed { idx, slot ->
+                if (cancelled.get()) throw InterruptedException("Render cancelled")
+                while (paused.get() && !cancelled.get()) Thread.sleep(150L)
+                if (idx % 20 == 0 || idx == totalParts - 1) {
+                    val audioPct = ((idx + 1).toFloat() / totalParts.coerceAtLeast(1) * 5f).toInt().coerceIn(0, 5)
+                    emit(audioPct, "Preparing voice...", RenderStage.AUDIO, idx + 1)
+                }
+            }
+
+            // Stage 1: Per-part OpenGL ES / EGL rendering (5% - 75%)
             val cutter = CutterWorkRunner(context)
             val cutterResult = cutter.runParts(
                 sourceFile = sourceVideoFile,
@@ -69,30 +106,28 @@ class RenderRepository(private val context: Context) {
                 settings = settings,
                 partsDir = partsDir,
                 isCancelled = cancelled,
+                isPaused = paused,
             ) { completed, total, label ->
-                val pct = (5 + ((completed.toFloat() / total.coerceAtLeast(1)) * 65f)).toInt().coerceIn(5, 70)
-                onProgress(RenderProgress(pct, label))
+                val pct = (5 + ((completed.toFloat() / total.coerceAtLeast(1)) * 70f)).toInt().coerceIn(5, 75)
+                emit(pct, label, RenderStage.VIDEO, completed)
             }
 
             if (cancelled.get()) throw InterruptedException("Render cancelled")
-
-            // Re-align audio timeline to each rendered part's ACTUAL encoded duration
-            // so cumulative frame/GOP rounding can never cause A/V drift across long recaps.
             val alignedTimeline = alignTimelineToActualPartDurations(initialTimeline, cutterResult.partResults)
 
-            // Stage 2: Zero-reencode MP4 part concatenation (70-80%)
-            onProgress(RenderProgress(72, "Mp4Tools.concatVideoParts (${cutterResult.partFiles.size} parts)..."))
+            // Stage 2: Zero-reencode MP4 part concatenation (75% - 84%)
+            emit(76, "Joining video parts...", RenderStage.SAVE, totalParts)
             val concatDurationUs = Mp4Tools.concatVideoParts(
                 partFiles = cutterResult.partFiles,
                 outputVideoFile = concatVideoFile,
                 isCancelled = cancelled,
             ) { idx, total ->
-                val pct = (72 + ((idx.toFloat() / total.coerceAtLeast(1)) * 8f)).toInt().coerceIn(72, 80)
-                onProgress(RenderProgress(pct, "Concatenating video part $idx/$total (no re-encode)"))
+                val pct = (76 + ((idx.toFloat() / total.coerceAtLeast(1)) * 8f)).toInt().coerceIn(76, 84)
+                emit(pct, "Joining part $idx of $total...", RenderStage.SAVE, totalParts)
             }
 
-            // Stage 3: Stream-mix narration + optional original audio + BGM -> AAC -> muxFinalMixed (80-100%)
-            onProgress(RenderProgress(82, "Mp4Tools.muxFinalMixed (AAC audio/mp4a-latm)..."))
+            // Stage 3: Stream-mix narration + optional original audio + BGM -> AAC -> muxFinalMixed (84% - 99%)
+            emit(85, "Mixing AAC audio...", RenderStage.SAVE, totalParts)
             Mp4Tools.muxFinalMixed(
                 concatVideoFile = concatVideoFile,
                 videoDurationUs = concatDurationUs,
@@ -104,11 +139,18 @@ class RenderRepository(private val context: Context) {
                 outputMp4File = outputFile,
                 isCancelled = cancelled,
             ) { pct, label ->
-                val mapped = (82 + (pct * 0.17f)).toInt().coerceIn(82, 99)
-                onProgress(RenderProgress(mapped, label))
+                val mapped = (85 + (pct * 0.14f)).toInt().coerceIn(85, 99)
+                emit(mapped, label, RenderStage.SAVE, totalParts)
             }
 
-            onProgress(RenderProgress(100, "Export complete"))
+            // Optional: Auto-save SRT to Downloads/RecapStudio
+            if (settings.burnIn.autoSaveSrt) {
+                runCatching {
+                    saveSrtToDownloads(context, project.name, buildSrtContent(alignedTimeline))
+                }
+            }
+
+            emit(100, "Export complete", RenderStage.SAVE, totalParts)
             outputFile
         } finally {
             workDir.deleteRecursively()
@@ -116,11 +158,6 @@ class RenderRepository(private val context: Context) {
     }
 
     companion object {
-        /**
-         * Rebuilds [timelineStartUs]/[timelineEndUs] using the actual encoded durations produced
-         * by [GlPartRenderer.renderPart] so narration clips lock onto the exact first frame of
-         * their matching video part with zero drift.
-         */
         fun alignTimelineToActualPartDurations(
             initialTimeline: List<RenderSegmentTimeline>,
             partResults: List<GlPartResult>,
@@ -135,6 +172,51 @@ class RenderRepository(private val context: Context) {
                 )
                 cursorUs += actualPartUs
                 updated
+            }
+        }
+
+        fun buildSrtContent(timeline: List<RenderSegmentTimeline>): String = buildString {
+            timeline.forEachIndexed { idx, slot ->
+                val text = slot.subtitleText.trim()
+                if (text.isBlank()) return@forEachIndexed
+                appendLine(idx + 1)
+                append(formatSrtTime(slot.timelineStartUs / 1000L))
+                append(" --> ")
+                appendLine(formatSrtTime(slot.timelineEndUs / 1000L))
+                appendLine(text)
+                appendLine()
+            }
+        }
+
+        private fun formatSrtTime(ms: Long): String {
+            val safe = ms.coerceAtLeast(0L)
+            val h = safe / 3_600_000L
+            val m = (safe % 3_600_000L) / 60_000L
+            val s = (safe % 60_000L) / 1000L
+            val mill = safe % 1000L
+            return String.format(Locale.US, "%02d:%02d:%02d,%03d", h, m, s, mill)
+        }
+
+        private fun saveSrtToDownloads(context: Context, projectName: String, srtContent: String) {
+            val cleanName = projectName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(36).ifBlank { "recap" }
+            val fileName = "${cleanName}_${System.currentTimeMillis()}.srt"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/x-subrip")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/RecapStudio")
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(srtContent.toByteArray(Charsets.UTF_8))
+                }
+            } else {
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "RecapStudio",
+                ).apply { mkdirs() }
+                File(dir, fileName).writeText(srtContent, Charsets.UTF_8)
             }
         }
     }

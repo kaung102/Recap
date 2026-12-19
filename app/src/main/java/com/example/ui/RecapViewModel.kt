@@ -43,12 +43,17 @@ import com.example.media.ExtractedVideoFrame
 import com.example.media.FastVideoTools
 import com.example.media.AspectRatioPreset
 import com.example.media.BurnIn
+import com.example.media.FrameFillMode
+import com.example.media.LookFilterPreset
 import com.example.media.LookSpec
+import com.example.media.MirrorMode
 import com.example.media.OnDeviceVideoRenderer
 import com.example.media.OverlayCorner
 import com.example.media.OverlaySpec
+import com.example.media.PhotoOverlayItem
 import com.example.media.RenderProgress
 import com.example.media.RenderSettings
+import com.example.media.RenderStudioConfig
 import com.example.media.SubtitleCue
 import com.example.media.VideoFrameExtractor
 import com.example.media.VideoMetadataHelper
@@ -2053,6 +2058,49 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveRenderStudioConfig(config: RenderStudioConfig) {
+        viewModelScope.launch {
+            settingsRepo.saveRenderStudioConfigJson(config.toJson())
+        }
+    }
+
+    fun addRenderOverlayPhotoFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val dir = File(appContext.filesDir, "overlays").apply { mkdirs() }
+                val dest = File(dir, "overlay_photo_${System.currentTimeMillis()}.png")
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
+                } ?: error("Cannot read selected image")
+                val name = resolveUriDisplayName(uri).ifBlank { "overlay.png" }
+                val current = RenderStudioConfig.fromJson(settingsRepo.getCurrentSettings().renderStudioConfigJson)
+                val item = PhotoOverlayItem(
+                    id = "photo_${System.currentTimeMillis()}",
+                    path = dest.absolutePath,
+                    name = name,
+                    centerX = 0.25f + (current.photoOverlays.size * 0.08f).coerceAtMost(0.4f),
+                    centerY = 0.24f + (current.photoOverlays.size * 0.06f).coerceAtMost(0.4f),
+                    sizeFraction = 0.28f,
+                    opacity = 1.0f,
+                )
+                settingsRepo.saveRenderStudioConfigJson(
+                    current.copy(photoOverlays = current.photoOverlays + item).toJson()
+                )
+            }
+        }
+    }
+
+    fun togglePauseRender(projectId: Long) {
+        val renderer = activeRenderers[projectId] ?: return
+        val nextPaused = !renderer.isPaused()
+        renderer.setPaused(nextPaused)
+        updateRenderState(projectId) { state ->
+            state.copy(progress = state.progress.copy(isPaused = nextPaused))
+        }
+        val label = if (nextPaused) "Paused" else "Resuming..."
+        RecapBackgroundService.updateTask(appContext, "render_$projectId", "$label • ${(_renderStates.value[projectId]?.progress?.percentage ?: 0)}%")
+    }
+
     fun extractProjectThumbnailFrames(projectId: Long) {
         viewModelScope.launch {
             try {
@@ -2212,6 +2260,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 val exportDir = File(appContext.filesDir, "exports").apply { mkdirs() }
                 val outFile = File(exportDir, "recap_${project.id}_${System.currentTimeMillis()}.mp4")
 
+                val studio = RenderStudioConfig.fromJson(currentSettings.renderStudioConfigJson)
                 val renderSettings = RenderSettings(
                     syncMode = syncMode,
                     burnIn = BurnIn(
@@ -2219,6 +2268,9 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         fontId = currentSettings.subtitleFontId,
                         fontSizePx = currentSettings.subtitleFontSizePx,
                         showBackdrop = currentSettings.subtitleShowBackdrop,
+                        colorArgb = studio.subtitleColorArgb,
+                        shortChunks = studio.subtitleShortChunks,
+                        autoSaveSrt = studio.autoSaveSrt,
                     ),
                     overlay = OverlaySpec(
                         logoPath = currentSettings.renderLogoPath,
@@ -2228,12 +2280,25 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         watermarkText = currentSettings.renderWatermarkText,
                         watermarkAlpha = currentSettings.renderWatermarkAlpha,
                         watermarkCorner = OverlayCorner.byId(currentSettings.renderWatermarkCornerId),
+                        photoOverlays = studio.photoOverlays,
+                        textOverlays = studio.textOverlays,
+                        blurBox = studio.blurBox,
+                        watermark = studio.watermark,
+                        lockOverlays = studio.lockOverlays,
                     ),
                     look = LookSpec(
-                        aspectRatio = AspectRatioPreset.byId(currentSettings.renderAspectRatioId),
-                        zoom = currentSettings.renderZoom,
-                        mirrorHorizontal = currentSettings.renderMirrorHorizontal,
-                        backgroundBlur = currentSettings.renderBackgroundBlur,
+                        aspectRatio = AspectRatioPreset.byId(studio.aspectRatioId),
+                        videoSize = studio.videoSize,
+                        panX = studio.panX,
+                        panY = studio.panY,
+                        zoom = studio.zoom,
+                        fillMode = FrameFillMode.byId(studio.fillModeId),
+                        backgroundBlur = studio.backgroundBlur,
+                        mirrorMode = MirrorMode.byId(studio.mirrorModeId),
+                        motionEffect = studio.motionEffect,
+                        grain = studio.grain,
+                        hueDegrees = studio.hueDegrees,
+                        filterPreset = LookFilterPreset.byId(studio.filterPresetId),
                     ),
                     originalAudioVolume = project.originalAudioVolume,
                     bgmAudioPath = currentSettings.renderBgmPath,
@@ -2251,10 +2316,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     settings = renderSettings,
                     outputFile = outFile,
                 ) { prog ->
+                    val statusTag = if (prog.isPaused) "Paused" else prog.stageLabel
                     RecapBackgroundService.updateTask(
                         appContext,
                         taskKey,
-                        "Rendering $shortName • ${prog.percentage}%",
+                        "$shortName • ${prog.percentage}% ($statusTag)",
                     )
                     updateRenderState(projectId) { it.copy(progress = prog) }
                 }

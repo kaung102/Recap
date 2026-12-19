@@ -70,6 +70,7 @@ data class ApiKeySettings(
     val renderBgmPath: String = "",
     val renderBgmName: String = "",
     val renderBgmVolume: Float = 0.18f,
+    val renderStudioConfigJson: String = "",
 ) {
     val hasAssemblyAiKey: Boolean get() = assemblyAiApiKey.isNotBlank()
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
@@ -124,6 +125,7 @@ class SettingsRepository(private val context: Context) {
         val RENDER_BGM_PATH = stringPreferencesKey("render_bgm_path")
         val RENDER_BGM_NAME = stringPreferencesKey("render_bgm_name")
         val RENDER_BGM_VOLUME = floatPreferencesKey("render_bgm_volume")
+        val RENDER_STUDIO_CONFIG_JSON = stringPreferencesKey("render_studio_config_json")
     }
 
     val settingsFlow: Flow<ApiKeySettings> = context.settingsDataStore.data.map { prefs ->
@@ -175,6 +177,7 @@ class SettingsRepository(private val context: Context) {
             renderBgmPath = prefs[Keys.RENDER_BGM_PATH].orEmpty(),
             renderBgmName = prefs[Keys.RENDER_BGM_NAME].orEmpty(),
             renderBgmVolume = (prefs[Keys.RENDER_BGM_VOLUME] ?: 0.18f).coerceIn(0f, 0.6f),
+            renderStudioConfigJson = prefs[Keys.RENDER_STUDIO_CONFIG_JSON].orEmpty(),
         )
     }
 
@@ -341,6 +344,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun saveRenderBgmVolume(volume: Float) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.RENDER_BGM_VOLUME] = volume.coerceIn(0f, 0.6f)
+        }
+    }
+
+    suspend fun saveRenderStudioConfigJson(json: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_STUDIO_CONFIG_JSON] = json
         }
     }
 
