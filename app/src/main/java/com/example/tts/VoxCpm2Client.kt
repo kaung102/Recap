@@ -2,8 +2,10 @@ package com.example.tts
 
 import android.media.MediaMetadataRetriever
 import com.example.data.local.DEFAULT_VOXCPM2_SERVER_URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -19,9 +21,20 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+
+class VoxCpm2BusyException(
+    message: String,
+    val retryAfterMs: Long = 10_000L,
+) : IllegalStateException(message)
+
+class VoxCpm2RefMissingException(
+    message: String,
+) : IllegalStateException(message)
 
 data class VoxCpm2Request(
     val serverUrl: String = DEFAULT_VOXCPM2_SERVER_URL,
@@ -99,18 +112,76 @@ class VoxCpm2Client {
             .post(multipart)
             .build()
 
-        client.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                error("Voice sample upload failed (HTTP ${resp.code}): ${raw.take(240)}")
+        var lastError: Throwable? = null
+        for (attempt in 1..3) {
+            currentCoroutineContext().ensureActive()
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throwExceptionForServerError("Voice sample upload failed (HTTP ${resp.code})", raw, resp.code)
+                    }
+                    val arr = JSONArray(raw)
+                    val remotePath = arr.optString(0).trim()
+                    if (remotePath.isBlank()) {
+                        error("VoxCPM2 upload returned an empty file path.")
+                    }
+                    return@withContext remotePath
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (busy: VoxCpm2BusyException) {
+                lastError = busy
+                if (attempt >= 3) throw busy
+                delay(busy.retryAfterMs.coerceIn(3_000L, 20_000L))
+            } catch (io: IOException) {
+                lastError = io
+                if (attempt >= 3) throw io
+                delay(2_000L * attempt)
             }
-            val arr = JSONArray(raw)
-            val remotePath = arr.optString(0).trim()
-            if (remotePath.isBlank()) {
-                error("VoxCPM2 upload returned an empty file path.")
-            }
-            remotePath
         }
+        throw lastError ?: IllegalStateException("Voice sample upload failed.")
+    }
+
+    suspend fun synthesizeWithRetry(
+        request: VoxCpm2Request,
+        outputWavFile: File,
+        maxAttempts: Int = 8,
+        onRetry: (suspend (attempt: Int, maxAttempts: Int, waitSec: Int, reason: String) -> Unit)? = null,
+    ): Long {
+        val safeMax = maxAttempts.coerceAtLeast(1)
+        var lastError: Throwable? = null
+        for (attempt in 1..safeMax) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return synthesizeToWav(request, outputWavFile)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (refMissing: VoxCpm2RefMissingException) {
+                // Caller handles re-uploading the reference sample immediately.
+                throw refMissing
+            } catch (busy: VoxCpm2BusyException) {
+                lastError = busy
+                if (attempt >= safeMax) throw busy
+                val backoffMs = computeRetryDelayMs(attempt, busy.retryAfterMs)
+                onRetry?.invoke(attempt, safeMax, ((backoffMs + 999L) / 1000L).toInt(), busy.message.orEmpty())
+                delay(backoffMs)
+            } catch (io: IOException) {
+                lastError = io
+                if (attempt >= safeMax) throw io
+                val backoffMs = computeRetryDelayMs(attempt, 3_500L)
+                onRetry?.invoke(attempt, safeMax, ((backoffMs + 999L) / 1000L).toInt(), io.localizedMessage ?: "Network timeout")
+                delay(backoffMs)
+            } catch (e: IllegalStateException) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                if (!isRetryableErrorMessage(msg) || attempt >= safeMax) throw e
+                val backoffMs = computeRetryDelayMs(attempt, extractRetryAfterMs(msg) ?: 8_000L)
+                onRetry?.invoke(attempt, safeMax, ((backoffMs + 999L) / 1000L).toInt(), msg)
+                delay(backoffMs)
+            }
+        }
+        throw lastError ?: IllegalStateException("VoxCPM2 generation failed after $safeMax attempts.")
     }
 
     suspend fun synthesizeToWav(
@@ -166,7 +237,7 @@ class VoxCpm2Client {
                 error("VoxCPM2 API did not return an event_id.")
             }
             if (resp.code != 404 && resp.code != 405) {
-                error(formatServerError("VoxCPM2 generate failed (HTTP ${resp.code})", body))
+                throwExceptionForServerError("VoxCPM2 generate failed (HTTP ${resp.code})", body, resp.code)
             }
         }
 
@@ -181,7 +252,7 @@ class VoxCpm2Client {
         client.newCall(v1Req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                error(formatServerError("VoxCPM2 generate failed (HTTP ${resp.code})", body))
+                throwExceptionForServerError("VoxCPM2 generate failed (HTTP ${resp.code})", body, resp.code)
             }
             val id = JSONObject(body).optString("event_id").trim()
             if (id.isBlank()) error("VoxCPM2 API did not return an event_id.")
@@ -204,7 +275,7 @@ class VoxCpm2Client {
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val errBody = resp.body?.string().orEmpty()
-                error(formatServerError("VoxCPM2 stream failed (HTTP ${resp.code})", errBody))
+                throwExceptionForServerError("VoxCPM2 stream failed (HTTP ${resp.code})", errBody, resp.code)
             }
             val stream = resp.body?.byteStream() ?: error("Empty SSE stream from VoxCPM2 server.")
             val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
@@ -256,14 +327,34 @@ class VoxCpm2Client {
         return this
     }
 
-    private fun formatServerError(prefix: String, body: String): String {
-        val detail = body.trim().take(280)
-        return when {
-            detail.contains("ZeroGPU", ignoreCase = true) || detail.contains("quota", ignoreCase = true) ->
-                "$prefix: Hugging Face ZeroGPU quota reached. Add your HF token or switch to your own VoxCPM2 server URL."
-            detail.isNotBlank() -> "$prefix: $detail"
-            else -> prefix
+    private fun throwExceptionForServerError(prefix: String, body: String, httpCode: Int): Nothing {
+        val (cleanDetail, durationMs) = parseGradioError(body)
+        val combined = if (cleanDetail.isNotBlank()) cleanDetail else body.trim().take(280)
+        when {
+            isQuotaErrorMessage(combined) ->
+                error("$prefix: Hugging Face ZeroGPU quota reached. Add your HF token or switch to your own VoxCPM2 server URL.")
+            isRefFileMissingMessage(combined) ->
+                throw VoxCpm2RefMissingException("Uploaded voice sample expired on server. Re-uploading...")
+            httpCode == 429 || httpCode == 502 || httpCode == 503 || httpCode == 504 || isRetryableErrorMessage(combined) -> {
+                val waitMs = durationMs ?: if (httpCode == 429) 12_000L else 8_000L
+                val human = if (cleanDetail.isNotBlank()) cleanDetail else "Server is busy (HTTP $httpCode). Waiting in queue..."
+                throw VoxCpm2BusyException(human, retryAfterMs = waitMs)
+            }
+            combined.isNotBlank() -> error("$prefix: $combined")
+            else -> error(prefix)
         }
+    }
+
+    private fun computeRetryDelayMs(attempt: Int, hintedMs: Long): Long {
+        val base = hintedMs.coerceIn(3_000L, 25_000L)
+        val scale = when {
+            attempt <= 1 -> 1.0
+            attempt == 2 -> 1.25
+            attempt == 3 -> 1.5
+            else -> 1.8
+        }
+        val jitter = Random.nextLong(500L, 2_200L)
+        return ((base * scale).toLong() + jitter).coerceIn(3_000L, 35_000L)
     }
 
     private fun guessAudioMime(fileName: String): String {
@@ -290,6 +381,77 @@ class VoxCpm2Client {
                 clean = "https://$clean"
             }
             return clean
+        }
+
+        fun isPublicHfSpaceUrl(rawUrl: String): Boolean {
+            val normalized = normalizeBaseUrl(rawUrl).lowercase()
+            return normalized.contains("openbmb-voxcpm-demo.hf.space") || normalized.endsWith(".hf.space") || normalized.contains(".hf.space/")
+        }
+
+        fun parseGradioError(raw: String): Pair<String, Long?> {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return "" to null
+            if (trimmed.startsWith("{")) {
+                runCatching {
+                    val obj = JSONObject(trimmed)
+                    val msg = obj.optString("error")
+                        .ifBlank { obj.optString("detail") }
+                        .ifBlank { obj.optString("message") }
+                        .trim()
+                    val durationSec = if (obj.has("duration") && !obj.isNull("duration")) {
+                        obj.optDouble("duration", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
+                    } else {
+                        null
+                    }
+                    val durationMs = durationSec?.let { (it * 1000.0).toLong().coerceIn(3_000L, 30_000L) }
+                    if (msg.isNotBlank()) return msg to durationMs
+                }
+            }
+            // Strip wrapping quotes if SSE sent a JSON string literal like "..."
+            val unquoted = if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+                runCatching { JSONArray("[$trimmed]").optString(0) }.getOrDefault(trimmed.trim('"'))
+            } else {
+                trimmed
+            }
+            return unquoted.take(280) to extractRetryAfterMs(unquoted)
+        }
+
+        fun isQuotaErrorMessage(msg: String): Boolean {
+            val lower = msg.lowercase()
+            return lower.contains("exceeded your zerogpu quota") ||
+                lower.contains("zerogpu quota") ||
+                lower.contains("gpu quota") ||
+                (lower.contains("quota") && !lower.contains("busy") && !lower.contains("queue"))
+        }
+
+        fun isRetryableErrorMessage(msg: String): Boolean {
+            val lower = msg.lowercase()
+            return lower.contains("backend is busy") ||
+                lower.contains("server is busy") ||
+                lower.contains("wait for your turn") ||
+                lower.contains("in the queue") ||
+                lower.contains("queue is full") ||
+                lower.contains("queue full") ||
+                lower.contains("try again") ||
+                lower.contains("overloaded") ||
+                lower.contains("temporarily unavailable") ||
+                lower.contains("too many requests") ||
+                lower.contains("rate limit") ||
+                lower.contains("worker busy") ||
+                lower.contains("no gpu available") ||
+                lower.contains("capacity")
+        }
+
+        fun isRefFileMissingMessage(msg: String): Boolean {
+            val lower = msg.lowercase()
+            return (lower.contains("no such file") || lower.contains("file not found") || lower.contains("invalid path")) &&
+                (lower.contains("gradio") || lower.contains("tmp") || lower.contains("reference") || lower.contains("audio"))
+        }
+
+        private fun extractRetryAfterMs(msg: String): Long? {
+            val match = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:s|sec|second|seconds)\\b", RegexOption.IGNORE_CASE).find(msg)
+            val sec = match?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: return null
+            return (sec * 1000.0).toLong().coerceIn(3_000L, 30_000L)
         }
 
         fun buildEffectiveControlInstruction(rawControl: String, steadyPaceLock: Boolean): String {
@@ -387,14 +549,21 @@ class VoxCpm2Client {
             }
 
             if (errorData.isNotBlank()) {
-                val friendly = if (errorData.contains("ZeroGPU", ignoreCase = true) ||
-                    errorData.contains("quota", ignoreCase = true)
-                ) {
-                    "Hugging Face ZeroGPU quota exceeded. Add your HF Token or set your own VoxCPM2 Space URL."
-                } else {
-                    "VoxCPM2 generation error: ${errorData.take(280)}"
+                val (cleanError, durationMs) = parseGradioError(errorData)
+                val msgToCheck = cleanError.ifBlank { errorData }
+                when {
+                    isQuotaErrorMessage(msgToCheck) ->
+                        error("Hugging Face ZeroGPU quota exceeded. Add your HF Token or set your own VoxCPM2 Space URL.")
+                    isRefFileMissingMessage(msgToCheck) ->
+                        throw VoxCpm2RefMissingException("Uploaded voice sample expired on server. Re-uploading...")
+                    isRetryableErrorMessage(msgToCheck) ->
+                        throw VoxCpm2BusyException(
+                            msgToCheck.ifBlank { "The backend is busy. Please wait for your turn in the queue and try again." },
+                            retryAfterMs = durationMs ?: 10_000L,
+                        )
+                    else ->
+                        error("VoxCPM2 generation error: ${msgToCheck.take(280)}")
                 }
-                error(friendly)
             }
 
             if (completeData.isBlank()) {

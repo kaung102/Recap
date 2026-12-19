@@ -108,4 +108,27 @@ class VoxCpm2ClientTest {
         """.trimIndent()
         VoxCpm2Client.parseSseAudioUrl(sseError, DEFAULT_VOXCPM2_SERVER_URL)
     }
+
+    @Test
+    fun `parseSseAudioUrl raises VoxCpm2BusyException with parsed message and duration`() {
+        val sseBusy = """
+            event: error
+            data: {"error": "The backend is busy. Please wait for your turn in the queue and try again.", "duration": 10, "visible": true, "title": "Error"}
+        """.trimIndent()
+        try {
+            VoxCpm2Client.parseSseAudioUrl(sseBusy, DEFAULT_VOXCPM2_SERVER_URL)
+            throw AssertionError("Expected VoxCpm2BusyException")
+        } catch (e: com.example.tts.VoxCpm2BusyException) {
+            assertEquals("The backend is busy. Please wait for your turn in the queue and try again.", e.message)
+            assertEquals(10_000L, e.retryAfterMs)
+        }
+    }
+
+    @Test
+    fun `isPublicHfSpaceUrl distinguishes HF spaces from self-hosted servers`() {
+        assertTrue(VoxCpm2Client.isPublicHfSpaceUrl("https://openbmb-voxcpm-demo.hf.space"))
+        assertTrue(VoxCpm2Client.isPublicHfSpaceUrl("https://my-clone.hf.space/"))
+        assertFalse(VoxCpm2Client.isPublicHfSpaceUrl("https://voxcpm.myserver.com"))
+        assertFalse(VoxCpm2Client.isPublicHfSpaceUrl("http://192.168.1.5:7860"))
+    }
 }

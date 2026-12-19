@@ -37,6 +37,11 @@ enum class SyncMode(val displayName: String, val description: String) {
     )
 }
 
+enum class ProjectMode {
+    DUBBING,
+    SUBTITLE
+}
+
 @Entity(tableName = "projects")
 data class ProjectEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -66,6 +71,9 @@ data class ProjectEntity(
     val burnSubtitles: Boolean = true,
     val originalAudioVolume: Float = 0.12f,
     val exportedVideoPath: String = "",
+    val projectMode: String = ProjectMode.DUBBING.name,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-)
+) {
+    fun isSubtitleMode(): Boolean = projectMode == ProjectMode.SUBTITLE.name
+}

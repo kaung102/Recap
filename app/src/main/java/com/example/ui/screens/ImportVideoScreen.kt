@@ -83,6 +83,7 @@ fun ImportVideoScreen(
     onProjectNameChange: (String) -> Unit,
     onBetterModeChange: (Boolean) -> Unit,
     onCreateProject: () -> Unit,
+    onOpenQuickSrtBurner: (() -> Unit)? = null,
 ) {
     // Zero-permission Android Photo Picker for videos (Google Play compliant)
     val videoPickerLauncher = rememberLauncherForActivityResult(
@@ -122,11 +123,24 @@ fun ImportVideoScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(
-                    text = "VIDEO",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TextSecondary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "VIDEO",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary,
+                    )
+                    if (state.isSubtitleMode) {
+                        StatusPill(
+                            text = "Subtitle Mode",
+                            color = EmberRed,
+                            backgroundColor = EmberSoft,
+                        )
+                    }
+                }
 
                 val probe = state.probeResult
                 if (probe == null) {
@@ -299,6 +313,21 @@ fun ImportVideoScreen(
                                     modifier = Modifier.size(28.dp),
                                 )
                             }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Black.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(10.dp),
+                            ) {
+                                Text(
+                                    text = VideoMetadataHelper.formatDuration(probe.durationMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
                         }
 
                         Spacer(Modifier.height(14.dp))
@@ -319,7 +348,7 @@ fun ImportVideoScreen(
 
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Audio track will be extracted locally for Step 2 transcription.",
+                            text = "Will be processed in parts.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
@@ -425,6 +454,26 @@ fun ImportVideoScreen(
                         onClick = onCreateProject,
                         testTag = "create_project_button",
                     )
+                }
+
+                if (state.isSubtitleMode && onOpenQuickSrtBurner != null && !state.isCopying) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = CardSurface,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenQuickSrtBurner)
+                            .testTag("open_quick_srt_burner_button"),
+                    ) {
+                        Text(
+                            text = "Already have an .SRT file? Burn subtitles directly →",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(16.dp))

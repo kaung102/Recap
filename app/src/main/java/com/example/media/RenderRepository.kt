@@ -41,14 +41,24 @@ class RenderRepository(private val context: Context) {
         val startMs = System.currentTimeMillis()
 
         val timelineBuilder = OnDeviceVideoRenderer(context)
-        val initialTimeline = timelineBuilder.buildSyncedTimeline(
-            project = project,
-            segments = segments,
-            syncMode = settings.syncMode,
-            voiceSpeed = settings.safeVoiceSpeed,
-        )
+        val initialTimeline = if (settings.isSubtitleMode) {
+            timelineBuilder.buildSubtitleTimeline(project = project, segments = segments)
+        } else {
+            timelineBuilder.buildSyncedTimeline(
+                project = project,
+                segments = segments,
+                syncMode = settings.syncMode,
+                voiceSpeed = settings.safeVoiceSpeed,
+            )
+        }
         if (initialTimeline.isEmpty()) {
-            error("No generated voiceover audio files found. Generate Voice Over in Step 4 first.")
+            error(
+                if (settings.isSubtitleMode) {
+                    "No transcript segments found. Complete Transcription in Step 2 first."
+                } else {
+                    "No generated voiceover audio files found. Generate Voice Over in Step 4 first."
+                }
+            )
         }
 
         val sourceVideoFile = File(project.videoPath)
@@ -86,15 +96,15 @@ class RenderRepository(private val context: Context) {
         }
 
         try {
-            emit(0, "Preparing voice...", RenderStage.AUDIO, 0)
+            emit(0, if (settings.isSubtitleMode) "Preparing subtitles..." else "Preparing voice...", RenderStage.AUDIO, 0)
 
             // Quick audio pre-check pass (shown cleanly in AUDIO step)
-            initialTimeline.forEachIndexed { idx, slot ->
+            initialTimeline.forEachIndexed { idx, _ ->
                 if (cancelled.get()) throw InterruptedException("Render cancelled")
                 while (paused.get() && !cancelled.get()) Thread.sleep(150L)
                 if (idx % 20 == 0 || idx == totalParts - 1) {
                     val audioPct = ((idx + 1).toFloat() / totalParts.coerceAtLeast(1) * 5f).toInt().coerceIn(0, 5)
-                    emit(audioPct, "Preparing voice...", RenderStage.AUDIO, idx + 1)
+                    emit(audioPct, if (settings.isSubtitleMode) "Preparing subtitles..." else "Preparing voice...", RenderStage.AUDIO, idx + 1)
                 }
             }
 
@@ -143,8 +153,8 @@ class RenderRepository(private val context: Context) {
                 emit(mapped, label, RenderStage.SAVE, totalParts)
             }
 
-            // Optional: Auto-save SRT to Downloads/RecapStudio
-            if (settings.burnIn.autoSaveSrt) {
+            // Optional: Auto-save SRT to Downloads/RecapStudio (always on in Subtitle Mode)
+            if (settings.burnIn.autoSaveSrt || settings.isSubtitleMode) {
                 runCatching {
                     saveSrtToDownloads(context, project.name, buildSrtContent(alignedTimeline))
                 }

@@ -411,6 +411,7 @@ data class RenderSettings(
     val preferHevc: Boolean = false,
     val normalizeVoiceLoudness: Boolean = true,
     val targetFps: Int = 30,
+    val isSubtitleMode: Boolean = false,
 ) {
     val safeVoiceSpeed: Float get() = voiceSpeed.coerceIn(0.75f, 1.45f)
     val safeOriginalAudioVolume: Float get() = originalAudioVolume.coerceIn(0f, 1f)

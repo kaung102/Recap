@@ -63,6 +63,7 @@ import com.example.ui.RenderUiState
 import com.example.ui.components.DarkStudioCard
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
+import com.example.ui.components.RenderDoneScreen
 import com.example.ui.components.RenderPreviewPlayer
 import com.example.ui.components.RenderProgressOverlay
 import com.example.ui.components.RenderStudioTab
@@ -103,6 +104,7 @@ fun RenderScreen(
     onTogglePauseRender: () -> Unit,
     onCancelRender: () -> Unit,
     onSaveToGallery: () -> Unit,
+    onDismissDoneScreen: () -> Unit = {},
     onClearMessages: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -155,14 +157,35 @@ fun RenderScreen(
 
     val exportedFile = project.exportedVideoPath.takeIf { it.isNotBlank() }?.let { File(it) }
     val hasExportedVideo = exportedFile != null && exportedFile.exists()
+    val isSubtitleMode = project.isSubtitleMode()
+
+    // Show video-matched Done screen right after export finishes
+    if (uiState.showDoneScreen && hasExportedVideo && exportedFile != null) {
+        val ratioLabel = AspectRatioPreset.byId(studioConfig.aspectRatioId).label
+        val doneDurMs = if (isSubtitleMode) project.durationMs else totalVoiceMs.coerceAtLeast(project.durationMs)
+        RenderDoneScreen(
+            exportedFile = exportedFile,
+            aspectRatioLabel = ratioLabel,
+            durationMs = doneDurMs,
+            peakBatteryTempC = uiState.peakBatteryTempC,
+            savedToGallery = uiState.savedToGallery,
+            srtSaved = uiState.srtSaved,
+            onBack = onBack,
+            onEditAgain = onDismissDoneScreen,
+            onSaveToGallery = onSaveToGallery,
+        )
+        return
+    }
+
     val keepOrigLabel = if (project.originalAudioVolume > 0.01f) "${(project.originalAudioVolume * 100).toInt()}%" else "Off"
+    val canStartRender = if (isSubtitleMode) segments.isNotEmpty() else readyVoiceClips.isNotEmpty()
 
     Scaffold(
         containerColor = ObsidianBg,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "Step 5 · Render",
+                title = if (isSubtitleMode) "Step 4 · Render" else "Step 5 · Render",
                 onBack = onBack,
             )
         },
@@ -224,10 +247,18 @@ fun RenderScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
-                                val nextVol = when {
-                                    project.originalAudioVolume < 0.01f -> 0.15f
-                                    project.originalAudioVolume < 0.25f -> 0.30f
-                                    else -> 0f
+                                val nextVol = if (isSubtitleMode) {
+                                    when {
+                                        project.originalAudioVolume >= 0.75f -> 0.50f
+                                        project.originalAudioVolume >= 0.25f -> 0f
+                                        else -> 1.0f
+                                    }
+                                } else {
+                                    when {
+                                        project.originalAudioVolume < 0.01f -> 0.15f
+                                        project.originalAudioVolume < 0.25f -> 0.30f
+                                        else -> 0f
+                                    }
                                 }
                                 onUpdateSettings(syncMode, project.burnSubtitles, nextVol)
                             }
@@ -235,7 +266,7 @@ fun RenderScreen(
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         Text(
-                            text = "Keep original video: ",
+                            text = if (isSubtitleMode) "Original audio: " else "Keep original video: ",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -246,8 +277,12 @@ fun RenderScreen(
                             color = if (project.originalAudioVolume > 0.01f) EmberRed else TextPrimary,
                         )
                     }
+                    val estDurationMs = if (isSubtitleMode) project.durationMs else totalVoiceMs
+                    val subModeEst = remember(estDurationMs, estDims) {
+                        RenderPipelineMath.formatEstimatedSizeLabel(estDurationMs.coerceAtLeast(10_000L), estDims)
+                    }
                     Text(
-                        text = "Estimated final size: $estSizeLabel",
+                        text = "Estimated final size: $subModeEst",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                     )
@@ -255,7 +290,7 @@ fun RenderScreen(
                     EmberGradientButton(
                         text = if (hasExportedVideo) "Start render again" else "Start render",
                         icon = Icons.Rounded.Movie,
-                        enabled = readyVoiceClips.isNotEmpty(),
+                        enabled = canStartRender,
                         onClick = { onStartRender(null) },
                         testTag = "start_render_button",
                     )

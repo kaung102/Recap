@@ -21,6 +21,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.ApiKeySettings
 import com.example.data.local.DEFAULT_VOXCPM2_SERVER_URL
 import com.example.data.local.ProjectEntity
+import com.example.data.local.ProjectMode
 import com.example.data.local.ProjectSegmentCount
 import com.example.data.local.RecapDatabase
 import com.example.data.local.SegmentEntity
@@ -70,6 +71,7 @@ import com.example.tts.VoiceDownloadProgress
 import com.example.tts.VoiceProfile
 import com.example.tts.VoiceSampleRecorder
 import com.example.tts.VoxCpm2Client
+import com.example.tts.VoxCpm2RefMissingException
 import com.example.tts.VoxCpm2Request
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +98,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 enum class TranscriptionStage(val label: String) {
     EXTRACT("Extract"),
@@ -109,6 +112,7 @@ data class ImportUiState(
     val probeResult: VideoProbeResult? = null,
     val projectName: String = "",
     val betterMode: Boolean = false,
+    val isSubtitleMode: Boolean = false,
     val isCopying: Boolean = false,
     val copyProgress: Int = 0,
     val errorMessage: String? = null,
@@ -156,6 +160,10 @@ data class RenderUiState(
     val extractedFrames: List<ExtractedVideoFrame> = emptyList(),
     val selectedFrameTimestampMs: Long? = null,
     val isExtractingFrames: Boolean = false,
+    val showDoneScreen: Boolean = false,
+    val savedToGallery: Boolean = false,
+    val srtSaved: Boolean = false,
+    val peakBatteryTempC: Float? = null,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
 )
@@ -388,8 +396,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== Step 1: Video Import ====================
 
-    fun resetImportState() {
-        _importState.value = ImportUiState()
+    fun resetImportState(isSubtitleMode: Boolean = false) {
+        _importState.value = ImportUiState(isSubtitleMode = isSubtitleMode)
     }
 
     fun onVideoSelected(uri: Uri) {
@@ -440,22 +448,50 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val defaults = settingsRepo.getCurrentSettings()
-                val newProject = ProjectEntity(
-                    name = cleanName,
-                    videoPath = videoFile.absolutePath,
-                    thumbnailPath = thumbFile?.absolutePath.orEmpty(),
-                    durationMs = probe.durationMs,
-                    width = probe.width,
-                    height = probe.height,
-                    fileSizeBytes = videoFile.length(),
-                    hasAudio = probe.hasAudio,
-                    betterMode = state.betterMode,
-                    selectedVoiceId = defaults.preferredVoiceId,
-                    voiceSpeed = defaults.preferredSpeechSpeed,
-                )
+                val newProject = if (state.isSubtitleMode) {
+                    ProjectEntity(
+                        name = cleanName,
+                        videoPath = videoFile.absolutePath,
+                        thumbnailPath = thumbFile?.absolutePath.orEmpty(),
+                        durationMs = probe.durationMs,
+                        width = probe.width,
+                        height = probe.height,
+                        fileSizeBytes = videoFile.length(),
+                        hasAudio = probe.hasAudio,
+                        betterMode = state.betterMode,
+                        selectedVoiceId = defaults.preferredVoiceId,
+                        voiceSpeed = 1.0f,
+                        syncMode = SyncMode.TRIM_OR_HOLD.name,
+                        translationStyle = TranslationStyle.TRANSLATE.name,
+                        burnSubtitles = true,
+                        originalAudioVolume = 1.0f,
+                        step4Status = StepStatus.COMPLETED.name,
+                        step5Status = StepStatus.LOCKED.name,
+                        projectMode = ProjectMode.SUBTITLE.name,
+                    )
+                } else {
+                    ProjectEntity(
+                        name = cleanName,
+                        videoPath = videoFile.absolutePath,
+                        thumbnailPath = thumbFile?.absolutePath.orEmpty(),
+                        durationMs = probe.durationMs,
+                        width = probe.width,
+                        height = probe.height,
+                        fileSizeBytes = videoFile.length(),
+                        hasAudio = probe.hasAudio,
+                        betterMode = state.betterMode,
+                        selectedVoiceId = defaults.preferredVoiceId,
+                        voiceSpeed = defaults.preferredSpeechSpeed,
+                        projectMode = ProjectMode.DUBBING.name,
+                    )
+                }
                 val id = dao.insertProject(newProject)
                 _importState.update { it.copy(isCopying = false, copyProgress = 100) }
                 onCreated(id)
+                // Matching the Subtitle Mode video: auto-start transcription immediately when API key & audio exist.
+                if (state.isSubtitleMode && defaults.hasAssemblyAiKey && probe.hasAudio) {
+                    startTranscription(id)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -784,6 +820,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         project.copy(
                             step3Status = if (allDone) StepStatus.COMPLETED.name else StepStatus.READY.name,
                             step4Status = if (allDone && project.step4Status == StepStatus.LOCKED.name) StepStatus.READY.name else project.step4Status,
+                            step5Status = if (allDone && project.isSubtitleMode() && project.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else project.step5Status,
                             updatedAt = System.currentTimeMillis(),
                         )
                     )
@@ -958,6 +995,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     latest.copy(
                         step3Status = StepStatus.COMPLETED.name,
                         step4Status = if (latest.step4Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step4Status,
+                        step5Status = if (latest.isSubtitleMode() && latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
                         updatedAt = System.currentTimeMillis(),
                     )
                 )
@@ -1392,7 +1430,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val sampleFile = File(appContext.cacheDir, "preview_voxcpm2.wav")
                 val sampleText = "မင်္ဂလာပါ။ ကျွန်တော်တို့ ရုပ်ရှင်ဇာတ်လမ်းအကျဉ်းကို စတင်ကြည့်ရှုကြပါစို့။"
-                voxCpm2Client.synthesizeToWav(
+                voxCpm2Client.synthesizeWithRetry(
                     request = VoxCpm2Request(
                         serverUrl = s.voxCpmServerUrl,
                         hfToken = s.hfToken,
@@ -1407,6 +1445,14 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         normalizeLoudness = s.normalizeVoiceLoudness,
                     ),
                     outputWavFile = sampleFile,
+                    maxAttempts = 6,
+                    onRetry = { attempt, maxAttempts, waitSec, _ ->
+                        updateVoiceOverProjectState(projectId) {
+                            it.copy(
+                                generationProgressText = "Server queue busy • waiting ${waitSec}s (retry $attempt/$maxAttempts)...",
+                            )
+                        }
+                    },
                 )
                 updateVoiceOverProjectState(projectId) {
                     it.copy(
@@ -1573,6 +1619,9 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         val alreadyDone = segments.size - toProcess.size
 
+                        val isPublicHf = VoxCpm2Client.isPublicHfSpaceUrl(currentSettings.voxCpmServerUrl)
+                        val effectiveWorkers = if (isPublicHf) 1 else currentSettings.voxCpmConcurrency.coerceIn(1, 3)
+
                         RecapBackgroundService.updateTask(appContext, taskKey, "VoxCPM2 Voice Over: $shortName")
                         dao.updateProject(project.copy(step4Status = StepStatus.IN_PROGRESS.name))
                         updateVoiceOverProjectState(projectId) {
@@ -1582,8 +1631,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                                 totalSegments = segments.size,
                                 generationProgressText = if (toProcess.isEmpty()) {
                                     "All VoxCPM2 clips already ready."
+                                } else if (refFile != null && isPublicHf) {
+                                    "Uploading sample once • HF Space safe 1x queue with auto-retry..."
                                 } else if (refFile != null) {
-                                    "Uploading sample once & starting ${currentSettings.voxCpmConcurrency}x fast clone..."
+                                    "Uploading sample once & starting ${effectiveWorkers}x fast clone..."
                                 } else {
                                     "Connecting to VoxCPM2 server..."
                                 },
@@ -1593,7 +1644,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         if (toProcess.isNotEmpty()) {
-                            val remoteRefPath = if (refFile != null) {
+                            val initialRemoteRefPath = if (refFile != null) {
                                 voxCpm2Client.uploadReferenceAudio(
                                     rawServerUrl = currentSettings.voxCpmServerUrl,
                                     hfToken = currentSettings.hfToken,
@@ -1602,9 +1653,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                             } else {
                                 null
                             }
+                            val remoteRefPathRef = AtomicReference<String?>(initialRemoteRefPath)
+                            val reuploadMutex = Mutex()
 
-                            val workers = currentSettings.voxCpmConcurrency.coerceIn(1, 3)
-                            val semaphore = Semaphore(workers)
+                            val semaphore = Semaphore(effectiveWorkers)
                             val completedCounter = AtomicInteger(alreadyDone)
                             val generatedCounter = AtomicInteger(0)
 
@@ -1615,27 +1667,56 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                                             currentCoroutineContext().ensureActive()
                                             val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
                                             val wavFile = File(voiceDir, "seg_${seg.id}_voxcpm2.wav")
-                                            val request = VoxCpm2Request(
-                                                serverUrl = currentSettings.voxCpmServerUrl,
-                                                hfToken = currentSettings.hfToken,
-                                                text = textToSpeak,
-                                                controlInstruction = currentSettings.voxCpmControlInstruction,
-                                                uploadedRefPath = remoteRefPath,
-                                                usePromptText = currentSettings.voxCpmUsePromptText,
-                                                promptText = currentSettings.voxCpmPromptText,
-                                                cfgValue = currentSettings.voxCpmCfgValue,
-                                                denoise = currentSettings.voxCpmDenoise,
-                                                steadyPaceLock = currentSettings.voxCpmSteadyPace,
-                                                normalizeLoudness = normalizeLoudness,
-                                            )
+
+                                            suspend fun runForCurrentRef(): Long {
+                                                val request = VoxCpm2Request(
+                                                    serverUrl = currentSettings.voxCpmServerUrl,
+                                                    hfToken = currentSettings.hfToken,
+                                                    text = textToSpeak,
+                                                    controlInstruction = currentSettings.voxCpmControlInstruction,
+                                                    uploadedRefPath = remoteRefPathRef.get(),
+                                                    usePromptText = currentSettings.voxCpmUsePromptText,
+                                                    promptText = currentSettings.voxCpmPromptText,
+                                                    cfgValue = currentSettings.voxCpmCfgValue,
+                                                    denoise = currentSettings.voxCpmDenoise,
+                                                    steadyPaceLock = currentSettings.voxCpmSteadyPace,
+                                                    normalizeLoudness = normalizeLoudness,
+                                                )
+                                                return voxCpm2Client.synthesizeWithRetry(
+                                                    request = request,
+                                                    outputWavFile = wavFile,
+                                                    maxAttempts = if (isPublicHf) 8 else 5,
+                                                    onRetry = { attempt, maxAttempts, waitSec, _ ->
+                                                        val doneNow = completedCounter.get()
+                                                        val waitLabel = "Queue busy ($doneNow/${segments.size}) • waiting ${waitSec}s (retry $attempt/$maxAttempts)..."
+                                                        RecapBackgroundService.updateTask(
+                                                            appContext,
+                                                            taskKey,
+                                                            "Voice Clone $shortName • $doneNow/${segments.size} (wait ${waitSec}s)",
+                                                        )
+                                                        updateVoiceOverProjectState(projectId) {
+                                                            it.copy(generationProgressText = waitLabel)
+                                                        }
+                                                    },
+                                                )
+                                            }
+
                                             val durationMs = try {
-                                                voxCpm2Client.synthesizeToWav(request, wavFile)
+                                                runForCurrentRef()
                                             } catch (ce: CancellationException) {
                                                 throw ce
-                                            } catch (_: Exception) {
-                                                delay(700L)
-                                                currentCoroutineContext().ensureActive()
-                                                voxCpm2Client.synthesizeToWav(request, wavFile)
+                                            } catch (_: VoxCpm2RefMissingException) {
+                                                if (refFile != null) {
+                                                    reuploadMutex.withLock {
+                                                        val fresh = voxCpm2Client.uploadReferenceAudio(
+                                                            rawServerUrl = currentSettings.voxCpmServerUrl,
+                                                            hfToken = currentSettings.hfToken,
+                                                            audioFile = refFile,
+                                                        )
+                                                        remoteRefPathRef.set(fresh)
+                                                    }
+                                                }
+                                                runForCurrentRef()
                                             }
                                             dao.updateSegment(
                                                 seg.copy(
@@ -1646,18 +1727,22 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                                             )
                                             val doneNow = completedCounter.incrementAndGet()
                                             generatedCounter.incrementAndGet()
+                                            val pct = if (segments.isNotEmpty()) (doneNow * 100) / segments.size else 0
                                             RecapBackgroundService.updateTask(
                                                 appContext,
                                                 taskKey,
-                                                "Voice Clone $shortName • $doneNow/${segments.size} (${workers}x)",
+                                                "Voice Clone $shortName • $pct% ($doneNow/${segments.size})",
                                             )
                                             updateVoiceOverProjectState(projectId) {
                                                 it.copy(
                                                     currentSegmentIndex = doneNow,
                                                     totalSegments = segments.size,
                                                     generationProgressText =
-                                                        "VoxCPM2 (${workers}x) • $doneNow/${segments.size} (1.0x • leveled)...",
+                                                        "VoxCPM2 (${effectiveWorkers}x) • $doneNow/${segments.size} (1.0x • leveled)...",
                                                 )
+                                            }
+                                            if (isPublicHf && doneNow < segments.size) {
+                                                delay(1_200L)
                                             }
                                         }
                                     }
@@ -2248,9 +2333,14 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
                 RecapBackgroundService.updateTask(appContext, taskKey, "Rendering: $shortName (preparing)")
                 dao.updateProject(project.copy(step5Status = StepStatus.IN_PROGRESS.name))
+                var peakTempC = readBatteryTempC()
                 updateRenderState(projectId) { prev ->
                     prev.copy(
                         isRendering = true,
+                        showDoneScreen = false,
+                        savedToGallery = false,
+                        srtSaved = false,
+                        peakBatteryTempC = peakTempC,
                         progress = RenderProgress(2, "Preparing local composition..."),
                         errorMessage = null,
                         infoMessage = null,
@@ -2308,6 +2398,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     voicePitchSemitones = currentSettings.renderVoicePitchSemitones,
                     preferHevc = currentSettings.preferHevc,
                     normalizeVoiceLoudness = currentSettings.normalizeVoiceLoudness,
+                    isSubtitleMode = project.isSubtitleMode(),
                 )
 
                 renderer.renderWithSettings(
@@ -2316,14 +2407,27 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     settings = renderSettings,
                     outputFile = outFile,
                 ) { prog ->
+                    readBatteryTempC()?.let { t ->
+                        if (peakTempC == null || t > (peakTempC ?: 0f)) peakTempC = t
+                    }
                     val statusTag = if (prog.isPaused) "Paused" else prog.stageLabel
                     RecapBackgroundService.updateTask(
                         appContext,
                         taskKey,
                         "$shortName • ${prog.percentage}% ($statusTag)",
                     )
-                    updateRenderState(projectId) { it.copy(progress = prog) }
+                    updateRenderState(projectId) {
+                        it.copy(
+                            progress = prog,
+                            peakBatteryTempC = peakTempC,
+                        )
+                    }
                 }
+
+                val savedToGalleryOk = runCatching {
+                    VideoMetadataHelper.saveVideoToGallery(appContext, outFile, project.name)
+                    true
+                }.getOrDefault(false)
 
                 val latest = dao.getProject(projectId) ?: project
                 dao.updateProject(
@@ -2334,11 +2438,16 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
 
+                val srtSavedNow = renderSettings.burnIn.autoSaveSrt || project.isSubtitleMode()
                 updateRenderState(projectId) {
                     it.copy(
                         isRendering = false,
+                        showDoneScreen = true,
+                        savedToGallery = savedToGalleryOk,
+                        srtSaved = srtSavedNow,
+                        peakBatteryTempC = peakTempC,
                         progress = RenderProgress(100, "Rendered locally on device"),
-                        infoMessage = "Video rendered on device successfully.",
+                        infoMessage = if (savedToGalleryOk) "Video saved to Gallery." else "Video rendered on device successfully.",
                         errorMessage = null,
                     )
                 }
@@ -2393,8 +2502,23 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun dismissRenderDoneScreen(projectId: Long) {
+        updateRenderState(projectId) { it.copy(showDoneScreen = false) }
+    }
+
     fun clearRenderMessages(projectId: Long) {
         updateRenderState(projectId) { it.copy(errorMessage = null, infoMessage = null) }
+    }
+
+    private fun readBatteryTempC(): Float? {
+        return runCatching {
+            val intent = appContext.registerReceiver(
+                null,
+                android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED),
+            )
+            val tenths = intent?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+            if (tenths > 0) tenths / 10f else null
+        }.getOrNull()
     }
 
     fun clearVoiceOverMessages(projectId: Long) {

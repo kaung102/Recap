@@ -124,14 +124,17 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 projectCount = projects.size,
                 settings = settings,
                 onCreateDubbing = {
-                    viewModel.resetImportState()
+                    viewModel.resetImportState(isSubtitleMode = false)
                     navController.navigate(Routes.IMPORT)
                 },
                 onOpenBilibili = { navController.navigate(Routes.BILIBILI) },
                 onOpenEpisodeMaker = { navController.navigate(Routes.EPISODE_MAKER) },
                 onOpenThumbnailMaker = { navController.navigate(Routes.THUMBNAIL_MAKER) },
                 onOpenCombineClips = { navController.navigate(Routes.COMBINE_CLIPS) },
-                onOpenSubtitleMode = { navController.navigate(Routes.SUBTITLE_MODE) },
+                onOpenSubtitleMode = {
+                    viewModel.resetImportState(isSubtitleMode = true)
+                    navController.navigate(Routes.IMPORT)
+                },
                 onOpenHistory = { navController.navigate(Routes.HISTORY) },
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
             )
@@ -253,6 +256,9 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                         }
                     }
                 },
+                onOpenQuickSrtBurner = {
+                    navController.navigate(Routes.SUBTITLE_MODE)
+                },
             )
         }
 
@@ -287,6 +293,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 ProjectPipelineScreen(
                     project = proj,
                     segmentCount = segments.size,
+                    transcriptionStatusText = transcriptionStates[projectId]?.statusMessage.orEmpty(),
                     onBack = { navController.popBackStack() },
                     onOpenTranscription = { navController.navigate(Routes.transcription(projectId)) },
                     onOpenTranslation = { navController.navigate(Routes.translation(projectId)) },
@@ -468,6 +475,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onTogglePauseRender = { viewModel.togglePauseRender(projectId) },
                     onCancelRender = { viewModel.cancelRender(projectId) },
                     onSaveToGallery = { viewModel.saveRenderedVideoToGallery(proj) },
+                    onDismissDoneScreen = { viewModel.dismissRenderDoneScreen(projectId) },
                     onClearMessages = { viewModel.clearRenderMessages(projectId) },
                 )
             }

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.net.Uri
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -82,6 +83,7 @@ import java.io.File
 fun ProjectPipelineScreen(
     project: ProjectEntity,
     segmentCount: Int,
+    transcriptionStatusText: String = "",
     onBack: () -> Unit,
     onOpenTranscription: () -> Unit,
     onOpenTranslation: () -> Unit,
@@ -89,6 +91,8 @@ fun ProjectPipelineScreen(
     onOpenRender: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val isSubtitleMode = project.isSubtitleMode()
     var menuExpanded by remember { mutableStateOf(false) }
     var showInlinePlayer by remember { mutableStateOf(false) }
 
@@ -170,20 +174,28 @@ fun ProjectPipelineScreen(
                     stepNumber = 1,
                     title = "Video Import",
                     status = StepStatus.valueOf(project.step1Status),
-                    subtitle = "${project.width} × ${project.height} • ${if (project.hasAudio) "Audio Ready" else "No Audio"}",
+                    subtitle = "${VideoMetadataHelper.formatDuration(project.durationMs)}  ${project.width} × ${project.height}  ${if (project.hasAudio) "Audio" else "No Audio"}",
                     enabled = true,
                     onClick = {},
+                    onLockedClick = null,
                     testTag = "step_card_1",
                 )
 
                 // Step 2: Transcription
+                val step2Status = StepStatus.valueOf(project.step2Status)
                 PipelineStepCard(
                     stepNumber = 2,
                     title = "Transcription",
-                    status = StepStatus.valueOf(project.step2Status),
-                    subtitle = if (segmentCount > 0) "$segmentCount segments • AssemblyAI" else "AssemblyAI speech-to-text",
+                    status = step2Status,
+                    subtitle = when {
+                        step2Status == StepStatus.IN_PROGRESS && transcriptionStatusText.isNotBlank() -> transcriptionStatusText
+                        step2Status == StepStatus.IN_PROGRESS -> "Extracting audio..."
+                        segmentCount > 0 -> "$segmentCount segments • AssemblyAI"
+                        else -> "AssemblyAI speech-to-text"
+                    },
                     enabled = true,
                     onClick = onOpenTranscription,
+                    onLockedClick = null,
                     testTag = "step_card_2",
                 )
 
@@ -196,32 +208,48 @@ fun ProjectPipelineScreen(
                     subtitle = "${project.targetLanguage.lowercase().replaceFirstChar { it.uppercase() }} • Gemini / Manual",
                     enabled = step3Status != StepStatus.LOCKED,
                     onClick = onOpenTranslation,
+                    onLockedClick = {
+                        Toast.makeText(context, "Transcription အရင်ပြီးပါစေ", Toast.LENGTH_SHORT).show()
+                    },
                     testTag = "step_card_3",
                 )
 
-                // Step 4: Voice Over
-                val step4Status = StepStatus.valueOf(project.step4Status)
-                val voiceName = VoiceProfile.byId(project.selectedVoiceId).displayName
-                PipelineStepCard(
-                    stepNumber = 4,
-                    title = "Voice Over",
-                    status = step4Status,
-                    subtitle = "4 voices • $voiceName (Nara Mini v1 • 24 kHz)",
-                    enabled = step4Status != StepStatus.LOCKED,
-                    onClick = onOpenVoiceOver,
-                    testTag = "step_card_4",
-                )
+                if (!isSubtitleMode) {
+                    // Step 4: Voice Over (Dubbing Mode only)
+                    val step4Status = StepStatus.valueOf(project.step4Status)
+                    val voiceName = VoiceProfile.byId(project.selectedVoiceId).displayName
+                    PipelineStepCard(
+                        stepNumber = 4,
+                        title = "Voice Over",
+                        status = step4Status,
+                        subtitle = "4 voices • $voiceName (Nara Mini v1 • 24 kHz)",
+                        enabled = step4Status != StepStatus.LOCKED,
+                        onClick = onOpenVoiceOver,
+                        onLockedClick = {
+                            Toast.makeText(context, "Translation အရင်ပြီးပါစေ", Toast.LENGTH_SHORT).show()
+                        },
+                        testTag = "step_card_4",
+                    )
+                }
 
-                // Step 5: Render
+                // Step 4 (Subtitle Mode) or Step 5 (Dubbing Mode): Render
                 val step5Status = StepStatus.valueOf(project.step5Status)
                 PipelineStepCard(
-                    stepNumber = 5,
+                    stepNumber = if (isSubtitleMode) 4 else 5,
                     title = "Render",
                     status = step5Status,
-                    subtitle = "GlPartRenderer • Mp4Tools AAC mix-mux",
+                    subtitle = if (isSubtitleMode) "Burn subtitles • Keep original audio" else "GlPartRenderer • Mp4Tools AAC mix-mux",
                     enabled = step5Status != StepStatus.LOCKED,
                     onClick = onOpenRender,
-                    testTag = "step_card_5",
+                    onLockedClick = {
+                        val msg = when {
+                            step2Status != StepStatus.COMPLETED -> "Transcription အရင်ပြီးပါစေ"
+                            step3Status != StepStatus.COMPLETED -> "Translation အရင်ပြီးပါစေ"
+                            else -> "Voice Over အရင်ပြီးပါစေ"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    },
+                    testTag = if (isSubtitleMode) "step_card_4" else "step_card_5",
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -238,6 +266,7 @@ private fun PipelineStepCard(
     subtitle: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    onLockedClick: (() -> Unit)?,
     testTag: String,
 ) {
     val borderColor = when (status) {
@@ -249,7 +278,7 @@ private fun PipelineStepCard(
     DarkStudioCard(
         containerColor = if (enabled) CardSurface else CardSurface.copy(alpha = 0.6f),
         borderColor = borderColor,
-        onClick = if (enabled) onClick else null,
+        onClick = if (enabled) onClick else onLockedClick,
         modifier = Modifier.testTag(testTag),
     ) {
         Row(

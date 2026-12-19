@@ -105,6 +105,76 @@ class OnDeviceVideoRenderer(private val context: Context) {
         return result
     }
 
+    /**
+     * Builds a continuous 1.0x timeline covering the entire video (including silent gaps)
+     * for Subtitle Mode — no voiceover audio is required, and subtitles appear at their
+     * exact original timestamps.
+     */
+    fun buildSubtitleTimeline(
+        project: ProjectEntity,
+        segments: List<SegmentEntity>,
+        maxChunkMs: Long = 20_000L,
+    ): List<RenderSegmentTimeline> {
+        val sorted = segments
+            .filter { it.endMs > it.startMs }
+            .sortedBy { it.startMs }
+        val totalMs = maxOf(project.durationMs, sorted.lastOrNull()?.endMs ?: 0L)
+        if (totalMs <= 0L) return emptyList()
+
+        val result = mutableListOf<RenderSegmentTimeline>()
+        var cursorMs = 0L
+        var cursorUs = 0L
+
+        fun appendChunks(startMs: Long, endMs: Long, templateSeg: SegmentEntity, subtitleText: String) {
+            var pos = startMs
+            while (pos < endMs) {
+                val next = minOf(endMs, pos + maxChunkMs)
+                val durMs = (next - pos).coerceAtLeast(100L)
+                val durUs = durMs * 1000L
+                result.add(
+                    RenderSegmentTimeline(
+                        segment = templateSeg,
+                        videoStartMs = pos,
+                        videoEndMs = next,
+                        audioDurationMs = durMs,
+                        speedFactor = 1.0f,
+                        subtitleText = subtitleText,
+                        timelineStartUs = cursorUs,
+                        timelineEndUs = cursorUs + durUs,
+                    )
+                )
+                cursorUs += durUs
+                pos = next
+            }
+        }
+
+        val fallbackSeg = sorted.firstOrNull() ?: SegmentEntity(
+            projectId = project.id,
+            orderIndex = 0,
+            startMs = 0L,
+            endMs = totalMs,
+            sourceText = "",
+        )
+
+        for (seg in sorted) {
+            val s = seg.startMs.coerceIn(cursorMs, totalMs)
+            val e = seg.endMs.coerceIn(s, totalMs)
+            if (e - s < 150L) continue
+            if (s - cursorMs >= 200L) {
+                appendChunks(cursorMs, s, fallbackSeg.copy(voiceAudioPath = ""), "")
+            }
+            val subText = seg.translatedText.ifBlank { seg.sourceText }.trim()
+            appendChunks(s, e, seg.copy(voiceAudioPath = ""), subText)
+            cursorMs = e
+        }
+
+        if (totalMs - cursorMs >= 200L) {
+            appendChunks(cursorMs, totalMs, fallbackSeg.copy(voiceAudioPath = ""), "")
+        }
+
+        return result
+    }
+
     suspend fun renderRecapVideo(
         project: ProjectEntity,
         segments: List<SegmentEntity>,

@@ -554,7 +554,7 @@ fun VoxCpm2Section(
                 color = TextPrimary,
             )
             Text(
-                text = "2x runs two lines at once for faster cloning; use 1x if public server hits quota.",
+                text = "Public Hugging Face Spaces automatically run 1x safe queue with auto-retry when busy. Use 2x/3x for self-hosted servers.",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
             )
