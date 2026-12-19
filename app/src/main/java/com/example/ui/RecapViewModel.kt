@@ -37,8 +37,12 @@ import com.example.data.remote.AssemblyAiService
 import com.example.data.remote.BilibiliService
 import com.example.data.remote.BilibiliVideoInfo
 import com.example.data.remote.GeminiModelOption
+import com.example.data.remote.GeminiThumbnailService
 import com.example.data.remote.GeminiTranslationService
+import com.example.data.remote.ThumbnailGenre
+import com.example.data.remote.ThumbnailTextPosition
 import com.example.data.remote.TranslationBatchResult
+import com.example.ui.theme.MyanmarSubtitleFont
 import com.example.media.AudioExtractor
 import com.example.media.ExtractedVideoFrame
 import com.example.media.FastVideoTools
@@ -209,6 +213,19 @@ data class CombineClipsUiState(
 
 data class ThumbnailMakerUiState(
     val sourceBitmap: Bitmap? = null,
+    val referencePhotos: List<Bitmap> = emptyList(),
+    val generatedPosterBitmap: Bitmap? = null,
+    val renderedCoverBitmap: Bitmap? = null,
+    val selectedGenre: ThumbnailGenre = ThumbnailGenre.MURIM,
+    val textPosition: ThumbnailTextPosition = ThumbnailTextPosition.BOTTOM_CENTER,
+    val suggestedTitles: List<String> = emptyList(),
+    val selectedTitle: String = "",
+    val youtubeTitle: String = "",
+    val youtubeDescription: String = "",
+    val isGeneratingTitles: Boolean = false,
+    val isGeneratingPoster: Boolean = false,
+    val isGeneratingMetadata: Boolean = false,
+    val durationLabel: String = "12:34",
     val isVideoSource: Boolean = false,
     val sourceDurationMs: Long = 0L,
     val currentPositionMs: Long = 0L,
@@ -237,6 +254,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private val assemblyAiService = AssemblyAiService()
     private val bilibiliService = BilibiliService()
     private val geminiService = GeminiTranslationService()
+    private val thumbnailAiService = GeminiThumbnailService()
     private val modelDownloader = NaraModelDownloader(appContext)
     private val ttsEngine = NaraOnnxTtsEngine(modelDownloader)
     private val edgeTtsClient = EdgeTtsClient()
@@ -2798,11 +2816,17 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             _thumbnailState.update { it.copy(errorMessage = null, infoMessage = null) }
             try {
                 val probe = VideoMetadataHelper.probeVideo(appContext, uri)
-                _thumbnailState.update {
-                    it.copy(
-                        sourceBitmap = probe.previewThumbnail,
+                val firstThumb = probe.previewThumbnail
+                _thumbnailState.update { prev ->
+                    val nextRefs = if (firstThumb != null) {
+                        (prev.referencePhotos + firstThumb).takeLast(4)
+                    } else prev.referencePhotos
+                    prev.copy(
+                        sourceBitmap = firstThumb,
+                        referencePhotos = nextRefs,
                         isVideoSource = true,
                         sourceDurationMs = probe.durationMs,
+                        durationLabel = VideoMetadataHelper.formatDuration(probe.durationMs.coerceAtLeast(1000L)),
                         currentPositionMs = (probe.durationMs / 4L).coerceAtLeast(0L),
                         sourceUri = uri,
                     )
@@ -2816,26 +2840,322 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pickThumbnailImage(uri: Uri) {
+        addThumbnailReferenceImages(listOf(uri))
+    }
+
+    fun addThumbnailReferenceImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
             _thumbnailState.update { it.copy(errorMessage = null, infoMessage = null) }
             try {
-                val bmp = withContext(Dispatchers.IO) {
-                    appContext.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
-                    } ?: error("Failed reading selected image.")
+                val loaded = withContext(Dispatchers.IO) {
+                    uris.take(4).mapNotNull { uri ->
+                        appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream)
+                        }
+                    }
                 }
-                _thumbnailState.update {
-                    it.copy(
-                        sourceBitmap = bmp,
+                if (loaded.isEmpty()) error("Failed reading selected image(s).")
+                _thumbnailState.update { prev ->
+                    val combined = (prev.referencePhotos + loaded).takeLast(4)
+                    prev.copy(
+                        sourceBitmap = loaded.last(),
+                        referencePhotos = combined,
+                        renderedCoverBitmap = null,
                         isVideoSource = false,
                         sourceDurationMs = 0L,
                         currentPositionMs = 0L,
-                        sourceUri = uri,
+                        sourceUri = uris.last(),
                     )
                 }
             } catch (e: Exception) {
                 _thumbnailState.update {
                     it.copy(errorMessage = e.localizedMessage ?: "Could not load image.")
+                }
+            }
+        }
+    }
+
+    fun addCurrentVideoFrameToReferences() {
+        val frame = _thumbnailState.value.sourceBitmap ?: return
+        _thumbnailState.update { prev ->
+            val updated = (prev.referencePhotos + frame).takeLast(4)
+            prev.copy(
+                referencePhotos = updated,
+                infoMessage = "Reference ပုံထဲ ထည့်ပြီးပါပြီ (${updated.size}/4)။",
+            )
+        }
+    }
+
+    fun extractAuto4FramesFromThumbnailVideo() {
+        val state = _thumbnailState.value
+        val uri = state.sourceUri ?: return
+        val durMs = state.sourceDurationMs
+        if (!state.isVideoSource || durMs <= 0L) return
+
+        viewModelScope.launch {
+            _thumbnailState.update { it.copy(isBusy = true, errorMessage = null, infoMessage = null) }
+            try {
+                val fractions = listOf(0.15f, 0.35f, 0.60f, 0.82f)
+                val frames = withContext(Dispatchers.IO) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(appContext, uri)
+                        fractions.mapNotNull { f ->
+                            val us = (durMs * f).toLong().coerceIn(0L, durMs) * 1000L
+                            retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        }
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }
+                if (frames.isEmpty()) error("Video ထဲက Frame များ ထုတ်ယူမရပါ။")
+                _thumbnailState.update { prev ->
+                    prev.copy(
+                        isBusy = false,
+                        referencePhotos = frames.take(4),
+                        sourceBitmap = frames.first(),
+                        renderedCoverBitmap = null,
+                        infoMessage = "Video ထဲက Frame ${frames.size} ပုံ အလိုအလျောက် ထုတ်ယူပြီးပါပြီ။",
+                    )
+                }
+            } catch (e: Exception) {
+                _thumbnailState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = e.localizedMessage ?: "Frame ၄ ပုံ ထုတ်ယူမရပါ။",
+                    )
+                }
+            }
+        }
+    }
+
+    fun removeThumbnailReferenceAt(index: Int) {
+        _thumbnailState.update { prev ->
+            if (index !in prev.referencePhotos.indices) return@update prev
+            val next = prev.referencePhotos.toMutableList().apply { removeAt(index) }
+            prev.copy(
+                referencePhotos = next,
+                sourceBitmap = if (next.isNotEmpty()) next.last() else prev.sourceBitmap,
+            )
+        }
+    }
+
+    fun selectThumbnailGenre(genre: ThumbnailGenre) {
+        _thumbnailState.update { it.copy(selectedGenre = genre) }
+    }
+
+    fun selectThumbnailTextPosition(position: ThumbnailTextPosition) {
+        _thumbnailState.update { it.copy(textPosition = position, renderedCoverBitmap = null) }
+    }
+
+    fun selectThumbnailHeadline(title: String) {
+        _thumbnailState.update { it.copy(selectedTitle = title, renderedCoverBitmap = null) }
+    }
+
+    fun generateThumbnailTitlesAndPoster() {
+        val current = _thumbnailState.value
+        val photos = current.referencePhotos.ifEmpty {
+            listOfNotNull(current.sourceBitmap)
+        }
+        if (photos.isEmpty()) {
+            _thumbnailState.update { it.copy(errorMessage = "ပုံ (သို့) Video Frame အနည်းဆုံး ၁ ပုံ အရင်ရွေးပေးပါ။") }
+            return
+        }
+        viewModelScope.launch {
+            val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
+            if (apiKey.isBlank()) {
+                _thumbnailState.update { it.copy(errorMessage = "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။") }
+                return@launch
+            }
+            _thumbnailState.update {
+                it.copy(
+                    isGeneratingTitles = true,
+                    isGeneratingPoster = true,
+                    isGeneratingMetadata = true,
+                    errorMessage = null,
+                    infoMessage = null,
+                )
+            }
+            val titles = try {
+                thumbnailAiService.generate15Titles(apiKey, photos, current.selectedGenre)
+            } catch (e: Exception) {
+                _thumbnailState.update {
+                    it.copy(
+                        isGeneratingTitles = false,
+                        isGeneratingPoster = false,
+                        isGeneratingMetadata = false,
+                        errorMessage = e.localizedMessage ?: "ခေါင်းစဉ် ၁၅ ခု ထုတ်လုပ်မရပါ။",
+                    )
+                }
+                return@launch
+            }
+            val chosenTitle = titles.firstOrNull().orEmpty()
+            _thumbnailState.update {
+                it.copy(
+                    isGeneratingTitles = false,
+                    suggestedTitles = titles,
+                    selectedTitle = chosenTitle,
+                    renderedCoverBitmap = null,
+                )
+            }
+
+            // Run 3D Donghua Poster + YouTube Title/Description in parallel
+            val posterDeferred = async {
+                runCatching {
+                    thumbnailAiService.generate3dDonghuaPoster(apiKey, photos, current.selectedGenre, chosenTitle)
+                }
+            }
+            val metaDeferred = async {
+                runCatching {
+                    thumbnailAiService.generateYoutubeMetadata(apiKey, photos, current.selectedGenre, chosenTitle)
+                }
+            }
+
+            val posterRes = posterDeferred.await()
+            val metaRes = metaDeferred.await()
+
+            _thumbnailState.update { prev ->
+                prev.copy(
+                    isGeneratingPoster = false,
+                    isGeneratingMetadata = false,
+                    generatedPosterBitmap = posterRes.getOrNull() ?: prev.generatedPosterBitmap,
+                    youtubeTitle = metaRes.getOrNull()?.title ?: chosenTitle,
+                    youtubeDescription = metaRes.getOrNull()?.description ?: prev.youtubeDescription,
+                    infoMessage = when {
+                        posterRes.isSuccess && metaRes.isSuccess -> "ခေါင်းစဉ် ၁၅ ခု၊ 3D Donghua Poster နဲ့ YouTube Title/Description အားလုံး အဆင်သင့်ဖြစ်ပါပြီ။"
+                        posterRes.isFailure -> "ခေါင်းစဉ် ၁၅ ခု ထွက်လာပါပြီ။ AI Poster မရပါသဖြင့် မူရင်းပုံပေါ်မှာ မြန်မာစာ တိုက်ရိုက်ရိုက်ထည့်နိုင်ပါတယ် (${posterRes.exceptionOrNull()?.localizedMessage?.take(90) ?: "no image quota"})."
+                        else -> "ခေါင်းစဉ် ၁၅ ခု နဲ့ Poster အဆင်သင့်ဖြစ်ပါပြီ။"
+                    },
+                )
+            }
+        }
+    }
+
+    fun regenerateThumbnailPoster() {
+        val current = _thumbnailState.value
+        val photos = current.referencePhotos.ifEmpty { listOfNotNull(current.sourceBitmap) }
+        if (photos.isEmpty()) return
+        viewModelScope.launch {
+            val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
+            if (apiKey.isBlank()) {
+                _thumbnailState.update { it.copy(errorMessage = "GEMINI_API_KEY မရှိသေးပါ။") }
+                return@launch
+            }
+            _thumbnailState.update { it.copy(isGeneratingPoster = true, errorMessage = null) }
+            val res = runCatching {
+                thumbnailAiService.generate3dDonghuaPoster(
+                    apiKey,
+                    photos,
+                    current.selectedGenre,
+                    current.selectedTitle.ifBlank { "Epic Donghua Recap" },
+                )
+            }
+            _thumbnailState.update { prev ->
+                res.fold(
+                    onSuccess = { bmp ->
+                        prev.copy(
+                            isGeneratingPoster = false,
+                            generatedPosterBitmap = bmp,
+                            renderedCoverBitmap = null,
+                            infoMessage = "3D Donghua Poster အသစ် ဖန်တီးပြီးပါပြီ။",
+                        )
+                    },
+                    onFailure = { e ->
+                        prev.copy(
+                            isGeneratingPoster = false,
+                            errorMessage = e.localizedMessage ?: "Poster ဖန်တီးမရပါ။",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun regenerateYoutubeMetadata() {
+        val current = _thumbnailState.value
+        val photos = current.referencePhotos.ifEmpty { listOfNotNull(current.sourceBitmap) }
+        viewModelScope.launch {
+            val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
+            if (apiKey.isBlank()) {
+                _thumbnailState.update { it.copy(errorMessage = "GEMINI_API_KEY မရှိသေးပါ။") }
+                return@launch
+            }
+            _thumbnailState.update { it.copy(isGeneratingMetadata = true, errorMessage = null) }
+            val res = runCatching {
+                thumbnailAiService.generateYoutubeMetadata(
+                    apiKey,
+                    photos,
+                    current.selectedGenre,
+                    current.selectedTitle.ifBlank { "Epic Donghua Recap" },
+                )
+            }
+            _thumbnailState.update { prev ->
+                res.fold(
+                    onSuccess = { meta ->
+                        prev.copy(
+                            isGeneratingMetadata = false,
+                            youtubeTitle = meta.title,
+                            youtubeDescription = meta.description,
+                            infoMessage = "YouTube Title & Description အသစ် ရေးပြီးပါပြီ။",
+                        )
+                    },
+                    onFailure = { e ->
+                        prev.copy(
+                            isGeneratingMetadata = false,
+                            errorMessage = e.localizedMessage ?: "ပြန်ရေးမရပါ။",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun burnBurmeseTextAndSaveThumbnail(
+        headline: String,
+        badgeText: String,
+        accentColorArgb: Int,
+        showScrim: Boolean,
+        sizeTier: Int,
+        position: ThumbnailTextPosition,
+    ) {
+        val state = _thumbnailState.value
+        val base = state.generatedPosterBitmap ?: state.sourceBitmap ?: return
+        viewModelScope.launch {
+            _thumbnailState.update { it.copy(isBusy = true, errorMessage = null, infoMessage = null) }
+            try {
+                val fontId = settingsRepo.getCurrentSettings().subtitleFontId
+                val rendered = withContext(Dispatchers.IO) {
+                    renderCoverBitmap1280x720(
+                        source = base,
+                        headline = headline,
+                        badgeText = badgeText,
+                        accentColorArgb = accentColorArgb,
+                        showScrim = showScrim,
+                        sizeTier = sizeTier,
+                        position = position,
+                        fontId = fontId,
+                    )
+                }
+                FastVideoTools.saveThumbnailBitmapToGallery(
+                    context = appContext,
+                    bitmap = rendered,
+                    title = headline.take(24).ifBlank { "RecapCover" },
+                )
+                _thumbnailState.update {
+                    it.copy(
+                        isBusy = false,
+                        renderedCoverBitmap = rendered,
+                        textPosition = position,
+                        infoMessage = "မြန်မာစာ ရိုက်ထည့်ပြီး Pictures/RecapStudio ထဲသို့ သိမ်းပြီးပါပြီ။",
+                    )
+                }
+            } catch (e: Exception) {
+                _thumbnailState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = e.localizedMessage ?: "Failed exporting thumbnail.",
+                    )
                 }
             }
         }
@@ -2908,6 +3228,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         accentColorArgb: Int,
         showScrim: Boolean,
         sizeTier: Int,
+        position: ThumbnailTextPosition = ThumbnailTextPosition.BOTTOM_CENTER,
+        fontId: String = MyanmarSubtitleFont.NOTO_SANS.id,
     ): Bitmap {
         val outW = 1280
         val outH = 720
@@ -2930,6 +3252,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         canvas.drawBitmap(source, null, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
 
         if (showScrim) {
+            val (topA, midA, botA) = when (position) {
+                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.TOP_RIGHT -> Triple(195, 75, 45)
+                ThumbnailTextPosition.CENTER -> Triple(95, 175, 95)
+                else -> Triple(35, 70, 225)
+            }
             val scrimPaint = Paint().apply {
                 shader = LinearGradient(
                     0f,
@@ -2937,9 +3264,9 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     0f,
                     outH.toFloat(),
                     intArrayOf(
-                        AndroidColor.argb(40, 0, 0, 0),
-                        AndroidColor.argb(70, 0, 0, 0),
-                        AndroidColor.argb(230, 0, 0, 0),
+                        AndroidColor.argb(topA, 0, 0, 0),
+                        AndroidColor.argb(midA, 0, 0, 0),
+                        AndroidColor.argb(botA, 0, 0, 0),
                     ),
                     floatArrayOf(0f, 0.45f, 1f),
                     Shader.TileMode.CLAMP,
@@ -2960,7 +3287,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
             val textW = badgeTextPaint.measureText(cleanBadge)
-            val badgeRect = RectF(48f, 44f, 48f + textW + 48f, 44f + 56f)
+            val badgeLeft = if (position == ThumbnailTextPosition.TOP_LEFT) outW - textW - 96f else 48f
+            val badgeRect = RectF(badgeLeft, 44f, badgeLeft + textW + 48f, 44f + 56f)
             val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColorArgb }
             canvas.drawRoundRect(badgeRect, 18f, 18f, badgeBgPaint)
             canvas.drawText(cleanBadge, badgeRect.left + 24f, badgeRect.top + 39f, badgeTextPaint)
@@ -2968,36 +3296,73 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
         val cleanHeadline = headline.trim()
         if (cleanHeadline.isNotEmpty()) {
+            val myanmarTypeface = runCatching {
+                MyanmarSubtitleFont.byId(fontId).resolveTypeface(appContext)
+            }.getOrDefault(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD))
+
             val fontSize = when (sizeTier) {
-                0 -> 54f
-                1 -> 68f
-                else -> 82f
+                0 -> 50f
+                1 -> 64f
+                else -> 78f
             }
-            val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = AndroidColor.WHITE
+            val textMaxW = when (position) {
+                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.TOP_RIGHT -> (outW * 0.56f).toInt()
+                else -> outW - 140
+            }
+            val alignment = when (position) {
+                ThumbnailTextPosition.BOTTOM_CENTER, ThumbnailTextPosition.CENTER -> Layout.Alignment.ALIGN_CENTER
+                ThumbnailTextPosition.TOP_RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+                else -> Layout.Alignment.ALIGN_NORMAL
+            }
+
+            // Stroke pass (thick black outline for viral YouTube readability)
+            val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AndroidColor.BLACK
+                style = Paint.Style.STROKE
+                strokeWidth = 14f
+                strokeJoin = Paint.Join.ROUND
                 textSize = fontSize
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                setShadowLayer(12f, 0f, 4f, AndroidColor.argb(240, 0, 0, 0))
+                typeface = myanmarTypeface
+                isFakeBoldText = true
             }
-            val textMaxW = outW - 130
-            val layout = StaticLayout.Builder
-                .obtain(cleanHeadline, 0, cleanHeadline.length, headlinePaint, textMaxW)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(8f, 1.0f)
-                .setMaxLines(2)
+            val strokeLayout = StaticLayout.Builder
+                .obtain(cleanHeadline, 0, cleanHeadline.length, strokePaint, textMaxW)
+                .setAlignment(alignment)
+                .setLineSpacing(10f, 1.08f)
+                .setMaxLines(4)
                 .build()
 
-            val textTop = (outH - 48f - layout.height).coerceAtLeast(160f)
-            val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColorArgb }
-            canvas.drawRoundRect(
-                RectF(48f, textTop + 4f, 62f, textTop + layout.height - 4f),
-                7f,
-                7f,
-                barPaint
-            )
+            val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AndroidColor.WHITE
+                style = Paint.Style.FILL
+                textSize = fontSize
+                typeface = myanmarTypeface
+                isFakeBoldText = true
+                setShadowLayer(16f, 0f, 4f, AndroidColor.argb(235, 0, 0, 0))
+            }
+            val fillLayout = StaticLayout.Builder
+                .obtain(cleanHeadline, 0, cleanHeadline.length, fillPaint, textMaxW)
+                .setAlignment(alignment)
+                .setLineSpacing(10f, 1.08f)
+                .setMaxLines(4)
+                .build()
+
+            val textX = when (position) {
+                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.BOTTOM_LEFT -> 48f
+                ThumbnailTextPosition.TOP_RIGHT -> (outW - textMaxW - 48).toFloat()
+                ThumbnailTextPosition.BOTTOM_CENTER, ThumbnailTextPosition.CENTER -> ((outW - textMaxW) / 2f)
+            }
+            val textY = when (position) {
+                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.TOP_RIGHT -> 56f
+                ThumbnailTextPosition.CENTER -> ((outH - fillLayout.height) / 2f).coerceAtLeast(48f)
+                ThumbnailTextPosition.BOTTOM_CENTER, ThumbnailTextPosition.BOTTOM_LEFT ->
+                    (outH - 52f - fillLayout.height).coerceAtLeast(80f)
+            }
+
             canvas.save()
-            canvas.translate(84f, textTop)
-            layout.draw(canvas)
+            canvas.translate(textX, textY)
+            strokeLayout.draw(canvas)
+            fillLayout.draw(canvas)
             canvas.restore()
         }
 

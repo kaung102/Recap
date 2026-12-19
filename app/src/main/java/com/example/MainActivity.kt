@@ -213,10 +213,19 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 uiState = thumbnailState,
                 onBack = { navController.popBackStack() },
                 onPickVideo = { uri -> viewModel.pickThumbnailVideo(uri) },
-                onPickImage = { uri -> viewModel.pickThumbnailImage(uri) },
+                onAddImages = { uris -> viewModel.addThumbnailReferenceImages(uris) },
+                onAddCurrentFrame = { viewModel.addCurrentVideoFrameToReferences() },
+                onAutoExtract4Frames = { viewModel.extractAuto4FramesFromThumbnailVideo() },
+                onRemoveRefAt = { idx -> viewModel.removeThumbnailReferenceAt(idx) },
                 onSeekVideoFrame = { posMs -> viewModel.seekThumbnailVideoFrame(posMs) },
-                onExportThumbnail = { headline, badge, accent, scrim, tier ->
-                    viewModel.exportThumbnailCover(headline, badge, accent, scrim, tier)
+                onSelectGenre = { genre -> viewModel.selectThumbnailGenre(genre) },
+                onSelectPosition = { pos -> viewModel.selectThumbnailTextPosition(pos) },
+                onSelectTitle = { title -> viewModel.selectThumbnailHeadline(title) },
+                onGenerateAll = { viewModel.generateThumbnailTitlesAndPoster() },
+                onRegeneratePoster = { viewModel.regenerateThumbnailPoster() },
+                onRegenerateMetadata = { viewModel.regenerateYoutubeMetadata() },
+                onBurnBurmeseAndSave = { headline, badge, accent, scrim, tier, position ->
+                    viewModel.burnBurmeseTextAndSaveThumbnail(headline, badge, accent, scrim, tier, position)
                 },
                 onClearMessages = { viewModel.clearThumbnailMessages() },
             )
