@@ -401,9 +401,11 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     },
                     onRefreshModels = { viewModel.refreshGeminiModels(projectId) },
                     onStartAutoTranslate = { viewModel.startAutoTranslation(projectId) },
+                    onCancelAutoTranslate = { viewModel.cancelAutoTranslation(projectId) },
                     onBuildManualPrompt = { partIndex -> viewModel.generateManualPrompt(proj, segments, partIndex) },
                     onBuildFixWrongLinesPrompt = { ids -> viewModel.generateFixWrongLinesPrompt(proj, segments, ids) },
-                    onApplyManualJson = { raw -> viewModel.applyManualJson(projectId, raw) },
+                    onApplyManualJson = { raw, partIdx -> viewModel.applyManualJson(projectId, raw, partIdx) },
+                    onDeleteManualPart = { partIdx -> viewModel.deleteManualPart(projectId, partIdx) },
                     onEditTranslatedText = { seg, txt -> viewModel.updateSegmentTranslatedText(seg, txt) },
                     onClearMessages = { viewModel.clearTranslationMessages(projectId) },
                 )

@@ -89,6 +89,7 @@ import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.CardSurfaceModal
 import com.example.ui.theme.EmberRed
 import com.example.ui.theme.EmberSoft
+import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.SuccessGreen
@@ -97,6 +98,8 @@ import com.example.ui.theme.SuccessGreenBorder
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningAmberBg
 
 @Composable
 fun TranslationScreen(
@@ -112,9 +115,11 @@ fun TranslationScreen(
     onUpdateStyle: (TranslationStyle) -> Unit,
     onRefreshModels: () -> Unit,
     onStartAutoTranslate: () -> Unit,
+    onCancelAutoTranslate: () -> Unit = {},
     onBuildManualPrompt: (Int) -> String,
     onBuildFixWrongLinesPrompt: (List<Int>) -> String = { "" },
-    onApplyManualJson: (String) -> Unit,
+    onApplyManualJson: (String, Int) -> Unit,
+    onDeleteManualPart: (Int) -> Unit = {},
     onEditTranslatedText: (SegmentEntity, String) -> Unit,
     onClearMessages: () -> Unit,
 ) {
@@ -343,186 +348,177 @@ fun TranslationScreen(
                     }
                 }
 
-                // Style card (Translate | Retell)
-                item {
-                    DarkStudioCard {
-                        Text(
-                            text = "Style",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Same prompts as Manual copy.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        SegmentedToggle(
-                            options = listOf("Translate", "Retell"),
-                            selectedIndex = if (style == TranslationStyle.TRANSLATE) 0 else 1,
-                            onSelect = { idx ->
-                                onUpdateStyle(
-                                    if (idx == 0) TranslationStyle.TRANSLATE else TranslationStyle.RETELL
-                                )
-                            },
-                            testTagPrefix = "translation_style_toggle",
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = if (style == TranslationStyle.TRANSLATE) {
-                                "Translate: မူရင်း ၄၀ မိနစ်ဆို ၄၀ မိနစ်ဝန်းကျင် ပြန်လိုချင်ရင် Step 4/5 မှာ Keep Original Video ဖွင့်ပါ။ မဖွင့်ရင် စကားမပြောတဲ့အခန်းတွေ ကျော်ပြီး ဇာတ်လမ်းတိုမည်။"
-                            } else {
-                                "Retell (Recap Style): ဘေးသူက တောက်လျှောက်ပြောပြတဲ့ style မလို့ Keep Original Video ကို အလိုအလျောက် ပိတ်ထားပါသည်။"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                        )
-                    }
-                }
-
-                // Manual Mode Copy/Paste JSON card OR Auto Translate CTA
-                if (mode == TranslationMode.MANUAL) {
+                // Style card (shown separately in Auto mode; integrated directly inside Manual import card)
+                if (mode == TranslationMode.AUTO) {
                     item {
                         DarkStudioCard {
                             Text(
-                                text = "Manual Translation Workflow",
+                                text = "Style",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = if (totalParts > 1) {
-                                    "Part ${safePartIndex + 1} of $totalParts · IDs $partStartId–$partEndId ($partLineCount lines)"
-                                } else {
-                                    "All $partLineCount lines (IDs $partStartId–$partEndId)"
-                                },
+                                text = "Same prompts as Manual copy.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
-                            if (totalParts > 1) {
-                                Spacer(Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    repeat(totalParts) { pIdx ->
-                                        val isSelected = pIdx == safePartIndex
-                                        val isLocked = pIdx > unlockedUpToIndex
-                                        val pBadCount = partProblemIds.getOrNull(pIdx)?.size ?: 0
-                                        val pDone = pBadCount == 0
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = when {
-                                                isSelected -> EmberSoft
-                                                pDone -> SuccessGreenBg
-                                                isLocked -> CardSurface
-                                                else -> ObsidianBg
-                                            },
-                                            border = BorderStroke(
-                                                1.dp,
-                                                when {
-                                                    isSelected -> EmberRed
-                                                    pDone -> SuccessGreenBorder
-                                                    else -> SubtleBorder
-                                                }
-                                            ),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable(enabled = !isLocked) {
-                                                    selectedPartIndex = pIdx
-                                                    copiedNotice = false
-                                                }
-                                                .testTag("manual_part_chip_${pIdx + 1}"),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                when {
-                                                    pDone -> Icon(
-                                                        imageVector = Icons.Rounded.Check,
-                                                        contentDescription = "Part completed",
-                                                        tint = SuccessGreen,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                    isLocked -> Icon(
-                                                        imageVector = Icons.Rounded.Lock,
-                                                        contentDescription = "Complete previous part first",
-                                                        tint = TextMuted,
-                                                        modifier = Modifier.size(14.dp),
-                                                    )
-                                                }
-                                                Text(
-                                                    text = "Part ${pIdx + 1}",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = when {
-                                                        isSelected -> TextPrimary
-                                                        pDone -> SuccessGreen
-                                                        isLocked -> TextMuted
-                                                        else -> TextSecondary
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (safePartIndex > 0 && !uiState.manualStoryNotesJson.isNullOrBlank()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        text = "Story notes & last 5 lines from previous part included.",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = SuccessGreen,
+                            Spacer(Modifier.height(12.dp))
+                            SegmentedToggle(
+                                options = listOf("Translate", "Retell"),
+                                selectedIndex = if (style == TranslationStyle.TRANSLATE) 0 else 1,
+                                onSelect = { idx ->
+                                    onUpdateStyle(
+                                        if (idx == 0) TranslationStyle.TRANSLATE else TranslationStyle.RETELL
+                                    )
+                                },
+                                testTagPrefix = "translation_style_toggle",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (style == TranslationStyle.TRANSLATE) {
+                                    "Translate: မူရင်း ၄၀ မိနစ်ဆို ၄၀ မိနစ်ဝန်းကျင် ပြန်လိုချင်ရင် Step 4/5 မှာ Keep Original Video ဖွင့်ပါ။ မဖွင့်ရင် စကားမပြောတဲ့အခန်းတွေ ကျော်ပြီး ဇာတ်လမ်းတိုမည်။"
+                                } else {
+                                    "Retell (Recap Style): ဘေးသူက တောက်လျှောက်ပြောပြတဲ့ style မလို့ Keep Original Video ကို အလိုအလျောက် ပိတ်ထားပါသည်။"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                // Manual import card (matching Image 2 layout) OR Auto Translate CTA
+                if (mode == TranslationMode.MANUAL) {
+                    item {
+                        DarkStudioCard {
+                            Text(
+                                text = "Manual import",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            val partSizeSummary = manualParts.joinToString("/") { it.segments.size.toString() }
+                            Text(
+                                text = "Lines ${segments.size} - $totalParts ${if (totalParts == 1) "part" else "parts"} ($partSizeSummary)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Copy the prompt, translate it anywhere, paste the JSON result back.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                            )
+                            Spacer(Modifier.height(14.dp))
+
+                            // Compact inline Style row matching Image 2
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Style",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = TextSecondary,
+                                )
+                                Box(modifier = Modifier.width(196.dp)) {
+                                    SegmentedToggle(
+                                        options = listOf("Translate", "Retell"),
+                                        selectedIndex = if (style == TranslationStyle.TRANSLATE) 0 else 1,
+                                        onSelect = { idx ->
+                                            onUpdateStyle(
+                                                if (idx == 0) TranslationStyle.TRANSLATE else TranslationStyle.RETELL
+                                            )
+                                        },
+                                        testTagPrefix = "manual_style_toggle",
                                     )
                                 }
                             }
+                            Spacer(Modifier.height(10.dp))
 
-                            if (activePartHasAnyText && activePartProblems.isNotEmpty()) {
-                                Spacer(Modifier.height(10.dp))
-                                val sampleIds = activePartProblems.take(8).joinToString(", ") { "#$it" } +
-                                    if (activePartProblems.size > 8) "..." else ""
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = EmberSoft,
-                                    border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.55f)),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            // Compact status rows for imported parts (with Re-copy & Delete)
+                            manualParts.forEachIndexed { pIdx, part ->
+                                val pTranslatedCount = part.segments.count { it.translatedText.isNotBlank() }
+                                val pProblems = partProblemIds.getOrNull(pIdx).orEmpty()
+                                val pClean = pProblems.isEmpty()
+                                if (pTranslatedCount > 0 && (pClean || pIdx != safePartIndex)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            text = "Part ${safePartIndex + 1} မှာ မပြည့်သေး / မြန်မာစာမဟုတ်တဲ့ စာကြောင်း ${activePartProblems.size} ခု တွေ့ပါတယ် ($sampleIds)။ အောက်ကခလုတ်နဲ့ မှားတဲ့စာကြောင်းတွေပဲ ပြန် copy လုပ်ပြီး ပြင်ထည့်မှ နောက် Part ပွင့်ပါမည်။",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            text = "Part ${part.partNumber} / $totalParts",
+                                            style = MaterialTheme.typography.bodyMedium,
                                             color = TextPrimary,
                                         )
-                                        EmberGradientButton(
-                                            text = "Copy Wrong Lines Prompt (${activePartProblems.size} lines)",
-                                            icon = Icons.Rounded.ContentCopy,
+                                        Spacer(Modifier.width(6.dp))
+                                        if (pClean) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Part imported",
+                                                tint = SuccessGreen,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = "Imported ($pTranslatedCount / ${part.segments.size})",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = SuccessGreen,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "($pTranslatedCount / ${part.segments.size})",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = WarningAmber,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        TextButton(
                                             onClick = {
-                                                val prompt = onBuildFixWrongLinesPrompt(activePartProblems)
+                                                val prompt = onBuildManualPrompt(pIdx)
                                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                cm.setPrimaryClip(ClipData.newPlainText("Fix Wrong Lines Prompt", prompt))
+                                                cm.setPrimaryClip(ClipData.newPlainText("Part ${part.partNumber} Prompt", prompt))
+                                                selectedPartIndex = pIdx
                                                 copiedNotice = true
                                             },
-                                            testTag = "copy_wrong_lines_button",
-                                        )
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("recopy_part_${part.partNumber}_button"),
+                                        ) {
+                                            Text("Re-copy", color = TextSecondary, style = MaterialTheme.typography.labelLarge)
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                onDeleteManualPart(pIdx)
+                                                selectedPartIndex = pIdx
+                                                copiedNotice = false
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("delete_part_${part.partNumber}_button"),
+                                        ) {
+                                            Text("Delete", color = ErrorCrimson, style = MaterialTheme.typography.labelLarge)
+                                        }
                                     }
                                 }
                             }
 
                             Spacer(Modifier.height(10.dp))
                             EmberGradientButton(
-                                text = when {
-                                    copiedNotice -> "Part ${safePartIndex + 1} Prompt Copied!"
-                                    totalParts > 1 -> "Copy Part ${safePartIndex + 1} Prompt"
-                                    else -> "Copy Translation Prompt"
+                                text = if (copiedNotice) {
+                                    "Copied Part ${safePartIndex + 1} / $totalParts (t$partStartId-t$partEndId)!"
+                                } else {
+                                    "Copy Part ${safePartIndex + 1} / $totalParts (t$partStartId-t$partEndId)"
                                 },
-                                icon = Icons.Rounded.ContentCopy,
+                                icon = null,
                                 enabled = segments.isNotEmpty(),
                                 onClick = {
                                     val prompt = onBuildManualPrompt(safePartIndex)
@@ -532,11 +528,68 @@ fun TranslationScreen(
                                 },
                                 testTag = "copy_manual_prompt_button",
                             )
+
+                            // Amber pill badge for missing/wrong IDs in active part (tap to copy fix-only prompt!)
+                            if (activePartHasAnyText && activePartProblems.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                val pillLabel = when {
+                                    activePartProblems.size == 1 ->
+                                        "Part ${safePartIndex + 1}: t${activePartProblems[0]} missing"
+                                    activePartProblems.size <= 3 ->
+                                        "Part ${safePartIndex + 1}: ${activePartProblems.joinToString(", ") { "t$it" }} missing"
+                                    else ->
+                                        "Part ${safePartIndex + 1}: t${activePartProblems[0]} (+${activePartProblems.size - 1}) missing"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = WarningAmberBg,
+                                    border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable {
+                                            val prompt = onBuildFixWrongLinesPrompt(activePartProblems)
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("Fix Wrong Lines Prompt", prompt))
+                                            copiedNotice = true
+                                        }
+                                        .testTag("copy_wrong_lines_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = pillLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = WarningAmber,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy missing lines prompt",
+                                            tint = WarningAmber,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            uiState.manualDeletedNotice?.let { deletedMsg ->
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = deletedMsg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                            }
+
                             Spacer(Modifier.height(14.dp))
                             OutlinedTextField(
                                 value = manualJsonInput,
                                 onValueChange = { manualJsonInput = it },
-                                label = { Text("Paste translated JSON here", color = TextSecondary) },
+                                label = { Text("Paste JSON here", color = WarningAmber.copy(alpha = 0.85f)) },
+                                placeholder = { Text("{\"translations\": [{\"id\": 0, \"text\": \"...\"}]}", color = TextMuted) },
                                 minLines = 4,
                                 maxLines = 8,
                                 shape = RoundedCornerShape(14.dp),
@@ -544,7 +597,7 @@ fun TranslationScreen(
                                     focusedContainerColor = ObsidianBg,
                                     unfocusedContainerColor = ObsidianBg,
                                     focusedBorderColor = EmberRed,
-                                    unfocusedBorderColor = SubtleBorder,
+                                    unfocusedBorderColor = WarningAmber.copy(alpha = 0.45f),
                                     focusedTextColor = TextPrimary,
                                     unfocusedTextColor = TextPrimary,
                                 ),
@@ -554,27 +607,89 @@ fun TranslationScreen(
                             )
                             Spacer(Modifier.height(12.dp))
                             EmberGradientButton(
-                                text = "Apply Translated JSON",
+                                text = "Import JSON",
                                 enabled = manualJsonInput.isNotBlank(),
                                 onClick = {
                                     val raw = manualJsonInput
                                     manualJsonInput = ""
-                                    onApplyManualJson(raw)
+                                    copiedNotice = false
+                                    onApplyManualJson(raw, safePartIndex)
                                 },
                                 testTag = "apply_manual_json_button",
                             )
+
+                            // Import summary + ignored outside-part warning + red missing ID note (matching Image 2)
+                            if (uiState.lastManualImportCount != null) {
+                                Spacer(Modifier.height(14.dp))
+                                Text(
+                                    text = "Imported ${uiState.lastManualImportCount} lines",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                )
+                            }
+                            if (uiState.lastManualIgnoredOutsideCount > 0) {
+                                Spacer(Modifier.height(10.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = WarningAmberBg,
+                                    border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "${uiState.lastManualIgnoredOutsideCount} IDs were outside Part ${uiState.lastManualIgnoredPartNumber} and were ignored — paste them with their own part.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = WarningAmber,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
+                            }
+                            val displayMissing = when {
+                                activePartHasAnyText && activePartProblems.isNotEmpty() -> activePartProblems
+                                uiState.lastManualMissingIds.isNotEmpty() -> uiState.lastManualMissingIds
+                                else -> emptyList()
+                            }
+                            if (displayMissing.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                val missingLabel = if (displayMissing.size == 1) {
+                                    "ID ${displayMissing[0]} missing"
+                                } else {
+                                    val sample = displayMissing.take(6).joinToString(", ")
+                                    val more = if (displayMissing.size > 6) " (+${displayMissing.size - 6})" else ""
+                                    "IDs $sample$more missing"
+                                }
+                                Text(
+                                    text = missingLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ErrorCrimson,
+                                )
+                            }
                         }
                     }
                 } else {
                     item {
                         if (uiState.isRunning) {
                             DarkStudioCard {
-                                Text(
-                                    text = uiState.progressText.ifBlank { "Translating with Gemini..." },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextPrimary,
-                                )
-                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = uiState.progressText.ifBlank { "Translating with Gemini..." },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = onCancelAutoTranslate,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("cancel_auto_translate_button"),
+                                    ) {
+                                        Text("Stop", color = ErrorCrimson, style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
                                 LinearProgressIndicator(
                                     color = EmberRed,
                                     trackColor = CardSurfaceElevated,

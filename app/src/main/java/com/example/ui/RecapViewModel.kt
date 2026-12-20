@@ -142,6 +142,11 @@ data class TranslationUiState(
     val isRefreshingModels: Boolean = false,
     val manualPromptPreview: String = "",
     val manualStoryNotesJson: String? = null,
+    val lastManualImportCount: Int? = null,
+    val lastManualIgnoredOutsideCount: Int = 0,
+    val lastManualIgnoredPartNumber: Int = 0,
+    val lastManualMissingIds: List<Int> = emptyList(),
+    val manualDeletedNotice: String? = null,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
 )
@@ -829,36 +834,103 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         return geminiService.buildFixWrongLinesPrompt(segments, problemIds, lang, style)
     }
 
-    fun applyManualJson(projectId: Long, rawJson: String) {
+    fun deleteManualPart(projectId: Long, partIndex: Int) {
         viewModelScope.launch {
             try {
+                val project = dao.getProject(projectId) ?: return@launch
+                val segments = dao.getSegments(projectId)
+                val parts = GeminiTranslationService.splitIntoManualParts(segments, project.durationMs)
+                val safeIdx = partIndex.coerceIn(0, parts.lastIndex.coerceAtLeast(0))
+                val targetPart = parts.getOrNull(safeIdx) ?: return@launch
+
+                targetPart.segments.forEach { seg ->
+                    if (seg.translatedText.isNotBlank()) {
+                        dao.updateSegment(seg.copy(translatedText = ""))
+                    }
+                }
+                dao.updateProject(
+                    project.copy(
+                        step3Status = StepStatus.READY.name,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                )
+                updateTranslationState(projectId) {
+                    it.copy(
+                        manualDeletedNotice = "Part ${targetPart.partNumber} deleted (${targetPart.segments.size} lines). Copy it again to re-import.",
+                        lastManualImportCount = null,
+                        lastManualIgnoredOutsideCount = 0,
+                        lastManualMissingIds = emptyList(),
+                        errorMessage = null,
+                        infoMessage = null,
+                    )
+                }
+            } catch (e: Exception) {
+                updateTranslationState(projectId) {
+                    it.copy(errorMessage = e.localizedMessage ?: "Failed to clear part.")
+                }
+            }
+        }
+    }
+
+    fun applyManualJson(projectId: Long, rawJson: String, partIndex: Int? = null) {
+        viewModelScope.launch {
+            try {
+                val project = dao.getProject(projectId)
                 val segments = dao.getSegments(projectId)
                 if (segments.isEmpty()) error("No transcript segments available.")
-                val parsedResult = geminiService.parseTranslationResponse(rawJson, 0, segments.size)
-                val parsed = parsedResult.translations
-                if (parsed.isEmpty()) error("Could not recognize translated items in JSON.")
+                val targetLang = project?.let { TargetLanguage.valueOf(it.targetLanguage) } ?: TargetLanguage.MYANMAR
 
-                val useZeroBased = parsedResult.isZeroBased
+                val parts = GeminiTranslationService.splitIntoManualParts(segments, project?.durationMs ?: 0L)
+                val activePart = if (partIndex != null && parts.isNotEmpty()) {
+                    parts[partIndex.coerceIn(0, parts.lastIndex)]
+                } else null
+
+                val parsedResult = geminiService.parseTranslationResponse(
+                    rawJson,
+                    activePart?.startOffset ?: 0,
+                    activePart?.segments?.size ?: segments.size,
+                )
+                val rawParsed = parsedResult.translations
+                if (rawParsed.isEmpty()) error("Could not recognize translated items in JSON.")
+
+                val partStartOffset = activePart?.startOffset ?: 0
+                val partSize = activePart?.segments?.size ?: segments.size
+                val partNumber = activePart?.partNumber ?: 1
+
+                val filtered = GeminiTranslationService.filterManualTranslationsForPart(
+                    rawTranslations = rawParsed,
+                    isZeroBased = parsedResult.isZeroBased,
+                    partStartOffset = partStartOffset,
+                    partSize = partSize,
+                )
+
                 var updatedCount = 0
-                segments.forEachIndexed { idx, seg ->
-                    val translated = if (useZeroBased) {
-                        parsed[idx]
-                    } else {
-                        parsed[idx + 1] ?: parsed[idx]
-                    }
-                    if (!translated.isNullOrBlank()) {
-                        dao.updateSegment(seg.copy(translatedText = translated))
+                filtered.acceptedInPart.forEach { (globalIdx, text) ->
+                    val seg = segments.getOrNull(globalIdx)
+                    if (seg != null) {
+                        dao.updateSegment(seg.copy(translatedText = text))
                         updatedCount++
                     }
                 }
-                if (updatedCount == 0) {
-                    error("No matching segment IDs found in JSON (expected 0 to ${segments.lastIndex}).")
+                if (updatedCount == 0 && filtered.ignoredOutsidePartCount == 0) {
+                    error("No matching segment IDs found in JSON (expected $partStartOffset to ${partStartOffset + partSize - 1}).")
                 }
 
                 val updatedSegments = dao.getSegments(projectId)
-                val project = dao.getProject(projectId)
-                val targetLang = project?.let { TargetLanguage.valueOf(it.targetLanguage) } ?: TargetLanguage.MYANMAR
-                val totalTranslated = updatedSegments.count { it.translatedText.isNotBlank() }
+                val updatedParts = GeminiTranslationService.splitIntoManualParts(updatedSegments, project?.durationMs ?: 0L)
+                val refreshedPart = if (partIndex != null && updatedParts.isNotEmpty()) {
+                    updatedParts[partIndex.coerceIn(0, updatedParts.lastIndex)]
+                } else null
+                val partMissingIds = if (refreshedPart != null) {
+                    GeminiTranslationService.findProblemSegmentIndices(
+                        refreshedPart.segments,
+                        refreshedPart.startOffset,
+                        targetLang,
+                    )
+                } else {
+                    GeminiTranslationService.findProblemSegmentIndices(updatedSegments, 0, targetLang)
+                }
+
                 val totalProblems = GeminiTranslationService.findProblemSegmentIndices(updatedSegments, 0, targetLang).size
                 if (project != null) {
                     val allClean = totalProblems == 0
@@ -873,12 +945,19 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 updateTranslationState(projectId) {
                     val nextNotes = parsedResult.notesJson ?: it.manualStoryNotesJson
-                    val notesSuffix = if (parsedResult.notesJson != null) " (story notes saved)" else ""
-                    val warnSuffix = if (totalProblems > 0) " · $totalProblems lines still missing/wrong language." else " · All clean!"
                     it.copy(
                         manualStoryNotesJson = nextNotes,
-                        errorMessage = null,
-                        infoMessage = "Applied $updatedCount lines ($totalTranslated / ${segments.size} filled)$warnSuffix$notesSuffix",
+                        lastManualImportCount = updatedCount,
+                        lastManualIgnoredOutsideCount = filtered.ignoredOutsidePartCount,
+                        lastManualIgnoredPartNumber = partNumber,
+                        lastManualMissingIds = partMissingIds,
+                        manualDeletedNotice = null,
+                        errorMessage = if (updatedCount == 0 && filtered.ignoredOutsidePartCount > 0) {
+                            "${filtered.ignoredOutsidePartCount} IDs were outside Part $partNumber and were ignored."
+                        } else null,
+                        infoMessage = if (partMissingIds.isEmpty() && filtered.ignoredOutsidePartCount == 0) {
+                            "Part $partNumber imported ($updatedCount lines) · All clean!"
+                        } else null,
                     )
                 }
             } catch (e: Exception) {
@@ -886,6 +965,17 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(errorMessage = e.localizedMessage ?: "Invalid JSON format.")
                 }
             }
+        }
+    }
+
+    fun cancelAutoTranslation(projectId: Long) {
+        translationJobs.remove(projectId)?.cancel()
+        updateTranslationState(projectId) {
+            it.copy(
+                isRunning = false,
+                progressText = "Cancelled",
+                errorMessage = null,
+            )
         }
     }
 
@@ -992,6 +1082,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                             totalParts = totalParts,
                             previousTranslatedLines = recentTranslated.toList(),
                             storyNotesJson = storyNotesJson,
+                            onStatus = { status ->
+                                updateTranslationState(projectId) {
+                                    it.copy(progressText = "Translating Part $partNumber/$totalParts ($doneCount / ${segments.size}) · $status")
+                                }
+                            },
                         )
                         val matched = applyResult(part, partOffset, result)
                         // If a large part returned less than 80% of lines, retry in smaller 60-line sub-chunks
@@ -1032,6 +1127,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                                 totalParts = maxOf(totalParts, 2),
                                 previousTranslatedLines = recentTranslated.toList(),
                                 storyNotesJson = storyNotesJson,
+                                onStatus = { status ->
+                                    updateTranslationState(projectId) {
+                                        it.copy(progressText = "Part $partNumber/$totalParts (${subIdx + 1}/${subBatches.size}) · $status")
+                                    }
+                                },
                             )
                             applyResult(sub, subOffset, subResult)
                             subOffset += sub.size

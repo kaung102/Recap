@@ -39,17 +39,51 @@ data class ManualTranslationPart(
     val endOffsetInclusive: Int get() = if (segments.isEmpty()) startOffset else startOffset + segments.lastIndex
 }
 
+data class ManualJsonPartFilter(
+    val acceptedInPart: Map<Int, String>,
+    val ignoredOutsidePartCount: Int,
+)
+
 class GeminiTranslationService {
 
     companion object {
-        const val DEFAULT_RETELL_PART_SIZE = 240
-        const val DEFAULT_TRANSLATE_PART_SIZE = 120
-        const val SUB_BATCH_FALLBACK_SIZE = 60
+        const val DEFAULT_RETELL_PART_SIZE = 80
+        const val DEFAULT_TRANSLATE_PART_SIZE = 80
+        const val SUB_BATCH_FALLBACK_SIZE = 40
         const val PREVIOUS_LINES_CONTEXT_COUNT = 5
 
         fun partSizeFor(style: TranslationStyle): Int = when (style) {
             TranslationStyle.RETELL -> DEFAULT_RETELL_PART_SIZE
             TranslationStyle.TRANSLATE -> DEFAULT_TRANSLATE_PART_SIZE
+        }
+
+        /**
+         * Restricts manual JSON imports strictly to the active part's ID range so mistyped IDs
+         * (e.g. LLM writing 107 instead of 1107 in Part 3) never silently overwrite another part.
+         */
+        fun filterManualTranslationsForPart(
+            rawTranslations: Map<Int, String>,
+            isZeroBased: Boolean,
+            partStartOffset: Int,
+            partSize: Int,
+        ): ManualJsonPartFilter {
+            val partEndExclusive = partStartOffset + partSize.coerceAtLeast(0)
+            val accepted = linkedMapOf<Int, String>()
+            var ignoredOutside = 0
+            rawTranslations.forEach { (rawId, text) ->
+                val cleanText = text.trim()
+                if (cleanText.isBlank()) return@forEach
+                val normalizedId = if (isZeroBased) rawId else (rawId - 1)
+                if (normalizedId in partStartOffset until partEndExclusive) {
+                    accepted[normalizedId] = cleanText
+                } else {
+                    ignoredOutside++
+                }
+            }
+            return ManualJsonPartFilter(
+                acceptedInPart = accepted,
+                ignoredOutsidePartCount = ignoredOutside,
+            )
         }
 
         /**
@@ -147,9 +181,9 @@ class GeminiTranslationService {
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(240, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     val defaultModels: List<GeminiModelOption> = listOf(
@@ -160,11 +194,9 @@ class GeminiTranslationService {
         ),
         GeminiModelOption(id = "gemini-2.5-flash", displayName = "gemini-2.5-flash"),
         GeminiModelOption(id = "gemini-2.5-flash-lite", displayName = "gemini-2.5-flash-lite"),
+        GeminiModelOption(id = "gemini-2.0-flash", displayName = "gemini-2.0-flash"),
         GeminiModelOption(id = "gemini-2.5-pro", displayName = "gemini-2.5-pro", tierLabel = "Pro"),
         GeminiModelOption(id = "gemini-3-flash-preview", displayName = "gemini-3-flash-preview"),
-        GeminiModelOption(id = "gemini-4-hydrogen", displayName = "gemini-4-hydrogen"),
-        GeminiModelOption(id = "gemini-3.8-flash", displayName = "gemini-3.8-flash"),
-        GeminiModelOption(id = "gemini-3.5-flash-lite", displayName = "gemini-3.5-flash-lite"),
     )
 
     suspend fun verifyAndFetchModels(apiKey: String): Result<List<GeminiModelOption>> =
@@ -490,6 +522,7 @@ class GeminiTranslationService {
         totalParts: Int = 1,
         previousTranslatedLines: List<Triple<Int, String, String>> = emptyList(),
         storyNotesJson: String? = null,
+        onStatus: (String) -> Unit = {},
     ): TranslationBatchResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) error("Please enter your GEMINI_API_KEY in Settings first.")
@@ -511,6 +544,8 @@ class GeminiTranslationService {
             for (attempt in 0 until 2) {
                 currentCoroutineContext().ensureActive()
                 try {
+                    val retryNote = if (attempt > 0) " (retry)" else ""
+                    onStatus("$modelId$retryNote")
                     val rawResponse = callGenerateContent(cleanKey, modelId, promptText)
                     val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
                     if (parsed.translations.isNotEmpty()) {
@@ -535,7 +570,8 @@ class GeminiTranslationService {
                         msg.contains("high demand", ignoreCase = true) ||
                         msg.contains("timeout", ignoreCase = true)
                     if (isTransient && attempt == 0) {
-                        delay(2_000L)
+                        onStatus("$modelId busy, switching...")
+                        delay(1_500L)
                         continue
                     }
                     break
@@ -552,11 +588,9 @@ class GeminiTranslationService {
         val availableIds = availableModels.map { it.id }.filter { it != "auto" }
         val preferredOrder = listOf(
             "gemini-2.5-flash",
-            "gemini-3-flash-preview",
             "gemini-2.5-flash-lite",
-            "gemini-3.5-flash-lite",
-            "gemini-3.8-flash",
-            "gemini-4-hydrogen",
+            "gemini-2.0-flash",
+            "gemini-3-flash-preview",
         )
         val ordered = mutableListOf<String>()
         if (selectedModelId != "auto" && selectedModelId.isNotBlank()) {
@@ -568,10 +602,10 @@ class GeminiTranslationService {
         for (id in availableIds) {
             if (!ordered.contains(id) && !id.contains("pro")) ordered.add(id)
         }
-        for (fallback in listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")) {
+        for (fallback in listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")) {
             if (!ordered.contains(fallback)) ordered.add(fallback)
         }
-        return ordered
+        return ordered.take(4)
     }
 
     private fun callGenerateContent(apiKey: String, modelId: String, prompt: String): String {

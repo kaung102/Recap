@@ -92,4 +92,36 @@ class TranslationLongVideoAndManualTest {
         assertTrue(prompt.contains("ID: 2"))
         assertFalse(prompt.contains("ID: 0"))
     }
+
+    @Test
+    fun filterManualTranslationsForPart_ignoresOutsidePartMistypedId() {
+        // Simulates Image 3: Part 3 (741..1110, 370 lines) where LLM mistyped id 1107 as 107
+        val raw = linkedMapOf<Int, String>()
+        for (id in 741..1110) {
+            if (id == 1107) {
+                raw[107] = "အခန်းပိုင်ရှင်ဖြစ်လို့ ဆုပေးမယ်"
+            } else {
+                raw[id] = "စာကြောင်း $id"
+            }
+        }
+        val filtered = GeminiTranslationService.filterManualTranslationsForPart(
+            rawTranslations = raw,
+            isZeroBased = true,
+            partStartOffset = 741,
+            partSize = 370,
+        )
+        assertEquals(369, filtered.acceptedInPart.size)
+        assertEquals(1, filtered.ignoredOutsidePartCount)
+        assertFalse(filtered.acceptedInPart.containsKey(107))
+        assertFalse(filtered.acceptedInPart.containsKey(1107))
+        assertTrue(filtered.acceptedInPart.containsKey(1106))
+        assertTrue(filtered.acceptedInPart.containsKey(1108))
+    }
+
+    @Test
+    fun autoTranslationBatchSizes_stayFastAndResponsive() {
+        assertTrue(GeminiTranslationService.DEFAULT_RETELL_PART_SIZE <= 100)
+        assertTrue(GeminiTranslationService.DEFAULT_TRANSLATE_PART_SIZE <= 100)
+        assertTrue(GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE <= 50)
+    }
 }
