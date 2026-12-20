@@ -353,20 +353,31 @@ fun RenderPreviewPlayer(
                         }
                         if (bmp != null) {
                             val isSelected = photo.id == selectedPhotoId
+                            var isDragging by remember(photo.id) { mutableStateOf(false) }
+                            var dragCenterX by remember(photo.id) { mutableFloatStateOf(photo.centerX) }
+                            var dragCenterY by remember(photo.id) { mutableFloatStateOf(photo.centerY) }
+                            LaunchedEffect(photo.centerX, photo.centerY, isDragging) {
+                                if (!isDragging) {
+                                    dragCenterX = photo.centerX
+                                    dragCenterY = photo.centerY
+                                }
+                            }
+                            val effectiveX = if (isDragging) dragCenterX else photo.centerX
+                            val effectiveY = if (isDragging) dragCenterY else photo.centerY
                             val drawW = frameW * photo.sizeFraction.coerceIn(0.08f, 0.65f)
                             val drawH = drawW * (bmp.height.toFloat() / bmp.width.coerceAtLeast(1))
                             val drawWPx = with(density) { drawW.toPx() }
                             val drawHPx = with(density) { drawH.toPx() }
-                            val offsetX = (photo.centerX * frameWPx - drawWPx / 2f).roundToInt()
-                            val offsetY = (photo.centerY * frameHPx - drawHPx / 2f).roundToInt()
+                            val offsetX = (effectiveX * frameWPx - drawWPx / 2f).roundToInt()
+                            val offsetY = (effectiveY * frameHPx - drawHPx / 2f).roundToInt()
 
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(offsetX, offsetY) }
                                     .size(drawW, drawH)
                                     .border(
-                                        width = if (isSelected) 1.5.dp else 0.dp,
-                                        color = if (isSelected) EmberRed else Color.Transparent,
+                                        width = if (isSelected || isDragging) 1.5.dp else 0.dp,
+                                        color = if (isSelected || isDragging) EmberRed else Color.Transparent,
                                     )
                                     .clickable {
                                         onSelectText(null)
@@ -374,15 +385,26 @@ fun RenderPreviewPlayer(
                                     }
                                     .then(
                                         if (!config.lockOverlays) {
-                                            Modifier.pointerInput(photo.id, photo.centerX, photo.centerY) {
-                                                detectDragGestures { change, drag ->
-                                                    change.consume()
-                                                    onSelectText(null)
-                                                    onSelectPhoto(photo.id)
-                                                    val nx = (photo.centerX + drag.x / frameWPx).coerceIn(0.05f, 0.95f)
-                                                    val ny = (photo.centerY + drag.y / frameHPx).coerceIn(0.05f, 0.95f)
-                                                    onMovePhoto(photo.id, nx, ny)
-                                                }
+                                            Modifier.pointerInput(photo.id, frameWPx, frameHPx) {
+                                                detectDragGestures(
+                                                    onDragStart = {
+                                                        isDragging = true
+                                                        onSelectText(null)
+                                                        onSelectPhoto(photo.id)
+                                                    },
+                                                    onDragEnd = {
+                                                        onMovePhoto(photo.id, dragCenterX, dragCenterY)
+                                                        isDragging = false
+                                                    },
+                                                    onDragCancel = {
+                                                        isDragging = false
+                                                    },
+                                                    onDrag = { change, drag ->
+                                                        change.consume()
+                                                        dragCenterX = (dragCenterX + drag.x / frameWPx.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
+                                                        dragCenterY = (dragCenterY + drag.y / frameHPx.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
+                                                    },
+                                                )
                                             }
                                         } else Modifier
                                     ),
@@ -400,16 +422,27 @@ fun RenderPreviewPlayer(
                     // Draggable Text Overlays
                     config.textOverlays.forEach { t ->
                         val isSelected = t.id == selectedTextId
+                        var isDragging by remember(t.id) { mutableStateOf(false) }
+                        var dragCenterX by remember(t.id) { mutableFloatStateOf(t.centerX) }
+                        var dragCenterY by remember(t.id) { mutableFloatStateOf(t.centerY) }
+                        LaunchedEffect(t.centerX, t.centerY, isDragging) {
+                            if (!isDragging) {
+                                dragCenterX = t.centerX
+                                dragCenterY = t.centerY
+                            }
+                        }
+                        val effectiveX = if (isDragging) dragCenterX else t.centerX
+                        val effectiveY = if (isDragging) dragCenterY else t.centerY
                         val textSp = (14f * (t.sizeFraction / 0.07f)).coerceIn(9f, 30f).sp
-                        val offX = (t.centerX * frameWPx - 60f).roundToInt()
-                        val offY = (t.centerY * frameHPx - 18f).roundToInt()
+                        val offX = (effectiveX * frameWPx - 60f).roundToInt()
+                        val offY = (effectiveY * frameHPx - 18f).roundToInt()
 
                         Box(
                             modifier = Modifier
                                 .offset { IntOffset(offX, offY) }
                                 .border(
-                                    width = if (isSelected) 1.5.dp else 0.dp,
-                                    color = if (isSelected) EmberRed else Color.Transparent,
+                                    width = if (isSelected || isDragging) 1.5.dp else 0.dp,
+                                    color = if (isSelected || isDragging) EmberRed else Color.Transparent,
                                 )
                                 .clickable {
                                     onSelectPhoto(null)
@@ -417,15 +450,26 @@ fun RenderPreviewPlayer(
                                 }
                                 .then(
                                     if (!config.lockOverlays) {
-                                        Modifier.pointerInput(t.id, t.centerX, t.centerY) {
-                                            detectDragGestures { change, drag ->
-                                                change.consume()
-                                                onSelectPhoto(null)
-                                                onSelectText(t.id)
-                                                val nx = (t.centerX + drag.x / frameWPx).coerceIn(0.05f, 0.95f)
-                                                val ny = (t.centerY + drag.y / frameHPx).coerceIn(0.05f, 0.95f)
-                                                onMoveText(t.id, nx, ny)
-                                            }
+                                        Modifier.pointerInput(t.id, frameWPx, frameHPx) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    isDragging = true
+                                                    onSelectPhoto(null)
+                                                    onSelectText(t.id)
+                                                },
+                                                onDragEnd = {
+                                                    onMoveText(t.id, dragCenterX, dragCenterY)
+                                                    isDragging = false
+                                                },
+                                                onDragCancel = {
+                                                    isDragging = false
+                                                },
+                                                onDrag = { change, drag ->
+                                                    change.consume()
+                                                    dragCenterX = (dragCenterX + drag.x / frameWPx.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
+                                                    dragCenterY = (dragCenterY + drag.y / frameHPx.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
+                                                },
+                                            )
                                         }
                                     } else Modifier
                                 )

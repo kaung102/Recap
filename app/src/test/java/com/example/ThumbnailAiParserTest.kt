@@ -127,5 +127,29 @@ class ThumbnailAiParserTest {
         assertTrue(tokens.contains("NPC"))
         assertTrue(tokens.contains("100%"))
     }
+
+    @Test
+    fun `buildFluxPosterPrompt and buildPollinationsImageUrl produce valid 1280x720 no-logo URL`() {
+        val fluxPrompt = GeminiThumbnailService.buildFluxPosterPrompt(
+            genre = ThumbnailGenre.MURIM,
+            storySceneBrief = "Young cultivator meditating with golden qi dragon aura in front of an ancient floating palace.",
+        )
+        assertTrue(fluxPrompt.length <= 640)
+        assertTrue(fluxPrompt.contains("golden qi dragon"))
+        assertTrue(fluxPrompt.contains("no text", ignoreCase = true))
+        assertTrue(fluxPrompt.contains("right-center", ignoreCase = true))
+
+        val url = GeminiThumbnailService.buildPollinationsImageUrl(
+            prompt = fluxPrompt,
+            seed = 12345,
+            model = "flux",
+        )
+        assertTrue(url.startsWith("https://image.pollinations.ai/prompt/"))
+        assertTrue(url.contains("width=1280&height=720"))
+        assertTrue(url.contains("nologo=true"))
+        assertTrue(url.contains("seed=12345"))
+        assertTrue(url.contains("model=flux"))
+        assertTrue(!url.substringAfter("/prompt/").substringBefore("?").contains("+"))
+    }
 }
 

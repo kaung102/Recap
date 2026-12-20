@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
 import com.example.data.local.SyncMode
+import com.example.data.local.TranslationStyle
 import com.example.ui.theme.DEFAULT_SUBTITLE_FONT_SIZE_PX
 import com.example.ui.theme.DEFAULT_SUBTITLE_SHOW_BACKDROP
 import com.example.ui.theme.MyanmarSubtitleFont
@@ -19,6 +20,7 @@ data class RenderSegmentTimeline(
     val subtitleText: String,
     val timelineStartUs: Long,
     val timelineEndUs: Long,
+    val isOriginalGap: Boolean = false,
 )
 
 data class RenderProgress(
@@ -51,31 +53,81 @@ class OnDeviceVideoRenderer(private val context: Context) {
         segments: List<SegmentEntity>,
         syncMode: SyncMode,
         voiceSpeed: Float = 1.0f,
+        keepOriginalVideo: Boolean = false,
+        pauseBetweenLinesMs: Long = 0L,
     ): List<RenderSegmentTimeline> {
         val safeVoiceSpeed = voiceSpeed.coerceIn(0.75f, 1.45f)
-        val validSegments = segments.filter {
-            it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() && it.voiceDurationMs > 0L
-        }
+        val safePauseMs = pauseBetweenLinesMs.coerceIn(0L, 1_500L)
+        // Retell is continuous narrator recap style; Keep Original Video is strictly disabled in Retell mode.
+        val effectiveKov = keepOriginalVideo && project.translationStyle != TranslationStyle.RETELL.name
+        val validSegments = segments
+            .filter {
+                it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() && it.voiceDurationMs > 0L
+            }
+            .sortedBy { it.startMs }
         if (validSegments.isEmpty()) return emptyList()
 
+        val totalProjectMs = maxOf(project.durationMs, validSegments.maxOf { it.endMs })
         val result = mutableListOf<RenderSegmentTimeline>()
         var cursorUs = 0L
+        var cursorOrigMs = 0L
+        val maxGapChunkMs = 20_000L
 
-        for (seg in validSegments) {
-            val origStart = seg.startMs.coerceIn(0L, project.durationMs.coerceAtLeast(seg.endMs))
-            val origEnd = seg.endMs.coerceAtLeast(origStart + 500L)
+        fun appendOriginalGapChunks(gapStartMs: Long, gapEndMs: Long, templateSeg: SegmentEntity) {
+            var pos = gapStartMs
+            while (pos < gapEndMs) {
+                val next = minOf(gapEndMs, pos + maxGapChunkMs)
+                val durMs = (next - pos).coerceAtLeast(100L)
+                val durUs = durMs * 1000L
+                result.add(
+                    RenderSegmentTimeline(
+                        segment = templateSeg.copy(voiceAudioPath = ""),
+                        videoStartMs = pos,
+                        videoEndMs = next,
+                        audioDurationMs = durMs,
+                        speedFactor = 1.0f,
+                        subtitleText = "",
+                        timelineStartUs = cursorUs,
+                        timelineEndUs = cursorUs + durUs,
+                        isOriginalGap = true,
+                    )
+                )
+                cursorUs += durUs
+                pos = next
+            }
+        }
+
+        for (index in validSegments.indices) {
+            val seg = validSegments[index]
+            val nextSeg = validSegments.getOrNull(index + 1)
+
+            val rawStart = seg.startMs.coerceIn(0L, totalProjectMs.coerceAtLeast(seg.endMs))
+            val origStart = if (effectiveKov) maxOf(cursorOrigMs, rawStart) else rawStart
+            val origEnd = seg.endMs.coerceAtLeast(origStart + 500L).coerceAtMost(totalProjectMs.coerceAtLeast(origStart + 500L))
             val origDurMs = (origEnd - origStart).coerceAtLeast(500L)
-            val audioDurMs = (seg.voiceDurationMs.toFloat() / safeVoiceSpeed).toLong().coerceAtLeast(300L)
+
+            if (effectiveKov && origStart - cursorOrigMs >= 250L) {
+                appendOriginalGapChunks(cursorOrigMs, origStart, seg)
+            }
+
+            val spokenAudioDurMs = (seg.voiceDurationMs.toFloat() / safeVoiceSpeed).toLong().coerceAtLeast(300L)
+            val gapAfterToNextMs = if (nextSeg != null) (nextSeg.startMs - origEnd).coerceAtLeast(0L) else Long.MAX_VALUE
+            val addNaturalPause = safePauseMs > 0L && nextSeg != null && (!effectiveKov || gapAfterToNextMs < 250L)
+            val pauseMsThisSlot = if (addNaturalPause) safePauseMs else 0L
+            val targetAudioDurMs = spokenAudioDurMs + pauseMsThisSlot
 
             val (clipStart, clipEnd, speed) = when (syncMode) {
                 SyncMode.SMART_SPEED -> {
-                    val rawSpeed = origDurMs.toFloat() / audioDurMs.toFloat()
+                    val rawSpeed = origDurMs.toFloat() / targetAudioDurMs.toFloat()
                     val clamped = rawSpeed.coerceIn(0.45f, 2.2f)
                     Triple(origStart, origEnd, clamped)
                 }
                 SyncMode.TRIM_OR_HOLD -> {
-                    val endClamped = if (origDurMs > audioDurMs) {
-                        origStart + audioDurMs
+                    val desiredEnd = origStart + targetAudioDurMs
+                    val endClamped = if (origDurMs > targetAudioDurMs) {
+                        desiredEnd
+                    } else if (pauseMsThisSlot > 0L && desiredEnd <= totalProjectMs && (!effectiveKov || desiredEnd <= (nextSeg?.startMs ?: totalProjectMs))) {
+                        desiredEnd
                     } else {
                         origEnd
                     }
@@ -84,7 +136,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
             }
 
             val effectiveVideoUs = (((clipEnd - clipStart) * 1000L) / speed).toLong().coerceAtLeast(300_000L)
-            val audioUs = audioDurMs * 1000L
+            val audioUs = targetAudioDurMs * 1000L
             val segmentSlotUs = maxOf(effectiveVideoUs, audioUs)
 
             val subText = seg.translatedText.ifBlank { seg.sourceText }.trim()
@@ -93,14 +145,22 @@ class OnDeviceVideoRenderer(private val context: Context) {
                     segment = seg,
                     videoStartMs = clipStart,
                     videoEndMs = clipEnd,
-                    audioDurationMs = audioDurMs,
+                    audioDurationMs = targetAudioDurMs,
                     speedFactor = speed,
                     subtitleText = subText,
                     timelineStartUs = cursorUs,
                     timelineEndUs = cursorUs + segmentSlotUs,
+                    isOriginalGap = false,
                 )
             )
             cursorUs += segmentSlotUs
+            if (effectiveKov) {
+                cursorOrigMs = maxOf(cursorOrigMs, clipEnd)
+            }
+        }
+
+        if (effectiveKov && totalProjectMs - cursorOrigMs >= 250L) {
+            appendOriginalGapChunks(cursorOrigMs, totalProjectMs, validSegments.last())
         }
         return result
     }
@@ -113,7 +173,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
     fun buildSubtitleTimeline(
         project: ProjectEntity,
         segments: List<SegmentEntity>,
-        maxChunkMs: Long = 20_000L,
+        maxChunkMs: Long = 60_000L,
     ): List<RenderSegmentTimeline> {
         val sorted = segments
             .filter { it.endMs > it.startMs }

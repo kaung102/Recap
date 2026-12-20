@@ -54,6 +54,7 @@ import com.example.data.local.ApiKeySettings
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
 import com.example.data.local.SyncMode
+import com.example.data.local.TranslationStyle
 import com.example.media.AspectRatioPreset
 import com.example.media.LookSpec
 import com.example.media.RenderPipelineMath
@@ -94,6 +95,7 @@ fun RenderScreen(
     uiState: RenderUiState,
     onBack: () -> Unit,
     onUpdateSettings: (SyncMode, Boolean, Float) -> Unit,
+    onToggleKeepOriginalVideo: (Boolean) -> Unit = {},
     onUpdateSubtitleStyle: (String, Float, Boolean) -> Unit,
     onUpdateStudioConfig: (RenderStudioConfig) -> Unit,
     onAddOverlayPhotoUri: (Uri) -> Unit,
@@ -177,7 +179,14 @@ fun RenderScreen(
         return
     }
 
-    val keepOrigLabel = if (project.originalAudioVolume > 0.01f) "${(project.originalAudioVolume * 100).toInt()}%" else "Off"
+    val isRetellStyle = project.translationStyle == TranslationStyle.RETELL.name
+    val effectiveKov = settings.keepOriginalVideo && !isSubtitleMode && !isRetellStyle
+    val origAudioLabel = if (project.originalAudioVolume > 0.01f) "${(project.originalAudioVolume * 100).toInt()}%" else "Off"
+    val kovLabel = when {
+        isRetellStyle -> "Off (Retell)"
+        effectiveKov -> "On"
+        else -> "Off"
+    }
     val canStartRender = if (isSubtitleMode) segments.isNotEmpty() else readyVoiceClips.isNotEmpty()
 
     Scaffold(
@@ -244,40 +253,75 @@ fun RenderScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                val nextVol = if (isSubtitleMode) {
-                                    when {
-                                        project.originalAudioVolume >= 0.75f -> 0.50f
-                                        project.originalAudioVolume >= 0.25f -> 0f
-                                        else -> 1.0f
-                                    }
-                                } else {
-                                    when {
-                                        project.originalAudioVolume < 0.01f -> 0.15f
-                                        project.originalAudioVolume < 0.25f -> 0.30f
-                                        else -> 0f
-                                    }
-                                }
-                                onUpdateSettings(syncMode, project.burnSubtitles, nextVol)
-                            }
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = if (isSubtitleMode) "Original audio: " else "Keep original video: ",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                        )
-                        Text(
-                            text = keepOrigLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (project.originalAudioVolume > 0.01f) EmberRed else TextPrimary,
-                        )
+                        if (!isSubtitleMode) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isRetellStyle) {
+                                        onToggleKeepOriginalVideo(!settings.keepOriginalVideo)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("render_footer_kov_toggle"),
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    text = "Keep original video: ",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                                Text(
+                                    text = kovLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (effectiveKov) EmberRed else TextPrimary,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val nextVol = if (isSubtitleMode) {
+                                        when {
+                                            project.originalAudioVolume >= 0.75f -> 0.50f
+                                            project.originalAudioVolume >= 0.25f -> 0f
+                                            else -> 1.0f
+                                        }
+                                    } else {
+                                        when {
+                                            project.originalAudioVolume < 0.01f -> 0.15f
+                                            project.originalAudioVolume < 0.25f -> 0.30f
+                                            else -> 0f
+                                        }
+                                    }
+                                    onUpdateSettings(syncMode, project.burnSubtitles, nextVol)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("render_footer_orig_audio_toggle"),
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = "Original audio: ",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                            Text(
+                                text = origAudioLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (project.originalAudioVolume > 0.01f) EmberRed else TextPrimary,
+                            )
+                        }
                     }
-                    val estDurationMs = if (isSubtitleMode) project.durationMs else totalVoiceMs
+                    val estDurationMs = when {
+                        isSubtitleMode -> project.durationMs
+                        effectiveKov -> maxOf(project.durationMs, totalVoiceMs)
+                        else -> totalVoiceMs
+                    }
                     val subModeEst = remember(estDurationMs, estDims) {
                         RenderPipelineMath.formatEstimatedSizeLabel(estDurationMs.coerceAtLeast(10_000L), estDims)
                     }
@@ -509,6 +553,7 @@ fun RenderScreen(
         WatermarksBottomSheet(
             config = studioConfig,
             onUpdateConfig = onUpdateStudioConfig,
+            onAddOverlayPhotoUri = onAddOverlayPhotoUri,
             onDismiss = { showWatermarksSheet = false },
         )
     }

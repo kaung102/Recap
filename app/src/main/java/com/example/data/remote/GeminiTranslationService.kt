@@ -5,6 +5,7 @@ import com.example.data.local.TargetLanguage
 import com.example.data.local.TranslationStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -30,6 +31,14 @@ data class TranslationBatchResult(
     val isZeroBased: Boolean = true,
 )
 
+data class ManualTranslationPart(
+    val partNumber: Int,
+    val startOffset: Int,
+    val segments: List<SegmentEntity>,
+) {
+    val endOffsetInclusive: Int get() = if (segments.isEmpty()) startOffset else startOffset + segments.lastIndex
+}
+
 class GeminiTranslationService {
 
     companion object {
@@ -41,6 +50,99 @@ class GeminiTranslationService {
         fun partSizeFor(style: TranslationStyle): Int = when (style) {
             TranslationStyle.RETELL -> DEFAULT_RETELL_PART_SIZE
             TranslationStyle.TRANSLATE -> DEFAULT_TRANSLATE_PART_SIZE
+        }
+
+        /**
+         * Splits manual translation by video length:
+         * - Short (<= 45m): 1 part
+         * - Medium (46m - 90m, e.g. 1h 2m): 2 parts
+         * - Long (> 90m, e.g. 2h - 3h+): 3 parts
+         */
+        fun recommendedManualPartCount(durationMs: Long, segmentCount: Int): Int {
+            if (segmentCount <= 0) return 1
+            val minutes = durationMs / 60_000L
+            return when {
+                minutes <= 45L -> 1
+                minutes <= 90L -> 2
+                else -> 3
+            }.coerceAtMost(segmentCount)
+        }
+
+        fun splitIntoManualParts(
+            segments: List<SegmentEntity>,
+            durationMs: Long,
+        ): List<ManualTranslationPart> {
+            if (segments.isEmpty()) return emptyList()
+            val inferredDurationMs = if (durationMs > 0L) durationMs else (segments.lastOrNull()?.endMs ?: 0L)
+            val partCount = recommendedManualPartCount(inferredDurationMs, segments.size)
+            val baseSize = segments.size / partCount
+            val remainder = segments.size % partCount
+            val result = mutableListOf<ManualTranslationPart>()
+            var offset = 0
+            for (i in 0 until partCount) {
+                val size = baseSize + if (i < remainder) 1 else 0
+                result.add(
+                    ManualTranslationPart(
+                        partNumber = i + 1,
+                        startOffset = offset,
+                        segments = segments.subList(offset, offset + size),
+                    )
+                )
+                offset += size
+            }
+            return result
+        }
+
+        /**
+         * Detects missing, leftover Chinese, or untranslated English lines for the chosen target language.
+         * Returns 0-based global segment indices that need re-translation.
+         */
+        fun findProblemSegmentIndices(
+            segments: List<SegmentEntity>,
+            startOffset: Int,
+            targetLanguage: TargetLanguage,
+        ): List<Int> {
+            val bad = mutableListOf<Int>()
+            segments.forEachIndexed { localIdx, seg ->
+                if (!isValidTargetTranslation(seg.translatedText, seg.sourceText, targetLanguage)) {
+                    bad.add(startOffset + localIdx)
+                }
+            }
+            return bad
+        }
+
+        fun isValidTargetTranslation(
+            translatedRaw: String,
+            sourceRaw: String,
+            targetLanguage: TargetLanguage,
+        ): Boolean {
+            val t = translatedRaw.trim()
+            if (t.isBlank()) return false
+
+            val cjkCount = t.count { it in '\u4E00'..'\u9FFF' || it in '\u3400'..'\u4DBF' }
+            if (cjkCount > 0) return false
+
+            val sourceHasLetters = sourceRaw.any { it.isLetter() }
+            if (!sourceHasLetters) return true
+
+            return when (targetLanguage) {
+                TargetLanguage.MYANMAR -> {
+                    val myCount = t.count { it in '\u1000'..'\u109F' || it in '\uAA60'..'\uAA7F' }
+                    val latinCount = t.count { it in 'a'..'z' || it in 'A'..'Z' }
+                    val latinWords = Regex("[A-Za-z]{2,}").findAll(t).count()
+                    if (myCount == 0) return false
+                    if (latinWords >= 3 && latinCount > myCount) return false
+                    true
+                }
+                TargetLanguage.THAI -> {
+                    val thCount = t.count { it in '\u0E00'..'\u0E7F' }
+                    val latinCount = t.count { it in 'a'..'z' || it in 'A'..'Z' }
+                    val latinWords = Regex("[A-Za-z]{2,}").findAll(t).count()
+                    if (thCount == 0) return false
+                    if (latinWords >= 3 && latinCount > thCount) return false
+                    true
+                }
+            }
         }
     }
 
@@ -323,6 +425,34 @@ class GeminiTranslationService {
         }
     }
 
+    fun buildFixWrongLinesPrompt(
+        allSegments: List<SegmentEntity>,
+        problemIds: List<Int>,
+        targetLanguage: TargetLanguage,
+        style: TranslationStyle,
+    ): String {
+        val validIds = problemIds.filter { it in allSegments.indices }.distinct().sorted()
+        if (validIds.isEmpty()) return ""
+        val langName = if (targetLanguage == TargetLanguage.MYANMAR) "Myanmar (Burmese Unicode)" else "Thai"
+        val styleLabel = if (style == TranslationStyle.RETELL) "natural storytelling Retell (recap)" else "faithful subtitle Translate"
+        return buildString {
+            appendLine("FIX WRONG OR MISSING TRANSLATION LINES")
+            appendLine("Translate ONLY the listed IDs into pure, natural $langName using $styleLabel style.")
+            appendLine("STRICT RULES:")
+            appendLine("- Every single line MUST be written in $langName script.")
+            appendLine("- Do NOT leave any Chinese characters or untranslated English sentences.")
+            appendLine("- Output ONLY valid JSON: {\"translations\":[{\"id\":0,\"text\":\"...\"}]}")
+            appendLine()
+            appendLine("LINES TO FIX (${validIds.size} lines):")
+            for (id in validIds) {
+                val seg = allSegments[id]
+                val durSec = (seg.endMs - seg.startMs).coerceAtLeast(0L) / 1000.0
+                val fmtDur = String.format(Locale.US, "%.1fs", durSec)
+                appendLine("ID: $id | Duration: $fmtDur | Text: \"${escapeLineText(seg.sourceText)}\"")
+            }
+        }
+    }
+
     fun buildManualPrompt(
         segments: List<SegmentEntity>,
         targetLanguage: TargetLanguage,
@@ -378,27 +508,37 @@ class GeminiTranslationService {
 
         var lastError: Throwable? = null
         for (modelId in candidateModels) {
-            currentCoroutineContext().ensureActive()
-            try {
-                val rawResponse = callGenerateContent(cleanKey, modelId, promptText)
-                val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
-                if (parsed.translations.isNotEmpty()) {
-                    return@withContext parsed
-                }
-                lastError = IllegalStateException("Model $modelId returned empty translations.")
-            } catch (e: Exception) {
-                lastError = e
-                val msg = e.message.orEmpty()
-                // Only abort immediately on invalid API key (400/401/403 API_KEY_INVALID)
-                if (msg.contains("API_KEY_INVALID", ignoreCase = true) ||
-                    msg.contains("API key not valid", ignoreCase = true) ||
-                    msg.contains("HTTP 401")
-                ) {
-                    throw e
-                }
-                // Otherwise (404 model unavailable, 429 rate limit, 503 overload), try next candidate in Auto mode
-                if (selectedModelId != "auto" && candidateModels.size == 1) {
-                    throw e
+            for (attempt in 0 until 2) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    val rawResponse = callGenerateContent(cleanKey, modelId, promptText)
+                    val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
+                    if (parsed.translations.isNotEmpty()) {
+                        return@withContext parsed
+                    }
+                    lastError = IllegalStateException("Model $modelId returned empty translations.")
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    val msg = e.message.orEmpty()
+                    // Abort immediately on invalid API key (401 / API_KEY_INVALID)
+                    if (msg.contains("API_KEY_INVALID", ignoreCase = true) ||
+                        msg.contains("API key not valid", ignoreCase = true) ||
+                        msg.contains("HTTP 401")
+                    ) {
+                        throw e
+                    }
+                    val isTransient = msg.contains("HTTP 503") ||
+                        msg.contains("HTTP 429") ||
+                        msg.contains("HTTP 500") ||
+                        msg.contains("HTTP 504") ||
+                        msg.contains("high demand", ignoreCase = true) ||
+                        msg.contains("timeout", ignoreCase = true)
+                    if (isTransient && attempt == 0) {
+                        delay(2_000L)
+                        continue
+                    }
+                    break
                 }
             }
         }
@@ -409,26 +549,29 @@ class GeminiTranslationService {
         selectedModelId: String,
         availableModels: List<GeminiModelOption>,
     ): List<String> {
-        if (selectedModelId != "auto" && selectedModelId.isNotBlank()) {
-            return listOf(selectedModelId)
-        }
         val availableIds = availableModels.map { it.id }.filter { it != "auto" }
         val preferredOrder = listOf(
             "gemini-2.5-flash",
             "gemini-3-flash-preview",
-            "gemini-4-hydrogen",
-            "gemini-3.8-flash",
             "gemini-2.5-flash-lite",
             "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen",
         )
         val ordered = mutableListOf<String>()
+        if (selectedModelId != "auto" && selectedModelId.isNotBlank()) {
+            ordered.add(selectedModelId)
+        }
         for (pref in preferredOrder) {
-            if (availableIds.contains(pref)) ordered.add(pref)
+            if (availableIds.contains(pref) && !ordered.contains(pref)) ordered.add(pref)
         }
         for (id in availableIds) {
             if (!ordered.contains(id) && !id.contains("pro")) ordered.add(id)
         }
-        return if (ordered.isNotEmpty()) ordered else listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+        for (fallback in listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")) {
+            if (!ordered.contains(fallback)) ordered.add(fallback)
+        }
+        return ordered
     }
 
     private fun callGenerateContent(apiKey: String, modelId: String, prompt: String): String {

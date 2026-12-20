@@ -412,10 +412,13 @@ data class RenderSettings(
     val normalizeVoiceLoudness: Boolean = true,
     val targetFps: Int = 30,
     val isSubtitleMode: Boolean = false,
+    val keepOriginalVideo: Boolean = false,
+    val pauseBetweenLinesMs: Long = 0L,
 ) {
     val safeVoiceSpeed: Float get() = voiceSpeed.coerceIn(0.75f, 1.45f)
     val safeOriginalAudioVolume: Float get() = originalAudioVolume.coerceIn(0f, 1f)
     val safeBgmVolume: Float get() = bgmVolume.coerceIn(0f, 0.8f)
+    val safePauseBetweenLinesMs: Long get() = pauseBetweenLinesMs.coerceIn(0L, 1_500L)
 }
 
 data class OutputDimensions(

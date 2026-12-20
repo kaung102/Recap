@@ -47,16 +47,23 @@ object Mp4Tools {
         val frameCount: Int get() = if (channels > 0) samples.size / channels else 0
     }
 
+    data class ConcatVideoResult(
+        val totalDurationUs: Long,
+        val partStartTimesUs: List<Long>,
+        val partEndTimesUs: List<Long>,
+    )
+
     /**
      * Concatenates pre-rendered compatible video-only MP4 part files into [outputVideoFile]
-     * without re-encoding any video frames. Returns total video duration in microseconds.
+     * without re-encoding any video frames. Returns exact total duration and per-part PTS ranges
+     * in microseconds so audio mixing locks onto the exact video timestamps with zero drift.
      */
     fun concatVideoParts(
         partFiles: List<File>,
         outputVideoFile: File,
         isCancelled: AtomicBoolean = AtomicBoolean(false),
         onProgress: (index: Int, total: Int) -> Unit = { _, _ -> },
-    ): Long {
+    ): ConcatVideoResult {
         require(partFiles.isNotEmpty()) { "No rendered video parts to concatenate." }
         outputVideoFile.parentFile?.mkdirs()
         if (outputVideoFile.exists()) outputVideoFile.delete()
@@ -68,17 +75,28 @@ object Mp4Tools {
         val bufferInfo = MediaCodec.BufferInfo()
         var timelineOffsetUs = 0L
         var defaultFrameDurUs = 33_333L
+        val partStartTimesUs = ArrayList<Long>(partFiles.size)
+        val partEndTimesUs = ArrayList<Long>(partFiles.size)
 
         try {
             partFiles.forEachIndexed { partIdx, partFile ->
                 if (isCancelled.get()) throw InterruptedException("Render cancelled")
-                if (!partFile.exists() || partFile.length() == 0L) return@forEachIndexed
+                val partStartUs = timelineOffsetUs
+                if (!partFile.exists() || partFile.length() == 0L) {
+                    partStartTimesUs.add(partStartUs)
+                    partEndTimesUs.add(partStartUs)
+                    return@forEachIndexed
+                }
 
                 val extractor = MediaExtractor()
                 try {
                     extractor.setDataSource(partFile.absolutePath)
                     val videoTrack = findTrackByPrefix(extractor, "video/")
-                    if (videoTrack < 0) return@forEachIndexed
+                    if (videoTrack < 0) {
+                        partStartTimesUs.add(partStartUs)
+                        partEndTimesUs.add(partStartUs)
+                        return@forEachIndexed
+                    }
                     val format = extractor.getTrackFormat(videoTrack)
                     if (!muxerStarted) {
                         val fps = if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
@@ -108,7 +126,7 @@ object Mp4Tools {
                         if (partFirstPtsUs < 0L) partFirstPtsUs = sampleTimeUs
                         if (prevSamplePtsUs >= 0L && sampleTimeUs > prevSamplePtsUs) {
                             val delta = sampleTimeUs - prevSamplePtsUs
-                            if (delta in 5_000L..250_000L) observedFrameDurUs = delta
+                            if (delta in 10_000L..67_000L) observedFrameDurUs = delta
                         }
                         prevSamplePtsUs = sampleTimeUs
 
@@ -131,6 +149,8 @@ object Mp4Tools {
                     if (lastWrittenPtsUs >= timelineOffsetUs) {
                         timelineOffsetUs = lastWrittenPtsUs + observedFrameDurUs
                     }
+                    partStartTimesUs.add(partStartUs)
+                    partEndTimesUs.add(timelineOffsetUs)
                     onProgress(partIdx + 1, partFiles.size)
                 } finally {
                     runCatching { extractor.release() }
@@ -140,7 +160,11 @@ object Mp4Tools {
             check(muxerStarted && timelineOffsetUs > 0L) {
                 "Concatenation produced no video samples."
             }
-            return timelineOffsetUs
+            return ConcatVideoResult(
+                totalDurationUs = timelineOffsetUs,
+                partStartTimesUs = partStartTimesUs,
+                partEndTimesUs = partEndTimesUs,
+            )
         } finally {
             runCatching {
                 if (muxerStarted) muxer.stop()
@@ -188,8 +212,9 @@ object Mp4Tools {
                 false
             }
 
-            // Optional: decode original video audio to raw PCM for slot-aligned ducking
-            val keepOrig = settings.safeOriginalAudioVolume > 0.01f && sourceHasAudio && sourceVideoFile.exists()
+            // Optional: decode original video audio to raw PCM for slot-aligned ducking & KOV silent gaps
+            val keepOrig = (settings.safeOriginalAudioVolume > 0.01f || settings.keepOriginalVideo) &&
+                sourceHasAudio && sourceVideoFile.exists()
             val hasOrigPcm = if (keepOrig) {
                 onProgress(28, "Decoding original video audio for ducking...")
                 val maxSrcEndMs = (timeline.maxOfOrNull { it.videoEndMs } ?: 0L) + 2_000L
@@ -352,18 +377,22 @@ object Mp4Tools {
                     if (slotIdx < timeline.size) {
                         val slot = timeline[slotIdx]
                         if (globalUs >= slot.timelineStartUs && globalUs < slot.timelineEndUs) {
-                            // Lazily decode/normalize/Sonic-process the narration clip for this slot
+                            // Lazily decode/normalize/Sonic-process the narration clip for spoken slots only
                             if (activeClipSlotIdx != slotIdx) {
                                 activeClipSlotIdx = slotIdx
                                 activeClipStartFrame = (slot.timelineStartUs * MIX_SAMPLE_RATE) / 1_000_000L
-                                activeClipStereoPcm = loadNarrationClipAsStereoMixRate(
-                                    slot = slot,
-                                    normalizeLoudness = settings.normalizeVoiceLoudness,
-                                    useSonic = useSonic,
-                                    voiceSpeed = voiceSpeed,
-                                    pitchFactor = pitchFactor,
-                                    workDir = workDir,
-                                )
+                                activeClipStereoPcm = if (slot.isOriginalGap || slot.segment.voiceAudioPath.isBlank()) {
+                                    null
+                                } else {
+                                    loadNarrationClipAsStereoMixRate(
+                                        slot = slot,
+                                        normalizeLoudness = settings.normalizeVoiceLoudness,
+                                        useSonic = useSonic,
+                                        voiceSpeed = voiceSpeed,
+                                        pitchFactor = pitchFactor,
+                                        workDir = workDir,
+                                    )
+                                }
                             }
                             val clipPcm = activeClipStereoPcm
                             if (clipPcm != null) {
@@ -405,8 +434,12 @@ object Mp4Tools {
                                     }
                                     val cacheIdx = (srcFrame - origCacheStartFrame).toInt()
                                     if (cacheIdx in 0 until origCacheFrameCount) {
-                                        chunkFloats[f * 2] += (origCacheSamples[cacheIdx * 2].toFloat() / 32768f) * origGain
-                                        chunkFloats[f * 2 + 1] += (origCacheSamples[cacheIdx * 2 + 1].toFloat() / 32768f) * origGain
+                                        // Full natural volume during Keep Original Video silent gaps; ducked gain during narration
+                                        val effectiveOrigGain = if (slot.isOriginalGap) 1.0f else origGain
+                                        if (effectiveOrigGain > 0.001f) {
+                                            chunkFloats[f * 2] += (origCacheSamples[cacheIdx * 2].toFloat() / 32768f) * effectiveOrigGain
+                                            chunkFloats[f * 2 + 1] += (origCacheSamples[cacheIdx * 2 + 1].toFloat() / 32768f) * effectiveOrigGain
+                                        }
                                     }
                                 }
                             }

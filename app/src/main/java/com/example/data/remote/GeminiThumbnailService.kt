@@ -12,8 +12,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 enum class ThumbnailGenre(
     val id: String,
@@ -81,6 +83,12 @@ enum class ThumbnailTextPosition(
 data class YouTubeMetadataResult(
     val title: String,
     val description: String,
+)
+
+data class PosterGenerationResult(
+    val bitmap: Bitmap,
+    val engineLabel: String,
+    val usedFreeFallback: Boolean,
 )
 
 internal data class DiscoveredGeminiModels(
@@ -221,7 +229,14 @@ class GeminiThumbnailService {
         referenceBitmaps: List<Bitmap>,
         genre: ThumbnailGenre,
         selectedTitle: String,
-    ): Bitmap = withContext(Dispatchers.IO) {
+    ): Bitmap = generate3dDonghuaPosterResult(apiKey, referenceBitmaps, genre, selectedTitle).bitmap
+
+    suspend fun generate3dDonghuaPosterResult(
+        apiKey: String,
+        referenceBitmaps: List<Bitmap>,
+        genre: ThumbnailGenre,
+        selectedTitle: String,
+    ): PosterGenerationResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         require(cleanKey.isNotBlank()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
         require(referenceBitmaps.isNotEmpty()) { "ပုံ (သို့) Video Frame အနည်းဆုံး ၁ ပုံ ရွေးပေးပါ။" }
@@ -261,7 +276,7 @@ class GeminiThumbnailService {
             )
         }.toString()
 
-        var lastError: Throwable? = null
+        var lastGeminiError: Throwable? = null
         for (model in discovered.imageModels.take(6)) {
             try {
                 val raw = try {
@@ -275,15 +290,73 @@ class GeminiThumbnailService {
                     }
                 }
                 val bmp = extractFirstImageBitmap(raw)
-                if (bmp != null) return@withContext bmp
+                if (bmp != null) {
+                    return@withContext PosterGenerationResult(
+                        bitmap = bmp,
+                        engineLabel = model,
+                        usedFreeFallback = false,
+                    )
+                }
+            } catch (e: Exception) {
+                lastGeminiError = e
+            }
+        }
+
+        // Gemini free-tier keys return HTTP 429 (limit: 0) for image models.
+        // Fall back automatically to Pollinations.ai Flux using Gemini Vision's story scene brief!
+        val fluxPrompt = buildFluxPosterPrompt(genre, storySceneBrief)
+        val fallbackBmp = runCatching {
+            fetchPollinationsPoster(fluxPrompt)
+        }.getOrElse { fluxErr ->
+            val geminiMsg = lastGeminiError?.localizedMessage?.take(160)
+            val isQuota = geminiMsg?.contains("429") == true || geminiMsg?.contains("quota", ignoreCase = true) == true
+            throw IllegalStateException(
+                if (isQuota) {
+                    "Gemini Image Quota ပြည့်နေပြီး (429) Free Flux AI ချိတ်ဆက်မှုပါ မအောင်မြင်ပါ (${fluxErr.localizedMessage?.take(120)})။ VPN / Internet စစ်ပြီး Retry ပြန်နှိပ်ပေးပါ။"
+                } else {
+                    "AI Poster ဖန်တီးမရပါ: ${geminiMsg ?: fluxErr.localizedMessage?.take(140)}"
+                },
+            )
+        }
+
+        return@withContext PosterGenerationResult(
+            bitmap = fallbackBmp,
+            engineLabel = "Free Flux AI (Pollinations)",
+            usedFreeFallback = true,
+        )
+    }
+
+    private fun fetchPollinationsPoster(prompt: String): Bitmap {
+        val seed = Random.nextInt(1, 999_999)
+        val candidates = listOf(
+            buildPollinationsImageUrl(prompt, seed = seed, model = "flux"),
+            buildPollinationsImageUrl(prompt, seed = seed + 1, model = null),
+            buildPollinationsImageUrl(prompt, seed = seed + 2, model = "turbo"),
+        )
+        var lastError: Throwable? = null
+        for (url in candidates) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Mozilla/5.0 (Android) RecapStudio/1.0")
+                    .header("Accept", "image/jpeg,image/png,image/*;q=0.9")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        error("Pollinations HTTP ${resp.code}")
+                    }
+                    val bytes = resp.body?.bytes() ?: error("Empty image response")
+                    if (bytes.size < 2048) error("Invalid image payload (${bytes.size} bytes)")
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: error("Could not decode generated poster image")
+                    return bmp
+                }
             } catch (e: Exception) {
                 lastError = e
             }
         }
-        throw IllegalStateException(
-            lastError?.localizedMessage?.take(260)
-                ?: "AI Image Generation model မရရှိနိုင်သေးပါ။ Gemini API Key မှာ Image Generation access စစ်ဆေးပေးပါ။",
-        )
+        throw lastError ?: IllegalStateException("Free Flux image generator unavailable")
     }
 
     private fun buildStoryScenePrompt(
@@ -444,6 +517,30 @@ class GeminiThumbnailService {
             appendLine("- Keep character faces, hair, and outfits consistent with the story references.")
             appendLine("- ABSOLUTELY NO text, NO Chinese characters, NO Burmese text, NO subtitles, NO channel logos, NO watermarks, NO timestamps anywhere in the generated artwork.")
         }.trim()
+
+        internal fun buildFluxPosterPrompt(
+            genre: ThumbnailGenre,
+            storySceneBrief: String,
+        ): String {
+            val scene = storySceneBrief
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(360)
+                .ifBlank { "epic cultivation hero with glowing golden qi aura standing before an ancient mountain palace, mysterious rival in blue lightning mist" }
+            return "$scene, ${genre.promptStyle}, main hero on right-center with warm golden aura, rival silhouette upper-left in cool blue purple lightning, darker middle-left negative space, ultra-detailed 3D donghua key art movie poster, no text, no watermark, no logo, no subtitles".take(640)
+        }
+
+        internal fun buildPollinationsImageUrl(
+            prompt: String,
+            seed: Int,
+            model: String? = "flux",
+            width: Int = 1280,
+            height: Int = 720,
+        ): String {
+            val encoded = URLEncoder.encode(prompt.trim().take(640), "UTF-8").replace("+", "%20")
+            val modelParam = if (!model.isNullOrBlank()) "&model=${URLEncoder.encode(model, "UTF-8")}" else ""
+            return "https://image.pollinations.ai/prompt/$encoded?width=$width&height=$height&nologo=true&seed=$seed$modelParam"
+        }
 
         internal fun parseDiscoveredModels(rawJson: String): DiscoveredGeminiModels {
             val arr = JSONObject(rawJson).optJSONArray("models") ?: JSONArray()

@@ -872,9 +872,19 @@ private fun ExtrasToolPanel(
 fun WatermarksBottomSheet(
     config: RenderStudioConfig,
     onUpdateConfig: (RenderStudioConfig) -> Unit,
+    onAddOverlayPhotoUri: (Uri) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val logoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            onAddOverlayPhotoUri(uri)
+        }
+    }
+    var wmTextDraft by remember { mutableStateOf(config.watermark.text) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -900,8 +910,12 @@ fun WatermarksBottomSheet(
             AnimatedVisibility(visible = wm.textEnabled) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = wm.text,
-                        onValueChange = { onUpdateConfig(config.copy(watermark = wm.copy(text = it.take(36)))) },
+                        value = wmTextDraft,
+                        onValueChange = { next ->
+                            val trimmed = next.take(36)
+                            wmTextDraft = trimmed
+                            onUpdateConfig(config.copy(watermark = wm.copy(text = trimmed)))
+                        },
                         placeholder = { Text("Channel name...") },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -927,10 +941,49 @@ fun WatermarksBottomSheet(
 
             SwitchSettingRow(
                 title = "Logo watermark",
-                subtitle = "Uses your first uploaded overlay photo",
+                subtitle = if (config.photoOverlays.isEmpty()) {
+                    "Pick a logo image to drag anywhere on the video"
+                } else {
+                    "Unlock overlays, then drag the logo anywhere on preview"
+                },
                 checked = wm.logoEnabled,
-                onCheckedChange = { onUpdateConfig(config.copy(watermark = wm.copy(logoEnabled = it))) },
+                onCheckedChange = { checked ->
+                    onUpdateConfig(
+                        config.copy(
+                            watermark = wm.copy(logoEnabled = checked),
+                            lockOverlays = if (checked) false else config.lockOverlays,
+                        )
+                    )
+                },
             )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = CardSurfaceElevated,
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        logoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = EmberRed, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (config.photoOverlays.isEmpty()) "Pick Logo Image" else "Add / Replace Logo Image",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextPrimary,
+                    )
+                }
+            }
 
             Spacer(Modifier.height(6.dp))
             EmberGradientButton(text = "Done", onClick = onDismiss)

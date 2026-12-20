@@ -402,6 +402,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onRefreshModels = { viewModel.refreshGeminiModels(projectId) },
                     onStartAutoTranslate = { viewModel.startAutoTranslation(projectId) },
                     onBuildManualPrompt = { partIndex -> viewModel.generateManualPrompt(proj, segments, partIndex) },
+                    onBuildFixWrongLinesPrompt = { ids -> viewModel.generateFixWrongLinesPrompt(proj, segments, ids) },
                     onApplyManualJson = { raw -> viewModel.applyManualJson(projectId, raw) },
                     onEditTranslatedText = { seg, txt -> viewModel.updateSegmentTranslatedText(seg, txt) },
                     onClearMessages = { viewModel.clearTranslationMessages(projectId) },
@@ -428,6 +429,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     recordingSeconds = voiceOverState.recordingSeconds,
                     isTestingVoxCpm = voiceOverState.isTestingVoxCpm,
                     isTestingEdgeTts = voiceOverState.isTestingEdgeTts,
+                    isCloningMiniMax = voiceOverState.isCloningMiniMax,
                     errorMessage = perProjectVoice.errorMessage ?: voiceOverState.errorMessage,
                     infoMessage = perProjectVoice.infoMessage ?: voiceOverState.infoMessage,
                 )
@@ -459,9 +461,20 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onSelectVoxCpmConcurrency = { workers -> viewModel.saveVoxCpmConcurrency(workers) },
                     onToggleSkipExisting = { enabled -> viewModel.saveSkipExistingVoiceClips(enabled) },
                     onToggleNormalizeLoudness = { enabled -> viewModel.saveNormalizeVoiceLoudness(enabled) },
+                    onRenderSpeedChange = { speed -> viewModel.saveRenderVoiceSpeed(speed) },
+                    onRenderPitchChange = { st -> viewModel.saveRenderVoicePitchSemitones(st) },
+                    onTogglePauseBetweenLines = { enabled -> viewModel.savePauseBetweenLines(enabled) },
+                    onToggleKeepOriginalVideo = { enabled -> viewModel.saveKeepOriginalVideo(enabled) },
                     onSaveEdgeConfig = { voiceId, pitchHz -> viewModel.saveEdgeTtsConfig(voiceId, pitchHz) },
                     onTestEdgeTts = { viewModel.testEdgeTtsConnection(projectId) },
                     onPreviewEdgeTts = { viewModel.previewEdgeTtsVoice(projectId) },
+                    onSaveMiniMaxConfig = { apiKey, model, voiceId ->
+                        viewModel.saveMiniMaxConfig(apiKey, model, voiceId)
+                    },
+                    onImportMiniMaxSampleUri = { uri -> viewModel.importMiniMaxReferenceSample(projectId, uri) },
+                    onClearMiniMaxSample = { viewModel.clearMiniMaxReferenceSample() },
+                    onCloneMiniMaxVoice = { viewModel.cloneMiniMaxVoice(projectId) },
+                    onPreviewMiniMaxVoice = { viewModel.previewMiniMaxVoice(projectId) },
                     onSaveVoiceClone = { name -> viewModel.saveCurrentVoiceClone(projectId, name) },
                     onApplySavedClone = { clone -> viewModel.applySavedVoiceClone(projectId, clone) },
                     onDeleteSavedClone = { clone -> viewModel.deleteSavedVoiceClone(clone) },
@@ -491,6 +504,9 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onBack = { navController.popBackStack() },
                     onUpdateSettings = { syncMode, burnSub, origVol ->
                         viewModel.updateRenderSettings(proj, syncMode, burnSub, origVol)
+                    },
+                    onToggleKeepOriginalVideo = { enabled ->
+                        viewModel.saveKeepOriginalVideo(enabled)
                     },
                     onUpdateSubtitleStyle = { fontId, fontPx, backdrop ->
                         viewModel.saveSubtitleStyle(fontId, fontPx, backdrop)

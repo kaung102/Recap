@@ -69,7 +69,7 @@ data class ProjectEntity(
     val voiceSpeed: Float = 1.0f,
     val syncMode: String = SyncMode.SMART_SPEED.name,
     val burnSubtitles: Boolean = true,
-    val originalAudioVolume: Float = 0.12f,
+    val originalAudioVolume: Float = 0.0f,
     val exportedVideoPath: String = "",
     val projectMode: String = ProjectMode.DUBBING.name,
     val createdAt: Long = System.currentTimeMillis(),

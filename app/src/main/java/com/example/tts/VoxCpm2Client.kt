@@ -380,6 +380,15 @@ class VoxCpm2Client {
             ) {
                 clean = "https://$clean"
             }
+            val hfSpaceMatch = Regex(
+                """^https?://(?:www\.)?huggingface\.co/spaces/([^/?#]+)/([^/?#]+).*$""",
+                RegexOption.IGNORE_CASE,
+            ).matchEntire(clean)
+            if (hfSpaceMatch != null) {
+                val owner = hfSpaceMatch.groupValues[1].lowercase().replace('_', '-').replace('.', '-')
+                val space = hfSpaceMatch.groupValues[2].lowercase().replace('_', '-').replace('.', '-')
+                return "https://$owner-$space.hf.space"
+            }
             return clean
         }
 

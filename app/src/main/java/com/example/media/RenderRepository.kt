@@ -49,6 +49,8 @@ class RenderRepository(private val context: Context) {
                 segments = segments,
                 syncMode = settings.syncMode,
                 voiceSpeed = settings.safeVoiceSpeed,
+                keepOriginalVideo = settings.keepOriginalVideo,
+                pauseBetweenLinesMs = settings.safePauseBetweenLinesMs,
             )
         }
         if (initialTimeline.isEmpty()) {
@@ -123,11 +125,10 @@ class RenderRepository(private val context: Context) {
             }
 
             if (cancelled.get()) throw InterruptedException("Render cancelled")
-            val alignedTimeline = alignTimelineToActualPartDurations(initialTimeline, cutterResult.partResults)
 
             // Stage 2: Zero-reencode MP4 part concatenation (75% - 84%)
             emit(76, "Joining video parts...", RenderStage.SAVE, totalParts)
-            val concatDurationUs = Mp4Tools.concatVideoParts(
+            val concatResult = Mp4Tools.concatVideoParts(
                 partFiles = cutterResult.partFiles,
                 outputVideoFile = concatVideoFile,
                 isCancelled = cancelled,
@@ -136,11 +137,18 @@ class RenderRepository(private val context: Context) {
                 emit(pct, "Joining part $idx of $total...", RenderStage.SAVE, totalParts)
             }
 
+            // Lock audio & subtitle timeline to the exact microsecond PTS written into concat_video.mp4
+            val alignedTimeline = alignTimelineToActualPartRanges(
+                initialTimeline = initialTimeline,
+                partStartTimesUs = concatResult.partStartTimesUs,
+                partEndTimesUs = concatResult.partEndTimesUs,
+            )
+
             // Stage 3: Stream-mix narration + optional original audio + BGM -> AAC -> muxFinalMixed (84% - 99%)
             emit(85, "Mixing AAC audio...", RenderStage.SAVE, totalParts)
             Mp4Tools.muxFinalMixed(
                 concatVideoFile = concatVideoFile,
-                videoDurationUs = concatDurationUs,
+                videoDurationUs = concatResult.totalDurationUs,
                 sourceVideoFile = sourceVideoFile,
                 sourceHasAudio = project.hasAudio,
                 timeline = alignedTimeline,
@@ -168,6 +176,24 @@ class RenderRepository(private val context: Context) {
     }
 
     companion object {
+        fun alignTimelineToActualPartRanges(
+            initialTimeline: List<RenderSegmentTimeline>,
+            partStartTimesUs: List<Long>,
+            partEndTimesUs: List<Long>,
+        ): List<RenderSegmentTimeline> {
+            if (initialTimeline.size != partStartTimesUs.size || initialTimeline.size != partEndTimesUs.size) {
+                return initialTimeline
+            }
+            return initialTimeline.mapIndexed { idx, slot ->
+                val startUs = partStartTimesUs[idx].coerceAtLeast(0L)
+                val endUs = partEndTimesUs[idx].coerceAtLeast(startUs)
+                slot.copy(
+                    timelineStartUs = startUs,
+                    timelineEndUs = endUs,
+                )
+            }
+        }
+
         fun alignTimelineToActualPartDurations(
             initialTimeline: List<RenderSegmentTimeline>,
             partResults: List<GlPartResult>,

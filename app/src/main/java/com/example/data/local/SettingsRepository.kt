@@ -23,7 +23,9 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 const val VOICE_ENGINE_NARA = "nara"
 const val VOICE_ENGINE_EDGE = "edge"
 const val VOICE_ENGINE_VOXCPM2 = "voxcpm2"
+const val VOICE_ENGINE_MINIMAX = "minimax"
 const val DEFAULT_VOXCPM2_SERVER_URL = "https://openbmb-voxcpm-demo.hf.space"
+const val DEFAULT_MINIMAX_MODEL = "speech-2.8-hd"
 const val VIDEO_CODEC_H264 = "h264"
 const val VIDEO_CODEC_HEVC = "hevc"
 
@@ -51,9 +53,16 @@ data class ApiKeySettings(
     val normalizeVoiceLoudness: Boolean = true,
     val edgeVoiceId: String = EdgeTtsVoice.DEFAULT_VOICE_ID,
     val edgePitchHz: Int = 0,
+    val minimaxApiKey: String = "",
+    val minimaxModel: String = DEFAULT_MINIMAX_MODEL,
+    val minimaxVoiceId: String = "",
+    val minimaxRefAudioPath: String = "",
+    val minimaxRefAudioName: String = "",
     val savedVoiceClonesJson: String = "[]",
     val renderVoiceSpeed: Float = 1.0f,
     val renderVoicePitchSemitones: Float = 0f,
+    val pauseBetweenLines: Boolean = true,
+    val keepOriginalVideo: Boolean = false,
     val renderVideoCodec: String = VIDEO_CODEC_H264,
     val renderAspectRatioId: String = "original",
     val renderZoom: Float = 1.0f,
@@ -76,6 +85,8 @@ data class ApiKeySettings(
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
     val isVoxCpm2Selected: Boolean get() = voiceEngine == VOICE_ENGINE_VOXCPM2
     val isEdgeTtsSelected: Boolean get() = voiceEngine == VOICE_ENGINE_EDGE
+    val isMiniMaxSelected: Boolean get() = voiceEngine == VOICE_ENGINE_MINIMAX
+    val hasMiniMaxKey: Boolean get() = minimaxApiKey.isNotBlank()
     val preferHevc: Boolean get() = renderVideoCodec == VIDEO_CODEC_HEVC
     val savedVoiceClones: List<SavedVoiceClone> get() = SavedVoiceClone.decodeList(savedVoiceClonesJson)
 }
@@ -106,9 +117,16 @@ class SettingsRepository(private val context: Context) {
         val NORMALIZE_VOICE_LOUDNESS = booleanPreferencesKey("normalize_voice_loudness")
         val EDGE_VOICE_ID = stringPreferencesKey("edge_voice_id")
         val EDGE_PITCH_HZ = androidx.datastore.preferences.core.intPreferencesKey("edge_pitch_hz")
+        val MINIMAX_API_KEY = stringPreferencesKey("minimax_api_key")
+        val MINIMAX_MODEL = stringPreferencesKey("minimax_model")
+        val MINIMAX_VOICE_ID = stringPreferencesKey("minimax_voice_id")
+        val MINIMAX_REF_AUDIO_PATH = stringPreferencesKey("minimax_ref_audio_path")
+        val MINIMAX_REF_AUDIO_NAME = stringPreferencesKey("minimax_ref_audio_name")
         val SAVED_VOICE_CLONES_JSON = stringPreferencesKey("saved_voice_clones_json")
         val RENDER_VOICE_SPEED = floatPreferencesKey("render_voice_speed")
         val RENDER_VOICE_PITCH = floatPreferencesKey("render_voice_pitch_semitones")
+        val PAUSE_BETWEEN_LINES = booleanPreferencesKey("pause_between_lines")
+        val KEEP_ORIGINAL_VIDEO = booleanPreferencesKey("keep_original_video")
         val RENDER_VIDEO_CODEC = stringPreferencesKey("render_video_codec")
         val RENDER_ASPECT_RATIO = stringPreferencesKey("render_aspect_ratio")
         val RENDER_ZOOM = floatPreferencesKey("render_zoom")
@@ -158,9 +176,16 @@ class SettingsRepository(private val context: Context) {
             normalizeVoiceLoudness = prefs[Keys.NORMALIZE_VOICE_LOUDNESS] ?: true,
             edgeVoiceId = prefs[Keys.EDGE_VOICE_ID]?.takeIf { it.isNotBlank() } ?: EdgeTtsVoice.DEFAULT_VOICE_ID,
             edgePitchHz = (prefs[Keys.EDGE_PITCH_HZ] ?: 0).coerceIn(-30, 30),
+            minimaxApiKey = prefs[Keys.MINIMAX_API_KEY].orEmpty().trim(),
+            minimaxModel = prefs[Keys.MINIMAX_MODEL]?.takeIf { it.isNotBlank() } ?: DEFAULT_MINIMAX_MODEL,
+            minimaxVoiceId = prefs[Keys.MINIMAX_VOICE_ID].orEmpty().trim(),
+            minimaxRefAudioPath = prefs[Keys.MINIMAX_REF_AUDIO_PATH].orEmpty(),
+            minimaxRefAudioName = prefs[Keys.MINIMAX_REF_AUDIO_NAME].orEmpty(),
             savedVoiceClonesJson = prefs[Keys.SAVED_VOICE_CLONES_JSON] ?: "[]",
             renderVoiceSpeed = prefs[Keys.RENDER_VOICE_SPEED] ?: 1.0f,
             renderVoicePitchSemitones = prefs[Keys.RENDER_VOICE_PITCH] ?: 0f,
+            pauseBetweenLines = prefs[Keys.PAUSE_BETWEEN_LINES] ?: true,
+            keepOriginalVideo = prefs[Keys.KEEP_ORIGINAL_VIDEO] ?: false,
             renderVideoCodec = prefs[Keys.RENDER_VIDEO_CODEC] ?: VIDEO_CODEC_H264,
             renderAspectRatioId = prefs[Keys.RENDER_ASPECT_RATIO] ?: "original",
             renderZoom = (prefs[Keys.RENDER_ZOOM] ?: 1.0f).coerceIn(1.0f, 1.6f),
@@ -210,6 +235,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.VOICE_ENGINE] = when (engine) {
                 VOICE_ENGINE_VOXCPM2 -> VOICE_ENGINE_VOXCPM2
                 VOICE_ENGINE_EDGE -> VOICE_ENGINE_EDGE
+                VOICE_ENGINE_MINIMAX -> VOICE_ENGINE_MINIMAX
                 else -> VOICE_ENGINE_NARA
             }
         }
@@ -266,6 +292,24 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveRenderVoicePitchSemitones(semitones: Float) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RENDER_VOICE_PITCH] = semitones.coerceIn(-5f, 5f)
+        }
+    }
+
+    suspend fun savePauseBetweenLines(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PAUSE_BETWEEN_LINES] = enabled
+        }
+    }
+
+    suspend fun saveKeepOriginalVideo(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.KEEP_ORIGINAL_VIDEO] = enabled
+        }
+    }
+
     suspend fun saveVoiceClonesList(clones: List<SavedVoiceClone>) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.SAVED_VOICE_CLONES_JSON] = SavedVoiceClone.encodeList(clones)
@@ -294,6 +338,27 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.EDGE_VOICE_ID] = voiceId
             prefs[Keys.EDGE_PITCH_HZ] = pitchHz.coerceIn(-30, 30)
+        }
+    }
+
+    suspend fun saveMiniMaxConfig(apiKey: String, model: String, voiceId: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.MINIMAX_API_KEY] = apiKey.trim()
+            prefs[Keys.MINIMAX_MODEL] = model.trim().ifBlank { DEFAULT_MINIMAX_MODEL }
+            prefs[Keys.MINIMAX_VOICE_ID] = voiceId.trim()
+        }
+    }
+
+    suspend fun saveMiniMaxRefAudio(path: String, displayName: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.MINIMAX_REF_AUDIO_PATH] = path
+            prefs[Keys.MINIMAX_REF_AUDIO_NAME] = displayName
+        }
+    }
+
+    suspend fun saveMiniMaxClonedVoiceId(voiceId: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.MINIMAX_VOICE_ID] = voiceId.trim()
         }
     }
 

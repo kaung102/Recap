@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,7 +51,9 @@ import android.net.Uri
 import com.example.data.local.ApiKeySettings
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
+import com.example.data.local.TranslationStyle
 import com.example.data.local.VOICE_ENGINE_EDGE
+import com.example.data.local.VOICE_ENGINE_MINIMAX
 import com.example.data.local.VOICE_ENGINE_NARA
 import com.example.data.local.VOICE_ENGINE_VOXCPM2
 import com.example.media.VideoMetadataHelper
@@ -60,10 +64,11 @@ import com.example.ui.components.DarkStudioCard
 import com.example.ui.components.EdgeTtsSection
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
-import com.example.ui.components.SegmentedToggle
+import com.example.ui.components.MiniMaxSection
 import com.example.ui.components.StatusPill
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
+import com.example.ui.components.VoiceTimingSettingsCard
 import com.example.ui.components.VoxCpm2Section
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
@@ -103,9 +108,18 @@ fun VoiceOverScreen(
     onSelectVoxCpmConcurrency: (Int) -> Unit,
     onToggleSkipExisting: (Boolean) -> Unit,
     onToggleNormalizeLoudness: (Boolean) -> Unit,
+    onRenderSpeedChange: (Float) -> Unit = {},
+    onRenderPitchChange: (Float) -> Unit = {},
+    onTogglePauseBetweenLines: (Boolean) -> Unit = {},
+    onToggleKeepOriginalVideo: (Boolean) -> Unit = {},
     onSaveEdgeConfig: (String, Int) -> Unit,
     onTestEdgeTts: () -> Unit,
     onPreviewEdgeTts: () -> Unit,
+    onSaveMiniMaxConfig: (String, String, String) -> Unit,
+    onImportMiniMaxSampleUri: (Uri) -> Unit,
+    onClearMiniMaxSample: () -> Unit,
+    onCloneMiniMaxVoice: () -> Unit,
+    onPreviewMiniMaxVoice: () -> Unit,
     onSaveVoiceClone: (String) -> Unit,
     onApplySavedClone: (SavedVoiceClone) -> Unit,
     onDeleteSavedClone: (SavedVoiceClone) -> Unit,
@@ -118,6 +132,7 @@ fun VoiceOverScreen(
     val generatedCount = segments.count { it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() }
     val isVoxCpm2 = settings.isVoxCpm2Selected
     val isEdgeTts = settings.isEdgeTtsSelected
+    val isMiniMax = settings.isMiniMaxSelected
 
     Scaffold(
         containerColor = ObsidianBg,
@@ -152,33 +167,78 @@ fun VoiceOverScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Choose local Nara Mini, fast Microsoft Edge TTS, or VoxCPM2 Voice Clone.",
+                            text = "Choose local Nara Mini, Edge TTS, VoxCPM2, or MiniMax Voice Clone.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
                         Spacer(Modifier.height(12.dp))
-                        SegmentedToggle(
-                            options = listOf("Nara Mini", "Edge TTS", "VoxCPM2"),
-                            selectedIndex = when {
-                                isEdgeTts -> 1
-                                isVoxCpm2 -> 2
-                                else -> 0
-                            },
-                            onSelect = { idx ->
-                                onChangeVoiceEngine(
-                                    when (idx) {
-                                        1 -> VOICE_ENGINE_EDGE
-                                        2 -> VOICE_ENGINE_VOXCPM2
-                                        else -> VOICE_ENGINE_NARA
-                                    }
-                                )
-                            },
-                            testTagPrefix = "voice_engine_toggle",
+                        val engineOptions = listOf(
+                            VOICE_ENGINE_NARA to "Nara Mini",
+                            VOICE_ENGINE_EDGE to "Edge TTS",
+                            VOICE_ENGINE_VOXCPM2 to "VoxCPM2",
+                            VOICE_ENGINE_MINIMAX to "MiniMax",
                         )
+                        val activeEngine = when {
+                            isMiniMax -> VOICE_ENGINE_MINIMAX
+                            isEdgeTts -> VOICE_ENGINE_EDGE
+                            isVoxCpm2 -> VOICE_ENGINE_VOXCPM2
+                            else -> VOICE_ENGINE_NARA
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            engineOptions.forEachIndexed { idx, (engineKey, label) ->
+                                val active = activeEngine == engineKey
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (active) EmberRed else ObsidianBg,
+                                    border = BorderStroke(1.dp, if (active) EmberRed else SubtleBorder),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onChangeVoiceEngine(engineKey) }
+                                        .testTag("voice_engine_toggle_$idx"),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (active) TextPrimary else TextSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                if (isEdgeTts) {
+                if (isMiniMax) {
+                    item {
+                        MiniMaxSection(
+                            settings = settings,
+                            uiState = uiState,
+                            hasSegments = segments.isNotEmpty(),
+                            generatedCount = generatedCount,
+                            onSaveConfig = onSaveMiniMaxConfig,
+                            onImportSampleUri = onImportMiniMaxSampleUri,
+                            onClearSample = onClearMiniMaxSample,
+                            onTogglePlaySample = onTogglePlaySegment,
+                            onCloneVoice = onCloneMiniMaxVoice,
+                            onPreviewVoice = onPreviewMiniMaxVoice,
+                            onToggleSkipExisting = onToggleSkipExisting,
+                            onToggleNormalizeLoudness = onToggleNormalizeLoudness,
+                            onGenerateAll = onGenerateAll,
+                            onCancelGenerate = onCancelGenerate,
+                        )
+                    }
+                } else if (isEdgeTts) {
                     item {
                         EdgeTtsSection(
                             settings = settings,
@@ -495,6 +555,21 @@ fun VoiceOverScreen(
                         }
                     }
                 }
+                }
+
+                // Voice Speed, Pitch, Pause between lines & Keep original video (locked off for Retell)
+                item {
+                    VoiceTimingSettingsCard(
+                        speed = settings.renderVoiceSpeed,
+                        pitchSemitones = settings.renderVoicePitchSemitones,
+                        pauseBetweenLines = settings.pauseBetweenLines,
+                        keepOriginalVideo = settings.keepOriginalVideo,
+                        isRetellMode = project.translationStyle == TranslationStyle.RETELL.name,
+                        onSpeedChange = onRenderSpeedChange,
+                        onPitchChange = onRenderPitchChange,
+                        onTogglePauseBetweenLines = onTogglePauseBetweenLines,
+                        onToggleKeepOriginalVideo = onToggleKeepOriginalVideo,
+                    )
                 }
 
                 uiState.errorMessage?.let { err ->

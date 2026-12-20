@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -52,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -111,6 +113,7 @@ fun TranslationScreen(
     onRefreshModels: () -> Unit,
     onStartAutoTranslate: () -> Unit,
     onBuildManualPrompt: (Int) -> String,
+    onBuildFixWrongLinesPrompt: (List<Int>) -> String = { "" },
     onApplyManualJson: (String) -> Unit,
     onEditTranslatedText: (SegmentEntity, String) -> Unit,
     onClearMessages: () -> Unit,
@@ -142,12 +145,35 @@ fun TranslationScreen(
         ?: GeminiModelOption("auto", "Auto (အကောင်းဆုံး model ကို အလိုလို ရွေးမယ်)")
 
     val translatedCount = segments.count { it.translatedText.isNotBlank() }
-    val partSize = GeminiTranslationService.partSizeFor(style)
-    val totalParts = if (segments.isEmpty()) 1 else (segments.size + partSize - 1) / partSize
-    val safePartIndex = selectedPartIndex.coerceIn(0, totalParts - 1)
-    val partStartId = safePartIndex * partSize
-    val partEndId = ((safePartIndex + 1) * partSize - 1).coerceAtMost((segments.size - 1).coerceAtLeast(0))
-    val partLineCount = if (segments.isEmpty()) 0 else (partEndId - partStartId + 1)
+    val manualParts = remember(segments, project.durationMs) {
+        GeminiTranslationService.splitIntoManualParts(segments, project.durationMs)
+    }
+    val partProblemIds = remember(manualParts, targetLang) {
+        manualParts.map { part ->
+            GeminiTranslationService.findProblemSegmentIndices(part.segments, part.startOffset, targetLang)
+        }
+    }
+    val totalParts = manualParts.size.coerceAtLeast(1)
+    // Highest unlocked part index: next part unlocks only after all previous parts pass validation with 0 bad lines.
+    val unlockedUpToIndex = remember(partProblemIds) {
+        val firstBad = partProblemIds.indexOfFirst { it.isNotEmpty() }
+        if (firstBad == -1) (totalParts - 1) else firstBad
+    }
+    LaunchedEffect(unlockedUpToIndex) {
+        if (selectedPartIndex > unlockedUpToIndex) {
+            selectedPartIndex = unlockedUpToIndex
+        } else if (selectedPartIndex < unlockedUpToIndex && partProblemIds.getOrNull(selectedPartIndex)?.isEmpty() == true) {
+            selectedPartIndex = unlockedUpToIndex
+        }
+    }
+    val safePartIndex = selectedPartIndex.coerceIn(0, unlockedUpToIndex.coerceAtMost(totalParts - 1))
+    val activePart = manualParts.getOrNull(safePartIndex)
+    val partStartId = activePart?.startOffset ?: 0
+    val partEndId = activePart?.endOffsetInclusive ?: 0
+    val partLineCount = activePart?.segments?.size ?: 0
+    val activePartProblems = partProblemIds.getOrNull(safePartIndex).orEmpty()
+    val activePartHasAnyText = activePart?.segments?.any { it.translatedText.isNotBlank() } == true
+    val totalProblemCount = remember(partProblemIds) { partProblemIds.sumOf { it.size } }
 
     Scaffold(
         containerColor = ObsidianBg,
@@ -342,6 +368,16 @@ fun TranslationScreen(
                             },
                             testTagPrefix = "translation_style_toggle",
                         )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (style == TranslationStyle.TRANSLATE) {
+                                "Translate: မူရင်း ၄၀ မိနစ်ဆို ၄၀ မိနစ်ဝန်းကျင် ပြန်လိုချင်ရင် Step 4/5 မှာ Keep Original Video ဖွင့်ပါ။ မဖွင့်ရင် စကားမပြောတဲ့အခန်းတွေ ကျော်ပြီး ဇာတ်လမ်းတိုမည်။"
+                            } else {
+                                "Retell (Recap Style): ဘေးသူက တောက်လျှောက်ပြောပြတဲ့ style မလို့ Keep Original Video ကို အလိုအလျောက် ပိတ်ထားပါသည်။"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
                     }
                 }
 
@@ -374,14 +410,15 @@ fun TranslationScreen(
                                 ) {
                                     repeat(totalParts) { pIdx ->
                                         val isSelected = pIdx == safePartIndex
-                                        val pStart = pIdx * partSize
-                                        val pEnd = ((pIdx + 1) * partSize).coerceAtMost(segments.size)
-                                        val pDone = segments.subList(pStart, pEnd).all { it.translatedText.isNotBlank() }
+                                        val isLocked = pIdx > unlockedUpToIndex
+                                        val pBadCount = partProblemIds.getOrNull(pIdx)?.size ?: 0
+                                        val pDone = pBadCount == 0
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
                                             color = when {
                                                 isSelected -> EmberSoft
                                                 pDone -> SuccessGreenBg
+                                                isLocked -> CardSurface
                                                 else -> ObsidianBg
                                             },
                                             border = BorderStroke(
@@ -395,7 +432,7 @@ fun TranslationScreen(
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(12.dp))
-                                                .clickable {
+                                                .clickable(enabled = !isLocked) {
                                                     selectedPartIndex = pIdx
                                                     copiedNotice = false
                                                 }
@@ -406,12 +443,18 @@ fun TranslationScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                if (pDone) {
-                                                    Icon(
+                                                when {
+                                                    pDone -> Icon(
                                                         imageVector = Icons.Rounded.Check,
                                                         contentDescription = "Part completed",
                                                         tint = SuccessGreen,
                                                         modifier = Modifier.size(16.dp),
+                                                    )
+                                                    isLocked -> Icon(
+                                                        imageVector = Icons.Rounded.Lock,
+                                                        contentDescription = "Complete previous part first",
+                                                        tint = TextMuted,
+                                                        modifier = Modifier.size(14.dp),
                                                     )
                                                 }
                                                 Text(
@@ -420,6 +463,7 @@ fun TranslationScreen(
                                                     color = when {
                                                         isSelected -> TextPrimary
                                                         pDone -> SuccessGreen
+                                                        isLocked -> TextMuted
                                                         else -> TextSecondary
                                                     },
                                                 )
@@ -436,6 +480,41 @@ fun TranslationScreen(
                                     )
                                 }
                             }
+
+                            if (activePartHasAnyText && activePartProblems.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                val sampleIds = activePartProblems.take(8).joinToString(", ") { "#$it" } +
+                                    if (activePartProblems.size > 8) "..." else ""
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = EmberSoft,
+                                    border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.55f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "Part ${safePartIndex + 1} မှာ မပြည့်သေး / မြန်မာစာမဟုတ်တဲ့ စာကြောင်း ${activePartProblems.size} ခု တွေ့ပါတယ် ($sampleIds)။ အောက်ကခလုတ်နဲ့ မှားတဲ့စာကြောင်းတွေပဲ ပြန် copy လုပ်ပြီး ပြင်ထည့်မှ နောက် Part ပွင့်ပါမည်။",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextPrimary,
+                                        )
+                                        EmberGradientButton(
+                                            text = "Copy Wrong Lines Prompt (${activePartProblems.size} lines)",
+                                            icon = Icons.Rounded.ContentCopy,
+                                            onClick = {
+                                                val prompt = onBuildFixWrongLinesPrompt(activePartProblems)
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("Fix Wrong Lines Prompt", prompt))
+                                                copiedNotice = true
+                                            },
+                                            testTag = "copy_wrong_lines_button",
+                                        )
+                                    }
+                                }
+                            }
+
                             Spacer(Modifier.height(10.dp))
                             EmberGradientButton(
                                 text = when {
@@ -477,7 +556,11 @@ fun TranslationScreen(
                             EmberGradientButton(
                                 text = "Apply Translated JSON",
                                 enabled = manualJsonInput.isNotBlank(),
-                                onClick = { onApplyManualJson(manualJsonInput) },
+                                onClick = {
+                                    val raw = manualJsonInput
+                                    manualJsonInput = ""
+                                    onApplyManualJson(raw)
+                                },
                                 testTag = "apply_manual_json_button",
                             )
                         }
@@ -510,7 +593,12 @@ fun TranslationScreen(
                             )
                         } else {
                             EmberGradientButton(
-                                text = if (translatedCount > 0) "Re-translate" else "Translate with Gemini",
+                                text = when {
+                                    translatedCount > 0 && totalProblemCount > 0 ->
+                                        "Resume Translation ($totalProblemCount left)"
+                                    translatedCount > 0 -> "Re-translate"
+                                    else -> "Translate with Gemini"
+                                },
                                 onClick = onStartAutoTranslate,
                                 testTag = "translate_cta_button",
                             )

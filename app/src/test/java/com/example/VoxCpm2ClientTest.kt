@@ -17,10 +17,18 @@ import org.robolectric.annotation.Config
 class VoxCpm2ClientTest {
 
     @Test
-    fun `normalizeBaseUrl handles blank trailing slashes and missing scheme`() {
+    fun `normalizeBaseUrl handles blank trailing slashes missing scheme and HF space web URLs`() {
         assertEquals(DEFAULT_VOXCPM2_SERVER_URL, VoxCpm2Client.normalizeBaseUrl(""))
         assertEquals("https://my-space.hf.space", VoxCpm2Client.normalizeBaseUrl("https://my-space.hf.space///"))
         assertEquals("https://my-space.hf.space", VoxCpm2Client.normalizeBaseUrl("my-space.hf.space/"))
+        assertEquals(
+            "https://mrbran-azm-voxcpm2-server.hf.space",
+            VoxCpm2Client.normalizeBaseUrl("https://huggingface.co/spaces/Mrbran/Azm-voxcpm2-server"),
+        )
+        assertEquals(
+            "https://mrbran-azm-voxcpm2-server.hf.space",
+            VoxCpm2Client.normalizeBaseUrl("https://huggingface.co/spaces/Mrbran/Azm-voxcpm2-server/tree/main"),
+        )
     }
 
     @Test

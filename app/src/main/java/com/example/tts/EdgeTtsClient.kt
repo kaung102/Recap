@@ -140,10 +140,21 @@ class EdgeTtsClient {
         val err = result.exceptionOrNull()
         if (allowSkewRetry && err is ClockSkewException && err.serverDateHeader != null) {
             adjustClockSkew(err.serverDateHeader)
-            return runWebSocketOnce(request).getOrThrow()
+            val retryResult = runWebSocketOnce(request)
+            if (retryResult.isSuccess) return retryResult.getOrThrow()
+            val retryErr = retryResult.exceptionOrNull()
+            if (retryErr is ClockSkewException) {
+                throw EdgeTtsHandshakeRejectedException(HTTP_403_EXPLANATION)
+            }
+            throw retryErr ?: IllegalStateException("Microsoft Edge TTS failed.")
+        }
+        if (err is ClockSkewException) {
+            throw EdgeTtsHandshakeRejectedException(HTTP_403_EXPLANATION)
         }
         throw err ?: IllegalStateException("Microsoft Edge TTS failed.")
     }
+
+    class EdgeTtsHandshakeRejectedException(message: String) : IllegalStateException(message)
 
     private class ClockSkewException(
         message: String,
@@ -233,12 +244,15 @@ class EdgeTtsClient {
                         if (finished.compareAndSet(false, true)) {
                             val code = response?.code
                             val dateHeader = response?.header("Date")
-                            val ex = if (code == 403 && !dateHeader.isNullOrBlank()) {
-                                ClockSkewException("Edge TTS HTTP 403 (retrying with server clock)", dateHeader)
-                            } else if (code != null) {
-                                IllegalStateException("Edge TTS connection failed (HTTP $code): ${t.localizedMessage ?: "forbidden"}")
-                            } else {
-                                IllegalStateException("Edge TTS network error: ${t.localizedMessage ?: "connection failed"}")
+                            val ex = when {
+                                code == 403 && !dateHeader.isNullOrBlank() ->
+                                    ClockSkewException(HTTP_403_EXPLANATION, dateHeader)
+                                code == 403 ->
+                                    EdgeTtsHandshakeRejectedException(HTTP_403_EXPLANATION)
+                                code != null ->
+                                    IllegalStateException("Edge TTS connection failed (HTTP $code): ${t.localizedMessage ?: "forbidden"}")
+                                else ->
+                                    IllegalStateException("Edge TTS network error: ${t.localizedMessage ?: "connection failed"}")
                             }
                             if (cont.isActive) {
                                 cont.resume(Result.failure(ex))
@@ -266,106 +280,106 @@ class EdgeTtsClient {
         clockSkewSeconds = serverSec - localSec
     }
 
-    private fun decodeAudioToPcmWav(inputAudio: File, outputWav: File) {
-        val extractor = MediaExtractor()
-        var codec: MediaCodec? = null
-        try {
-            extractor.setDataSource(inputAudio.absolutePath)
-            var audioTrackIndex = -1
-            var inputFormat: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("audio/")) {
-                    audioTrackIndex = i
-                    inputFormat = fmt
-                    break
-                }
-            }
-            if (audioTrackIndex < 0 || inputFormat == null) {
-                error("No audio track found in Edge TTS MP3 response.")
-            }
-            extractor.selectTrack(audioTrackIndex)
-            val mime = inputFormat.getString(MediaFormat.KEY_MIME)!!
-            var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 } ?: 24_000
-            var channels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
-
-            codec = MediaCodec.createDecoderByType(mime).apply {
-                configure(inputFormat, null, null, 0)
-                start()
-            }
-
-            RandomAccessFile(outputWav, "rw").use { raf ->
-                raf.setLength(0L)
-                raf.write(ByteArray(44)) // Placeholder WAV header
-
-                val bufferInfo = MediaCodec.BufferInfo()
-                var sawInputEos = false
-                var sawOutputEos = false
-                var totalPcmBytes = 0L
-
-                while (!sawOutputEos) {
-                    if (!sawInputEos) {
-                        val inIdx = codec.dequeueInputBuffer(10_000L)
-                        if (inIdx >= 0) {
-                            val inBuf = codec.getInputBuffer(inIdx)!!
-                            val sampleSize = extractor.readSampleData(inBuf, 0)
-                            if (sampleSize < 0) {
-                                codec.queueInputBuffer(
-                                    inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                )
-                                sawInputEos = true
-                            } else {
-                                codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
-                                extractor.advance()
-                            }
-                        }
-                    }
-
-                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
-                    when {
-                        outIdx >= 0 -> {
-                            val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null && bufferInfo.size > 0) {
-                                outBuf.position(bufferInfo.offset)
-                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                val chunk = ByteArray(bufferInfo.size)
-                                outBuf.get(chunk)
-                                raf.write(chunk)
-                                totalPcmBytes += chunk.size
-                            }
-                            codec.releaseOutputBuffer(outIdx, false)
-                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                sawOutputEos = true
-                            }
-                        }
-                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            val outFmt = codec.outputFormat
-                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                                sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 } ?: sampleRate
-                            }
-                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                                channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
-                            }
-                        }
-                    }
-                }
-
-                AudioLoudnessNormalizer.writePcm16WavHeader(
-                    raf = raf,
-                    sampleRate = sampleRate,
-                    channels = channels,
-                    dataBytes = totalPcmBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                )
-            }
-        } finally {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            runCatching { extractor.release() }
-        }
-    }
-
     companion object {
+        internal fun decodeAudioToPcmWav(inputAudio: File, outputWav: File) {
+            val extractor = MediaExtractor()
+            var codec: MediaCodec? = null
+            try {
+                extractor.setDataSource(inputAudio.absolutePath)
+                var audioTrackIndex = -1
+                var inputFormat: MediaFormat? = null
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("audio/")) {
+                        audioTrackIndex = i
+                        inputFormat = fmt
+                        break
+                    }
+                }
+                if (audioTrackIndex < 0 || inputFormat == null) {
+                    error("No audio track found in MP3 response.")
+                }
+                extractor.selectTrack(audioTrackIndex)
+                val mime = inputFormat.getString(MediaFormat.KEY_MIME)!!
+                var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 } ?: 24_000
+                var channels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+
+                codec = MediaCodec.createDecoderByType(mime).apply {
+                    configure(inputFormat, null, null, 0)
+                    start()
+                }
+
+                RandomAccessFile(outputWav, "rw").use { raf ->
+                    raf.setLength(0L)
+                    raf.write(ByteArray(44))
+
+                    val bufferInfo = MediaCodec.BufferInfo()
+                    var sawInputEos = false
+                    var sawOutputEos = false
+                    var totalPcmBytes = 0L
+
+                    while (!sawOutputEos) {
+                        if (!sawInputEos) {
+                            val inIdx = codec.dequeueInputBuffer(10_000L)
+                            if (inIdx >= 0) {
+                                val inBuf = codec.getInputBuffer(inIdx)!!
+                                val sampleSize = extractor.readSampleData(inBuf, 0)
+                                if (sampleSize < 0) {
+                                    codec.queueInputBuffer(
+                                        inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                    )
+                                    sawInputEos = true
+                                } else {
+                                    codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                    extractor.advance()
+                                }
+                            }
+                        }
+
+                        val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                        when {
+                            outIdx >= 0 -> {
+                                val outBuf = codec.getOutputBuffer(outIdx)
+                                if (outBuf != null && bufferInfo.size > 0) {
+                                    outBuf.position(bufferInfo.offset)
+                                    outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                                    val chunk = ByteArray(bufferInfo.size)
+                                    outBuf.get(chunk)
+                                    raf.write(chunk)
+                                    totalPcmBytes += chunk.size
+                                }
+                                codec.releaseOutputBuffer(outIdx, false)
+                                if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                    sawOutputEos = true
+                                }
+                            }
+                            outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                val outFmt = codec.outputFormat
+                                if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                    sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).takeIf { it > 0 } ?: sampleRate
+                                }
+                                if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                    channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                                }
+                            }
+                        }
+                    }
+
+                    AudioLoudnessNormalizer.writePcm16WavHeader(
+                        raf = raf,
+                        sampleRate = sampleRate,
+                        channels = channels,
+                        dataBytes = totalPcmBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    )
+                }
+            } finally {
+                runCatching { codec?.stop() }
+                runCatching { codec?.release() }
+                runCatching { extractor.release() }
+            }
+        }
+
         const val TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
         const val CHROMIUM_FULL_VERSION = "143.0.3650.75"
         const val SEC_MS_GEC_VERSION = "1-$CHROMIUM_FULL_VERSION"
@@ -373,6 +387,9 @@ class EdgeTtsClient {
         const val EDGE_ORIGIN = "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold"
         const val EDGE_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
+
+        const val HTTP_403_EXPLANATION =
+            "Edge TTS (HTTP 403): Microsoft က Sec-MS-GEC v2 လုံခြုံရေးစနစ်သစ် ပြောင်းလိုက်သဖြင့် တိုက်ရိုက်ချိတ်ဆက်မှု ပိတ်ထားပါသည်။ Nara (Offline) သို့မဟုတ် VoxCPM2 ကို ပြောင်းသုံးပေးပါ။"
 
         private const val WIN_EPOCH_SECONDS = 11644473600L
         private const val S_TO_NS = 10_000_000.0

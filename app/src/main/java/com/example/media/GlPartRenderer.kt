@@ -308,6 +308,7 @@ class GlPartRenderer(private val context: Context) {
         var muxerTrack = -1
         var muxerStarted = false
         var frameCount = 0
+        var firstPtsUs = -1L
         var lastPtsUs = -1L
 
         try {
@@ -464,6 +465,7 @@ class GlPartRenderer(private val context: Context) {
                                     } else {
                                         rawPtsUs
                                     }
+                                    if (firstPtsUs < 0L) firstPtsUs = monotonicPtsUs
                                     lastPtsUs = monotonicPtsUs
 
                                     val localTimeSec = monotonicPtsUs / 1_000_000f
@@ -524,7 +526,12 @@ class GlPartRenderer(private val context: Context) {
                 error("GlPartRenderer produced 0 frames for clip ${videoStartMs}ms-${videoEndMs}ms")
             }
 
-            val finalDurationUs = (lastPtsUs + (1_000_000L / targetFps)).coerceAtLeast(100_000L)
+            val spanUs = if (firstPtsUs >= 0L && lastPtsUs >= firstPtsUs) {
+                lastPtsUs - firstPtsUs
+            } else {
+                lastPtsUs.coerceAtLeast(0L)
+            }
+            val finalDurationUs = (spanUs + (1_000_000L / targetFps)).coerceAtLeast(100_000L)
             return GlPartResult(
                 outputFile = outputPartFile,
                 width = outputDims.width,
