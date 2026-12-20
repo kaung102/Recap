@@ -120,9 +120,9 @@ class TranslationLongVideoAndManualTest {
 
     @Test
     fun autoTranslationBatchSizes_stayFastAndResponsive() {
-        assertTrue(GeminiTranslationService.DEFAULT_RETELL_PART_SIZE <= 100)
-        assertTrue(GeminiTranslationService.DEFAULT_TRANSLATE_PART_SIZE <= 100)
-        assertTrue(GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE <= 50)
+        assertEquals(240, GeminiTranslationService.DEFAULT_RETELL_PART_SIZE)
+        assertEquals(240, GeminiTranslationService.DEFAULT_TRANSLATE_PART_SIZE)
+        assertEquals(120, GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE)
     }
 
     @Test

@@ -185,7 +185,7 @@ fun TranslationScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "Step 3 · Translation",
+                title = "အဆင့် ၃ · ဘာသာပြန်",
                 onBack = onBack,
                 actions = {
                     IconButton(
@@ -218,7 +218,7 @@ fun TranslationScreen(
                 // Top Download SRT button (matching Screenshot 2)
                 item {
                     EmberGradientButton(
-                        text = "Download SRT",
+                        text = "SRT ဖိုင် ဒေါင်းလုဒ်ဆွဲရန်",
                         icon = Icons.Rounded.Download,
                         enabled = segments.isNotEmpty(),
                         onClick = {
@@ -233,13 +233,13 @@ fun TranslationScreen(
                 item {
                     DarkStudioCard {
                         Text(
-                            text = "Target language",
+                            text = "ဘာသာပြန်မည့် ဘာသာစကား",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         Spacer(Modifier.height(12.dp))
                         SegmentedToggle(
-                            options = listOf("Myanmar", "Thai"),
+                            options = listOf("မြန်မာ", "ထိုင်း"),
                             selectedIndex = if (targetLang == TargetLanguage.MYANMAR) 0 else 1,
                             onSelect = { idx ->
                                 onUpdateTargetLanguage(
@@ -255,13 +255,13 @@ fun TranslationScreen(
                 item {
                     DarkStudioCard {
                         Text(
-                            text = "Mode",
+                            text = "ဘာသာပြန်နည်း",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Auto translates with your API key. Manual: copy the prompt, translate elsewhere, paste the JSON back.",
+                            text = "Auto: API Key ဖြင့် အလိုအလျောက် ဘာသာပြန်မည်။ Manual: prompt ကို copy ယူ၊ တခြားနေရာမှာ ဘာသာပြန်ပြီး JSON ပြန်ထည့်ပါ။",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
@@ -353,13 +353,13 @@ fun TranslationScreen(
                     item {
                         DarkStudioCard {
                             Text(
-                                text = "Style",
+                                text = "ပုံစံ (Style)",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Same prompts as Manual copy.",
+                                text = "Manual copy နဲ့ အတူတူဖြစ်တဲ့ prompt ကို သုံးပါသည်။",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
@@ -393,7 +393,7 @@ fun TranslationScreen(
                     item {
                         DarkStudioCard {
                             Text(
-                                text = "Manual import",
+                                text = "Manual ထည့်ရန်",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
@@ -401,13 +401,13 @@ fun TranslationScreen(
                             Spacer(Modifier.height(4.dp))
                             val partSizeSummary = manualParts.joinToString("/") { it.segments.size.toString() }
                             Text(
-                                text = "Lines ${segments.size} - $totalParts ${if (totalParts == 1) "part" else "parts"} ($partSizeSummary)",
+                                text = "စာကြောင်း ${segments.size} - အပိုင်း $totalParts ပိုင်း ($partSizeSummary)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Copy the prompt, translate it anywhere, paste the JSON result back.",
+                                text = "Prompt ကို Copy ယူ၊ တခြားနေရာမှာ ဘာသာပြန်ပြီး JSON ရလဒ်ကို အောက်မှာ ပြန်ထည့်ပါ။",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
@@ -493,7 +493,7 @@ fun TranslationScreen(
                                                 .heightIn(min = 48.dp)
                                                 .testTag("recopy_part_${part.partNumber}_button"),
                                         ) {
-                                            Text("Re-copy", color = TextSecondary, style = MaterialTheme.typography.labelLarge)
+                                            Text("ပြန် Copy", color = TextSecondary, style = MaterialTheme.typography.labelLarge)
                                         }
                                         TextButton(
                                             onClick = {
@@ -505,7 +505,7 @@ fun TranslationScreen(
                                                 .heightIn(min = 48.dp)
                                                 .testTag("delete_part_${part.partNumber}_button"),
                                         ) {
-                                            Text("Delete", color = ErrorCrimson, style = MaterialTheme.typography.labelLarge)
+                                            Text("ဖျက်မည်", color = ErrorCrimson, style = MaterialTheme.typography.labelLarge)
                                         }
                                     }
                                 }
@@ -588,7 +588,7 @@ fun TranslationScreen(
                             OutlinedTextField(
                                 value = manualJsonInput,
                                 onValueChange = { manualJsonInput = it },
-                                label = { Text("Paste JSON here", color = WarningAmber.copy(alpha = 0.85f)) },
+                                label = { Text("JSON ကို ဒီမှာ paste လုပ်ပါ", color = WarningAmber.copy(alpha = 0.85f)) },
                                 placeholder = { Text("{\"translations\": [{\"id\": 0, \"text\": \"...\"}]}", color = TextMuted) },
                                 minLines = 4,
                                 maxLines = 8,
@@ -607,7 +607,7 @@ fun TranslationScreen(
                             )
                             Spacer(Modifier.height(12.dp))
                             EmberGradientButton(
-                                text = "Import JSON",
+                                text = "JSON ထည့်သွင်းရန်",
                                 enabled = manualJsonInput.isNotBlank(),
                                 onClick = {
                                     val raw = manualJsonInput
@@ -622,7 +622,7 @@ fun TranslationScreen(
                             if (uiState.lastManualImportCount != null) {
                                 Spacer(Modifier.height(14.dp))
                                 Text(
-                                    text = "Imported ${uiState.lastManualImportCount} lines",
+                                    text = "${uiState.lastManualImportCount} ကြောင်း ထည့်သွင်းပြီးပါပြီ",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                 )
@@ -675,7 +675,7 @@ fun TranslationScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = uiState.progressText.ifBlank { "Translating with Gemini..." },
+                                        text = uiState.progressText.ifBlank { "Gemini ဖြင့် ဘာသာပြန်နေပါသည်..." },
                                         style = MaterialTheme.typography.titleMedium,
                                         color = TextPrimary,
                                         modifier = Modifier.weight(1f),
@@ -686,7 +686,7 @@ fun TranslationScreen(
                                             .heightIn(min = 48.dp)
                                             .testTag("cancel_auto_translate_button"),
                                     ) {
-                                        Text("Stop", color = ErrorCrimson, style = MaterialTheme.typography.labelLarge)
+                                        Text("ရပ်မည်", color = ErrorCrimson, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                                 Spacer(Modifier.height(8.dp))
@@ -701,7 +701,7 @@ fun TranslationScreen(
                             }
                         } else if (!hasGeminiKey) {
                             EmberGradientButton(
-                                text = "Enter GEMINI_API_KEY in Settings",
+                                text = "Settings တွင် GEMINI_API_KEY ထည့်ရန်",
                                 icon = Icons.Rounded.Settings,
                                 onClick = onOpenSettings,
                                 testTag = "open_settings_from_translation",
@@ -711,9 +711,9 @@ fun TranslationScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 EmberGradientButton(
                                     text = when {
-                                        hasPartial -> "Resume Translation ($translatedCount/${segments.size} · $totalProblemCount left)"
-                                        translatedCount > 0 -> "Re-translate"
-                                        else -> "Translate with Gemini"
+                                        hasPartial -> "ဆက်ဘာသာပြန်ရန် ($translatedCount/${segments.size} · $totalProblemCount ကျန်)"
+                                        translatedCount > 0 -> "ပြန်လည်ဘာသာပြန်ရန်"
+                                        else -> "Gemini ဖြင့် ဘာသာပြန်ရန်"
                                     },
                                     onClick = onStartAutoTranslate,
                                     testTag = "translate_cta_button",
@@ -765,16 +765,16 @@ fun TranslationScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             if (project.step3Status == StepStatus.COMPLETED.name || translatedCount == segments.size && segments.isNotEmpty()) {
-                                SuccessStatusPill("Completed")
+                                SuccessStatusPill("ပြီးပါပြီ")
                             } else {
                                 Text(
-                                    text = "$translatedCount / ${segments.size} translated",
+                                    text = "$translatedCount / ${segments.size} ဘာသာပြန်ပြီး",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = TextSecondary,
                                 )
                             }
                             Text(
-                                text = "${segments.size} segments",
+                                text = "စာကြောင်း ${segments.size} ကြောင်း",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
@@ -847,7 +847,7 @@ fun TranslationScreen(
         AlertDialog(
             onDismissRequest = { editingSegment = null },
             containerColor = CardSurfaceElevated,
-            title = { Text("Edit Translation", color = TextPrimary) },
+            title = { Text("ဘာသာပြန် ပြင်ဆင်ရန်", color = TextPrimary) },
             text = {
                 OutlinedTextField(
                     value = editedTranslation,
@@ -869,12 +869,12 @@ fun TranslationScreen(
                         editingSegment = null
                     }
                 ) {
-                    Text("Save", color = EmberRed, fontWeight = FontWeight.SemiBold)
+                    Text("သိမ်းမည်", color = EmberRed, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { editingSegment = null }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("ပယ်ဖျက်", color = TextSecondary)
                 }
             },
         )
@@ -908,13 +908,13 @@ private fun SelectGeminiModelDialog(
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Text(
-                    text = "Select model",
+                    text = "Model ရွေးရန်",
                     style = MaterialTheme.typography.headlineSmall,
                     color = TextPrimary,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "${models.size} models available",
+                    text = "Model ${models.size} ခု ရနိုင်သည်",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
@@ -922,7 +922,7 @@ private fun SelectGeminiModelDialog(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search models", color = TextMuted) },
+                    placeholder = { Text("Model ရှာရန်", color = TextMuted) },
                     leadingIcon = {
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted)
                     },

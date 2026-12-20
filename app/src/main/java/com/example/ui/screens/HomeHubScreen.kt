@@ -125,7 +125,7 @@ fun HomeHubScreen(
                         color = TextPrimary,
                     )
                     Text(
-                        text = "Local AI Dubbing & Video Toolkit",
+                        text = "မြန်မာ AI အသံသွင်းနှင့် ဗီဒီယိုတည်းဖြတ်ကိရိယာ",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
@@ -136,7 +136,7 @@ fun HomeHubScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.History,
-                        contentDescription = "Project History",
+                        contentDescription = "မှတ်တမ်း",
                         tint = TextPrimary,
                     )
                 }
@@ -146,7 +146,7 @@ fun HomeHubScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "API Keys & Settings",
+                        contentDescription = "ဆက်တင်များ",
                         tint = TextPrimary,
                     )
                 }
@@ -177,7 +177,7 @@ fun HomeHubScreen(
                         ) {
                             FabMenuItem(
                                 icon = Icons.Rounded.History,
-                                label = "History ($projectCount)",
+                                label = "မှတ်တမ်း ($projectCount)",
                                 onClick = {
                                     fabExpanded = false
                                     onOpenHistory()
@@ -186,7 +186,7 @@ fun HomeHubScreen(
                             )
                             FabMenuItem(
                                 icon = Icons.Rounded.Settings,
-                                label = "Settings & Keys",
+                                label = "ဆက်တင်နှင့် Keys",
                                 onClick = {
                                     fabExpanded = false
                                     onOpenSettings()
@@ -232,8 +232,8 @@ fun HomeHubScreen(
                             if (!settings.hasGeminiKey) add("Gemini")
                         }.joinToString(" & ")
                         WarningBanner(
-                            message = "$missing API key not set. Configure in Settings for Step 2 & Step 3.",
-                            actionLabel = "Keys",
+                            message = "$missing API key မထည့်ရသေးပါ။ Step 2 နဲ့ Step 3 အတွက် ဆက်တင်မှာ ထည့်ပေးပါ။",
+                            actionLabel = "ထည့်ရန်",
                             onAction = onOpenSettings,
                         )
                     }
@@ -264,12 +264,12 @@ fun HomeHubScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Nara Mini v1 + On-Device GL Render",
+                                    text = "Nara Mini v1 + ဖုန်းတွင်း GL Render",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                 )
                                 Text(
-                                    text = "Local voices • GlPartRenderer + Mp4Tools AAC muxing",
+                                    text = "အခမဲ့ မြန်မာအသံ • မြန်ဆန်သော ဗီဒီယိုထုတ်လုပ်မှု",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                 )
@@ -282,8 +282,8 @@ fun HomeHubScreen(
                 item {
                     HeroActionBanner(
                         icon = Icons.Rounded.GraphicEq,
-                        title = "Create Dubbing",
-                        subtitle = "Turn long videos into narrated recaps",
+                        title = "အသံသွင်း ဗီဒီယိုလုပ်မည်",
+                        subtitle = "ဇာတ်ကားရှည်များကို မြန်မာ Recap ပြုလုပ်ရန်",
                         onClick = onCreateDubbing,
                         testTag = "hub_create_dubbing",
                     )
@@ -293,8 +293,8 @@ fun HomeHubScreen(
                 item {
                     HeroActionBanner(
                         icon = Icons.Rounded.Download,
-                        title = "Bilibili Downloader",
-                        subtitle = "Download from Bilibili",
+                        title = "Bilibili ဒေါင်းလုဒ်",
+                        subtitle = "Bilibili ဗီဒီယိုများ ဒေါင်းလုဒ်ဆွဲရန်",
                         onClick = onOpenBilibili,
                         testTag = "hub_bilibili_downloader",
                     )
@@ -308,8 +308,8 @@ fun HomeHubScreen(
                     ) {
                         ToolGridCard(
                             icon = Icons.Rounded.ContentCut,
-                            title = "Episode Maker",
-                            subtitle = "Cut episodes",
+                            title = "အပိုင်းခွဲရန်",
+                            subtitle = "အပိုင်းလိုက် ဖြတ်ရန်",
                             isNew = false,
                             onClick = onOpenEpisodeMaker,
                             modifier = Modifier.weight(1f),
@@ -317,8 +317,8 @@ fun HomeHubScreen(
                         )
                         ToolGridCard(
                             icon = Icons.Rounded.Image,
-                            title = "Thumbnail Maker",
-                            subtitle = "Make covers",
+                            title = "Thumbnail လုပ်ရန်",
+                            subtitle = "ကာဗာပုံ ဖန်တီးရန်",
                             isNew = false,
                             onClick = onOpenThumbnailMaker,
                             modifier = Modifier.weight(1f),
@@ -335,8 +335,8 @@ fun HomeHubScreen(
                     ) {
                         ToolGridCard(
                             icon = Icons.Rounded.VideoLibrary,
-                            title = "Combine Clips",
-                            subtitle = "Join videos",
+                            title = "ဗီဒီယိုဆက်ရန်",
+                            subtitle = "ကလစ်များ ပေါင်းရန်",
                             isNew = true,
                             onClick = onOpenCombineClips,
                             modifier = Modifier.weight(1f),
@@ -344,8 +344,8 @@ fun HomeHubScreen(
                         )
                         ToolGridCard(
                             icon = Icons.Rounded.ClosedCaption,
-                            title = "Subtitle Mode",
-                            subtitle = "Burn subtitles",
+                            title = "စာတန်းထိုးရန်",
+                            subtitle = "စာတန်းသီးသန့် ထိုးရန်",
                             isNew = true,
                             onClick = onOpenSubtitleMode,
                             modifier = Modifier.weight(1f),

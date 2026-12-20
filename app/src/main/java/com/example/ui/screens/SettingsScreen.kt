@@ -118,7 +118,7 @@ fun SettingsScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "Settings & API Keys",
+                title = "ဆက်တင်နှင့် API Keys",
                 onBack = onBack,
             )
         },
@@ -142,14 +142,14 @@ fun SettingsScreen(
                             Icon(Icons.Rounded.Key, contentDescription = null, tint = EmberRed)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "API Keys (Stored Locally on Device)",
+                                text = "API Keys (စက်ထဲတွင်သာ သိမ်းထားသည်)",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Keys are persisted locally in encrypted app DataStore preferences and never leave your device except when calling AssemblyAI or Gemini.",
+                            text = "API Key များကို သင့်ဖုန်းထဲက DataStore တွင်သာ သိမ်းထားပြီး AssemblyAI သို့မဟုတ် Gemini ခေါ်ဆိုချိန်တွင်သာ အသုံးပြုပါသည်။",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
@@ -226,7 +226,7 @@ fun SettingsScreen(
                                         Spacer(Modifier.width(6.dp))
                                     }
                                     Text(
-                                        text = "Verify AssemblyAI Key",
+                                        text = "AssemblyAI Key စစ်ရန်",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = TextPrimary,
                                     )
@@ -315,7 +315,7 @@ fun SettingsScreen(
                                         Spacer(Modifier.width(6.dp))
                                     }
                                     Text(
-                                        text = "Verify Gemini Key",
+                                        text = "Gemini Key စစ်ရန်",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = TextPrimary,
                                     )
@@ -334,7 +334,7 @@ fun SettingsScreen(
                         Spacer(Modifier.height(18.dp))
 
                         EmberGradientButton(
-                            text = "Save API Keys",
+                            text = "API Keys သိမ်းရန်",
                             icon = Icons.Rounded.Save,
                             onClick = {
                                 onSaveKeys(assemblyInput, geminiInput)
@@ -358,7 +358,7 @@ fun SettingsScreen(
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SuccessGreen)
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "API keys saved locally.",
+                                        text = "API key များကို သိမ်းပြီးပါပြီ။",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = SuccessGreen,
                                     )
@@ -375,14 +375,14 @@ fun SettingsScreen(
                             Icon(Icons.Rounded.Speed, contentDescription = null, tint = EmberRed)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Voice Speed & Background Processing",
+                                text = "အသံအမြန်နှုန်းနှင့် နောက်ခံလုပ်ဆောင်မှု",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Voice clips always generate at steady 1.0x. Adjust the final speed below (or in Step 5 Render) after all clips are done.",
+                            text = "အသံဖိုင်များကို 1.0x ပုံမှန်နှုန်းဖြင့် ထုတ်ပေးပါသည်။ အသံထုတ်ပြီးမှ နောက်ဆုံးအမြန်နှုန်းကို အောက်တွင် သို့မဟုတ် အဆင့် ၅ Render တွင် ညှိနိုင်ပါသည်။",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
@@ -393,7 +393,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Final Voice Speed (After Generation)",
+                                text = "နောက်ဆုံး အသံအမြန်နှုန်း",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextPrimary,
                                 modifier = Modifier.weight(1f),
@@ -412,7 +412,7 @@ fun SettingsScreen(
                                     .heightIn(min = 48.dp)
                                     .testTag("settings_reset_voice_speed_button"),
                             ) {
-                                Text("Reset 1.00x", color = TextSecondary)
+                                Text("1.00x ပြန်ထား", color = TextSecondary)
                             }
                         }
                         Slider(
@@ -491,7 +491,7 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "Background Foreground Service is active automatically during Transcription, Translation, Voice Over & Render so jobs keep running with the screen off. Allow notification permission and disable aggressive Battery Saver if your phone pauses background apps.",
+                                text = "စာဖော်၊ ဘာသာပြန်၊ အသံသွင်းနှင့် Render လုပ်နေချိန်တွင် ဖန်သားပိတ်ထားသော်လည်း နောက်ခံမှ ဆက်လုပ်ပေးနေပါမည်။ ဖုန်းမှ အလုပ်ရပ်သွားပါက Battery Saver ကို ပိတ်ထားပါ။",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                                 modifier = Modifier.padding(12.dp),
@@ -527,7 +527,7 @@ fun SettingsScreen(
                                 )
                                 Text(
                                     text = if (installed) {
-                                        "Installed • ${VideoMetadataHelper.formatFileSize(diskSize)}"
+                                        "ထည့်သွင်းပြီး • ${VideoMetadataHelper.formatFileSize(diskSize)}"
                                     } else {
                                         voice.description
                                     },
@@ -536,7 +536,7 @@ fun SettingsScreen(
                                 )
                             }
                             if (installed) {
-                                SuccessStatusPill("Ready")
+                                SuccessStatusPill("အသင့်ဖြစ်")
                                 Spacer(Modifier.width(4.dp))
                                 IconButton(
                                     onClick = { onDeleteVoice(voice.id) },

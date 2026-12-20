@@ -309,8 +309,12 @@ fun RenderPreviewPlayer(
                                 .offset { IntOffset(leftPx, topPx) }
                                 .size(widthDp, heightDp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(Color.White.copy(alpha = (0.14f + bb.safeBlur / 100f * 0.35f)))
-                                .border(1.5.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(4.dp))
+                                .background(
+                                    Color(0xFFD8DCDF).copy(
+                                        alpha = (0.30f + bb.normalizedShaderStrength * 0.42f).coerceIn(0.30f, 0.72f)
+                                    )
+                                )
+                                .border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
                                 .then(
                                     if (!config.lockOverlays) {
                                         Modifier.pointerInput(bb) {
@@ -345,7 +349,7 @@ fun RenderPreviewPlayer(
                     }
 
                     // Draggable Photo Overlays
-                    config.photoOverlays.forEach { photo ->
+                    config.visiblePhotoOverlays.forEach { photo ->
                         val bmp = remember(photo.path) {
                             if (photo.path.isNotBlank() && File(photo.path).exists()) {
                                 runCatching { BitmapFactory.decodeFile(photo.path) }.getOrNull()
@@ -506,17 +510,30 @@ fun RenderPreviewPlayer(
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = (frameH * 0.06f).coerceAtLeast(6.dp), start = 10.dp, end = 10.dp),
                         ) {
-                            val displaySub = if (config.subtitleShortChunks && previewSubtitleText.length > 48) {
-                                previewSubtitleText.take(46) + "…"
+                            val previewChunks = remember(previewSubtitleText, config.subtitleShortChunks) {
+                                com.example.media.SubtitleChunker.buildTimedChunks(
+                                    text = previewSubtitleText,
+                                    totalDurationUs = 4_000_000L,
+                                    shortChunks = config.subtitleShortChunks,
+                                )
+                            }
+                            val displaySub = if (previewChunks.isNotEmpty()) {
+                                if (config.subtitleShortChunks && previewChunks.size > 1) {
+                                    val cycleUs = ((animTimeSec * 1_000_000f).toLong() % 4_000_000L).coerceAtLeast(0L)
+                                    previewChunks.firstOrNull { cycleUs >= it.startUs && cycleUs < it.endUs }?.text
+                                        ?: previewChunks.first().text
+                                } else {
+                                    previewChunks.first().text
+                                }
                             } else {
                                 previewSubtitleText
                             }
                             Text(
                                 text = displaySub,
-                                fontSize = subFontSp,
+                                fontSize = if (config.subtitleShortChunks) subFontSp else (subFontSp.value * 0.9f).coerceAtLeast(8f).sp,
                                 color = Color(config.subtitleColorArgb),
                                 textAlign = TextAlign.Center,
-                                maxLines = if (config.subtitleShortChunks) 2 else 3,
+                                maxLines = if (config.subtitleShortChunks) 2 else 6,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(if (subtitleShowBackdrop) Color.Black.copy(alpha = 0.72f) else Color.Transparent)

@@ -5,6 +5,7 @@ import com.example.media.BlurBoxSpec
 import com.example.media.FrameFillMode
 import com.example.media.LookFilterPreset
 import com.example.media.MirrorMode
+import com.example.media.OverlaySpec
 import com.example.media.PhotoOverlayItem
 import com.example.media.RenderPipelineMath
 import com.example.media.RenderStudioConfig
@@ -136,5 +137,36 @@ class BackgroundNotificationAndStudioTest {
             assertTrue("x out of bounds: $x", x in 0.1f..0.9f)
             assertTrue("y out of bounds: $y", y in 0.1f..0.9f)
         }
+    }
+
+    @Test
+    fun logoOverlaysRespectLogoEnabledToggle() {
+        val photos = listOf(
+            PhotoOverlayItem("p1", "/tmp/logo1.png", "logo1.png", 0.25f, 0.24f, 0.28f, 1.0f),
+            PhotoOverlayItem("p2", "/tmp/logo2.png", "logo2.png", 0.50f, 0.50f, 0.28f, 1.0f),
+        )
+
+        val disabledSpec = OverlaySpec(
+            logoPath = "/tmp/legacy_logo.png",
+            photoOverlays = photos,
+            watermark = WatermarkSpec(logoEnabled = false),
+        )
+        assertFalse(disabledSpec.hasLogo)
+        assertFalse(disabledSpec.hasLegacyLogo)
+        assertTrue(disabledSpec.effectivePhotoOverlays.isEmpty())
+
+        val enabledSpec = disabledSpec.copy(watermark = WatermarkSpec(logoEnabled = true))
+        assertTrue(enabledSpec.hasLogo)
+        assertTrue(enabledSpec.hasLegacyLogo)
+        assertEquals(2, enabledSpec.effectivePhotoOverlays.size)
+
+        val disabledConfig = RenderStudioConfig(
+            photoOverlays = photos,
+            watermark = WatermarkSpec(logoEnabled = false),
+        )
+        assertTrue(disabledConfig.visiblePhotoOverlays.isEmpty())
+
+        val enabledConfig = disabledConfig.copy(watermark = WatermarkSpec(logoEnabled = true))
+        assertEquals(2, enabledConfig.visiblePhotoOverlays.size)
     }
 }

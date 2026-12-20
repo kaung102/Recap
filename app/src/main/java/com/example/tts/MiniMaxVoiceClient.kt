@@ -266,7 +266,11 @@ class MiniMaxVoiceClient {
                 val code = br.optInt("status_code", 0)
                 if (code == 0) return@runCatching null
                 val msg = br.optString("status_msg").orEmpty().trim().ifBlank { "error $code" }
-                "$msg ($code)"
+                if (code == 1008 || msg.contains("insufficient balance", ignoreCase = true)) {
+                    "$msg ($code) — MiniMax အကောင့်ထဲမှာ balance/credit ကုန်နေပါတယ်"
+                } else {
+                    "$msg ($code)"
+                }
             }.getOrNull()
         }
 

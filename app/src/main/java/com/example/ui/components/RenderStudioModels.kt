@@ -19,16 +19,16 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 enum class RenderStudioTab(val label: String, val icon: ImageVector) {
-    RATIO("RATIO", Icons.Rounded.AspectRatio),
-    SIZE("SIZE", Icons.Rounded.PhotoSizeSelectLarge),
-    MOVE("MOVE", Icons.Rounded.OpenWith),
-    ZOOM("ZOOM", Icons.Rounded.ZoomIn),
-    FILL("FILL", Icons.Rounded.BlurOn),
-    MIRROR("MIRROR", Icons.Rounded.Flip),
-    LOOK("LOOK", Icons.Rounded.AutoFixHigh),
-    OVERLAY("OVERLAY", Icons.Rounded.Layers),
-    MUSIC("MUSIC", Icons.Rounded.MusicNote),
-    EXTRAS("EXTRAS", Icons.Rounded.Tune),
+    RATIO("အချိုး", Icons.Rounded.AspectRatio),
+    SIZE("အရွယ်", Icons.Rounded.PhotoSizeSelectLarge),
+    MOVE("ရွှေ့", Icons.Rounded.OpenWith),
+    ZOOM("ချဲ့", Icons.Rounded.ZoomIn),
+    FILL("နောက်ခံ", Icons.Rounded.BlurOn),
+    MIRROR("မှန်ပြန်", Icons.Rounded.Flip),
+    LOOK("အရောင်", Icons.Rounded.AutoFixHigh),
+    OVERLAY("ပုံ/စာ", Icons.Rounded.Layers),
+    MUSIC("တေးဂီတ", Icons.Rounded.MusicNote),
+    EXTRAS("အခြား", Icons.Rounded.Tune),
 }
 
 val STUDIO_COLOR_SWATCHES: List<Long> = listOf(

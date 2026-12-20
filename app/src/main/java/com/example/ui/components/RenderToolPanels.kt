@@ -784,32 +784,32 @@ private fun ExtrasToolPanel(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SwitchSettingRow(
-            title = "Blur box",
-            subtitle = "Drag on the preview to place it",
+            title = "မူရင်းစာဖုံး Blur ကွက်",
+            subtitle = "Preview ပေါ်မှာ ဆွဲရွှေ့ပြီး နေရာချပါ",
             checked = config.blurBox.enabled,
             onCheckedChange = { onUpdateConfig(config.copy(blurBox = config.blurBox.copy(enabled = it))) },
         )
         AnimatedVisibility(visible = config.blurBox.enabled) {
-            SliderLabeled("Blur", "${config.blurBox.safeBlur}", config.blurBox.safeBlur.toFloat(), 2f..40f) { v ->
+            SliderLabeled("Blur အား", "${config.blurBox.safeBlur}", config.blurBox.safeBlur.toFloat(), 2f..40f) { v ->
                 onUpdateConfig(config.copy(blurBox = config.blurBox.copy(blurStrength = v.roundToInt())))
             }
         }
 
         SwitchSettingRow(
-            title = "Subtitles",
-            subtitle = "Burned in, plus an SRT file",
+            title = "စာတန်းထိုး (Subtitles)",
+            subtitle = "ဗီဒီယိုထဲ ထိုးမည် + SRT ဖိုင်ထုတ်မည်",
             checked = burnSubtitles,
             onCheckedChange = onToggleBurnSubtitles,
         )
         SwitchSettingRow(
-            title = "Subtitle",
-            subtitle = if (config.subtitleShortChunks) "Short chunks" else "Whole line",
+            title = "စာတန်းပုံစံ",
+            subtitle = if (config.subtitleShortChunks) "စာတန်းအတို (Short chunks)" else "စာကြောင်းအပြည့် (Whole line)",
             checked = config.subtitleShortChunks,
             onCheckedChange = { onUpdateConfig(config.copy(subtitleShortChunks = it)) },
         )
         SwitchSettingRow(
-            title = "Auto-save SRT",
-            subtitle = "SRT saved to Downloads after render",
+            title = "SRT အလိုအလျောက်သိမ်းရန်",
+            subtitle = "Render ပြီးလျှင် Downloads ထဲ သိမ်းမည်",
             checked = config.autoSaveSrt,
             onCheckedChange = { onUpdateConfig(config.copy(autoSaveSrt = it)) },
         )
@@ -825,9 +825,9 @@ private fun ExtrasToolPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
-                Text("Watermarks", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                Text("Watermarks (စာ/လိုဂို)", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                 Text(
-                    text = if (config.watermark.textEnabled && config.watermark.text.isNotBlank()) "Text: ${config.watermark.text}" else "Off",
+                    text = if (config.watermark.textEnabled && config.watermark.text.isNotBlank()) "စာသား: ${config.watermark.text}" else "ပိတ်ထားသည်",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted,
                 )
@@ -836,14 +836,14 @@ private fun ExtrasToolPanel(
         }
 
         SwitchSettingRow(
-            title = "Lock subtitle, logo, blur",
-            subtitle = "Subtitle, logo, blur box stay put",
+            title = "စာတန်း / လိုဂို / Blur လော့ခ်ချမည်",
+            subtitle = "မတော်တဆ ရွေ့မသွားအောင် ထိန်းထားမည်",
             checked = config.lockOverlays,
             onCheckedChange = { onUpdateConfig(config.copy(lockOverlays = it)) },
         )
 
         SliderLabeled(
-            label = "Subtitle Size",
+            label = "စာတန်း အရွယ်အစား",
             valueText = "${((subtitleFontSizePx / 46f) * 100f).roundToInt()}%",
             value = subtitleFontSizePx,
             range = 28f..64f,
@@ -851,7 +851,7 @@ private fun ExtrasToolPanel(
         )
 
         Column {
-            Text("Subtitle color", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            Text("စာတန်း အရောင်", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
             Spacer(Modifier.height(6.dp))
             ColorSwatchRow(selectedArgb = config.subtitleColorArgb) { c ->
                 onUpdateConfig(config.copy(subtitleColorArgb = c))
@@ -859,8 +859,8 @@ private fun ExtrasToolPanel(
         }
 
         SwitchSettingRow(
-            title = "Subtitle background",
-            subtitle = if (subtitleShowBackdrop) "On" else "Off",
+            title = "စာတန်း နောက်ခံအမည်း",
+            subtitle = if (subtitleShowBackdrop) "ဖွင့်" else "ပိတ်",
             checked = subtitleShowBackdrop,
             onCheckedChange = onToggleSubtitleBackdrop,
         )
@@ -873,6 +873,7 @@ fun WatermarksBottomSheet(
     config: RenderStudioConfig,
     onUpdateConfig: (RenderStudioConfig) -> Unit,
     onAddOverlayPhotoUri: (Uri) -> Unit = {},
+    onReplaceLogoUri: (Uri) -> Unit = onAddOverlayPhotoUri,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -880,7 +881,7 @@ fun WatermarksBottomSheet(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
-            onAddOverlayPhotoUri(uri)
+            onReplaceLogoUri(uri)
         }
     }
     var wmTextDraft by remember { mutableStateOf(config.watermark.text) }
@@ -898,12 +899,12 @@ fun WatermarksBottomSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Watermarks", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-            Text("Burned into the video. Preview shows exactly where they land.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            Text("Watermarks (စာနှင့် လိုဂို)", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Text("ဗီဒီယိုထဲ ထည့်သွင်းပါမည်။ Preview မှာ အနေအထား တိုက်ရိုက်မြင်နိုင်သည်။", style = MaterialTheme.typography.bodySmall, color = TextMuted)
 
             SwitchSettingRow(
-                title = "Text watermark",
-                subtitle = "Moves randomly inside the video",
+                title = "စာသား Watermark",
+                subtitle = "ဗီဒီယိုထဲမှာ အလိုအလျောက် ရွေ့နေမည်",
                 checked = wm.textEnabled,
                 onCheckedChange = { onUpdateConfig(config.copy(watermark = wm.copy(textEnabled = it))) },
             )
@@ -916,7 +917,7 @@ fun WatermarksBottomSheet(
                             wmTextDraft = trimmed
                             onUpdateConfig(config.copy(watermark = wm.copy(text = trimmed)))
                         },
-                        placeholder = { Text("Channel name...") },
+                        placeholder = { Text("Channel အမည်...") },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = EmberRed,
@@ -927,24 +928,26 @@ fun WatermarksBottomSheet(
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    SliderLabeled("Opacity", "${(wm.textOpacity * 100).roundToInt()}%", wm.textOpacity, 0.15f..1.0f) {
+                    SliderLabeled("အကြည်အထူ (Opacity)", "${(wm.textOpacity * 100).roundToInt()}%", wm.textOpacity, 0.15f..1.0f) {
                         onUpdateConfig(config.copy(watermark = wm.copy(textOpacity = it)))
                     }
-                    SliderLabeled("Speed", "${(wm.speed * 100).roundToInt()}%", wm.speed, 0.05f..1.0f) {
+                    SliderLabeled("အမြန်နှုန်း", "${(wm.speed * 100).roundToInt()}%", wm.speed, 0.05f..1.0f) {
                         onUpdateConfig(config.copy(watermark = wm.copy(speed = it)))
                     }
-                    SliderLabeled("Text size", "${(wm.textSizeScale * 100).roundToInt()}%", wm.textSizeScale, 0.6f..1.8f) {
+                    SliderLabeled("စာလုံးအရွယ်", "${(wm.textSizeScale * 100).roundToInt()}%", wm.textSizeScale, 0.6f..1.8f) {
                         onUpdateConfig(config.copy(watermark = wm.copy(textSizeScale = it)))
                     }
                 }
             }
 
             SwitchSettingRow(
-                title = "Logo watermark",
+                title = "လိုဂို Watermark",
                 subtitle = if (config.photoOverlays.isEmpty()) {
-                    "Pick a logo image to drag anywhere on the video"
+                    "လိုဂိုပုံ ရွေးပြီး ကြိုက်တဲ့နေရာ ဆွဲရွှေ့နိုင်ပါသည်"
+                } else if (wm.logoEnabled) {
+                    "Preview ပေါ်မှာ ဆွဲရွှေ့နိုင်သည်၊ ပိတ်ရင် Preview/Render နှစ်ခုလုံး ပျောက်မည်"
                 } else {
-                    "Unlock overlays, then drag the logo anywhere on preview"
+                    "Preview နဲ့ Render မှာ ဖျောက်ထားသည် (${config.photoOverlays.size} ပုံ သိမ်းထား)"
                 },
                 checked = wm.logoEnabled,
                 onCheckedChange = { checked ->
@@ -968,7 +971,8 @@ fun WatermarksBottomSheet(
                         logoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
-                    },
+                    }
+                    .testTag("watermarks_replace_logo_button"),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -978,15 +982,53 @@ fun WatermarksBottomSheet(
                     Icon(Icons.Rounded.Add, contentDescription = null, tint = EmberRed, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (config.photoOverlays.isEmpty()) "Pick Logo Image" else "Add / Replace Logo Image",
+                        text = if (config.photoOverlays.isEmpty()) "လိုဂိုပုံ ရွေးရန်" else "လိုဂိုပုံ အစားထိုးရန်",
                         style = MaterialTheme.typography.labelLarge,
                         color = TextPrimary,
                     )
                 }
             }
+            if (config.photoOverlays.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = EmberSoft,
+                    border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            onUpdateConfig(
+                                config.copy(
+                                    photoOverlays = emptyList(),
+                                    watermark = wm.copy(logoEnabled = false),
+                                )
+                            )
+                        }
+                        .testTag("watermarks_remove_logo_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = EmberRed, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (config.photoOverlays.size == 1) {
+                                "လိုဂို ဖျက်ရန်"
+                            } else {
+                                "လိုဂိုအားလုံး ဖျက်ရန် (${config.photoOverlays.size})"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = EmberRed,
+                        )
+                    }
+                }
+            }
 
             Spacer(Modifier.height(6.dp))
-            EmberGradientButton(text = "Done", onClick = onDismiss)
+            EmberGradientButton(text = "ပြီးပါပြီ", onClick = onDismiss)
         }
     }
 }

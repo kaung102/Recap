@@ -121,7 +121,7 @@ fun ProjectPipelineScreen(
                             containerColor = CardSurfaceElevated,
                         ) {
                             DropdownMenuItem(
-                                text = { Text("API Keys & Settings", color = TextPrimary) },
+                                text = { Text("API Keys နှင့် ဆက်တင်များ", color = TextPrimary) },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.Settings, contentDescription = null, tint = EmberRed)
                                 },
@@ -172,9 +172,9 @@ fun ProjectPipelineScreen(
                 // Step 1: Video Import
                 PipelineStepCard(
                     stepNumber = 1,
-                    title = "Video Import",
+                    title = "ဗီဒီယို ထည့်ရန်",
                     status = StepStatus.valueOf(project.step1Status),
-                    subtitle = "${VideoMetadataHelper.formatDuration(project.durationMs)}  ${project.width} × ${project.height}  ${if (project.hasAudio) "Audio" else "No Audio"}",
+                    subtitle = "${VideoMetadataHelper.formatDuration(project.durationMs)}  ${project.width} × ${project.height}  ${if (project.hasAudio) "အသံပါ" else "အသံမပါ"}",
                     enabled = true,
                     onClick = {},
                     onLockedClick = null,
@@ -185,13 +185,13 @@ fun ProjectPipelineScreen(
                 val step2Status = StepStatus.valueOf(project.step2Status)
                 PipelineStepCard(
                     stepNumber = 2,
-                    title = "Transcription",
+                    title = "စာသားဖော်ရန် (Transcription)",
                     status = step2Status,
                     subtitle = when {
                         step2Status == StepStatus.IN_PROGRESS && transcriptionStatusText.isNotBlank() -> transcriptionStatusText
-                        step2Status == StepStatus.IN_PROGRESS -> "Extracting audio..."
-                        segmentCount > 0 -> "$segmentCount segments • AssemblyAI"
-                        else -> "AssemblyAI speech-to-text"
+                        step2Status == StepStatus.IN_PROGRESS -> "အသံထုတ်ယူနေပါသည်..."
+                        segmentCount > 0 -> "$segmentCount ကြောင်း • AssemblyAI"
+                        else -> "AssemblyAI ဖြင့် အသံမှ စာသားဖော်မည်"
                     },
                     enabled = true,
                     onClick = onOpenTranscription,
@@ -203,9 +203,9 @@ fun ProjectPipelineScreen(
                 val step3Status = StepStatus.valueOf(project.step3Status)
                 PipelineStepCard(
                     stepNumber = 3,
-                    title = "Translation",
+                    title = "ဘာသာပြန်ရန် (Translation)",
                     status = step3Status,
-                    subtitle = "${project.targetLanguage.lowercase().replaceFirstChar { it.uppercase() }} • Gemini / Manual",
+                    subtitle = "မြန်မာ • Gemini / Manual",
                     enabled = step3Status != StepStatus.LOCKED,
                     onClick = onOpenTranslation,
                     onLockedClick = {
@@ -220,9 +220,9 @@ fun ProjectPipelineScreen(
                     val voiceName = VoiceProfile.byId(project.selectedVoiceId).displayName
                     PipelineStepCard(
                         stepNumber = 4,
-                        title = "Voice Over",
+                        title = "အသံသွင်းရန် (Voice Over)",
                         status = step4Status,
-                        subtitle = "4 voices • $voiceName (Nara Mini v1 • 24 kHz)",
+                        subtitle = "$voiceName (Nara Mini / Edge / Clone)",
                         enabled = step4Status != StepStatus.LOCKED,
                         onClick = onOpenVoiceOver,
                         onLockedClick = {
@@ -236,9 +236,9 @@ fun ProjectPipelineScreen(
                 val step5Status = StepStatus.valueOf(project.step5Status)
                 PipelineStepCard(
                     stepNumber = if (isSubtitleMode) 4 else 5,
-                    title = "Render",
+                    title = "ဗီဒီယိုထုတ်ရန် (Render)",
                     status = step5Status,
-                    subtitle = if (isSubtitleMode) "Burn subtitles • Keep original audio" else "GlPartRenderer • Mp4Tools AAC mix-mux",
+                    subtitle = if (isSubtitleMode) "စာတန်းထိုး + မူရင်းအသံ ထိန်းသိမ်းမည်" else "Blur / စာတန်း / AAC အသံ ပေါင်းစပ်ထုတ်မည်",
                     enabled = step5Status != StepStatus.LOCKED,
                     onClick = onOpenRender,
                     onLockedClick = {

@@ -91,7 +91,7 @@ fun HistoryScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "History",
+                title = "မှတ်တမ်း",
                 onBack = onBack,
             )
         },
@@ -124,19 +124,19 @@ fun HistoryScreen(
                     item {
                         DarkStudioCard {
                             Text(
-                                text = "No recap projects yet",
+                                text = "ပရောဂျက် မရှိသေးပါ",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = TextPrimary,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Tap Create Dubbing to import a video and start your first recap.",
+                                text = "ဗီဒီယို အသစ်တင်ပြီး ပထမဆုံး Recap ပရောဂျက်ကို စတင်လိုက်ပါ။",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
                             Spacer(Modifier.height(16.dp))
                             EmberGradientButton(
-                                text = "Create Dubbing",
+                                text = "Dubbing အသစ်ဖန်တီးရန်",
                                 icon = Icons.Rounded.Add,
                                 onClick = onCreateNew,
                             )
@@ -161,10 +161,10 @@ fun HistoryScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             containerColor = CardSurfaceElevated,
-            title = { Text("Delete Project?", color = TextPrimary) },
+            title = { Text("ပရောဂျက် ဖျက်မလား?", color = TextPrimary) },
             text = {
                 Text(
-                    "Remove \"${proj.name}\" from History and delete its local files?",
+                    "\"${proj.name}\" နှင့် စက်ထဲက ဖိုင်များကို ဖျက်ပစ်မလား?",
                     color = TextSecondary,
                 )
             },
@@ -175,12 +175,12 @@ fun HistoryScreen(
                         pendingDelete = null
                     }
                 ) {
-                    Text("Delete", color = EmberRed, fontWeight = FontWeight.SemiBold)
+                    Text("ဖျက်မည်", color = EmberRed, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("ပယ်ဖျက်", color = TextSecondary)
                 }
             },
         )
@@ -300,10 +300,10 @@ private fun HistoryProjectCard(
                             borderColor = EmberRed.copy(alpha = 0.65f),
                         )
                     } else if (completedSteps == 5) {
-                        SuccessStatusPill("Rendered")
+                        SuccessStatusPill("ထုတ်ပြီး")
                     } else {
                         StatusPill(
-                            text = "Step $completedSteps/5",
+                            text = "အဆင့် $completedSteps/5",
                             color = WarningAmber,
                             backgroundColor = EmberSoft,
                             borderColor = EmberRed.copy(alpha = 0.4f),
@@ -316,7 +316,7 @@ private fun HistoryProjectCard(
                             border = BorderStroke(1.dp, SubtleBorder),
                         ) {
                             Text(
-                                text = "$segmentCount segs",
+                                text = "$segmentCount ကြောင်း",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),

@@ -165,7 +165,7 @@ fun RenderDoneScreen(
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 TopStudioBar(
-                    title = "Done",
+                    title = "ပြီးဆုံးပါပြီ",
                     onBack = onBack,
                 )
             },
@@ -199,7 +199,7 @@ fun RenderDoneScreen(
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
-                                text = String.format(Locale.US, "Battery peak %.1f °C", peakBatteryTempC),
+                                text = String.format(Locale.US, "ဘက်ထရီအပူချိန် %.1f °C", peakBatteryTempC),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color(0xFFFFD8A6),
                             )
@@ -235,7 +235,7 @@ fun RenderDoneScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
-                            contentDescription = "Render complete",
+                            contentDescription = "ထုတ်လုပ်ပြီးပါပြီ",
                             tint = TextPrimary,
                             modifier = Modifier.size(34.dp),
                         )
@@ -244,7 +244,7 @@ fun RenderDoneScreen(
 
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "Your video is ready",
+                    text = "ဗီဒီယို အဆင်သင့် ဖြစ်ပါပြီ",
                     fontSize = 24.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = TextPrimary,
@@ -363,7 +363,7 @@ fun RenderDoneScreen(
                         append(aspectRatioLabel)
                         append(" · ")
                         append(durationText)
-                        if (savedToGallery) append(" · Saved to Gallery")
+                        if (savedToGallery) append(" · Gallery ထဲ သိမ်းပြီး")
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
@@ -372,7 +372,7 @@ fun RenderDoneScreen(
                 if (srtSaved) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Subtitles saved to Downloads",
+                        text = "SRT စာတန်းဖိုင်ကို Downloads ထဲ သိမ်းပြီးပါပြီ",
                         style = MaterialTheme.typography.labelMedium,
                         color = TextMuted,
                         textAlign = TextAlign.Center,
@@ -383,7 +383,7 @@ fun RenderDoneScreen(
 
                 // Full-width Share button
                 EmberGradientButton(
-                    text = "Share",
+                    text = "မျှဝေရန် (Share)",
                     onClick = {
                         val uri = FileProvider.getUriForFile(
                             context,
@@ -395,7 +395,7 @@ fun RenderDoneScreen(
                             putExtra(Intent.EXTRA_STREAM, uri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        context.startActivity(Intent.createChooser(intent, "Share Video"))
+                        context.startActivity(Intent.createChooser(intent, "ဗီဒီယို မျှဝေရန်"))
                     },
                     testTag = "done_share_button",
                 )
@@ -422,7 +422,7 @@ fun RenderDoneScreen(
                     ) {
                         Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Edit again", fontWeight = FontWeight.Medium)
+                        Text("ပြန်ပြင်မည်", fontWeight = FontWeight.Medium)
                     }
 
                     OutlinedButton(
@@ -450,7 +450,7 @@ fun RenderDoneScreen(
                     ) {
                         Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Open gallery", fontWeight = FontWeight.Medium)
+                        Text("Gallery ဖွင့်ရန်", fontWeight = FontWeight.Medium)
                     }
                 }
 

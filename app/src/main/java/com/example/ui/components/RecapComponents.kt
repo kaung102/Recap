@@ -298,7 +298,7 @@ fun ErrorBanner(
         border = BorderStroke(1.dp, ErrorCrimson.copy(alpha = 0.45f)),
     ) {
         Text(
-            text = message,
+            text = com.example.util.MyanmarErrorFormatter.toBurmese(message),
             style = MaterialTheme.typography.bodyMedium,
             color = ErrorCrimson,
             modifier = Modifier.padding(14.dp),

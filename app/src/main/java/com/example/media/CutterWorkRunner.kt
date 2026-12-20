@@ -41,7 +41,11 @@ class CutterWorkRunner(private val context: Context) {
         )
 
         val subtitleTypeface = MyanmarSubtitleFont.byId(settings.burnIn.fontId).resolveTypeface(context)
-        val cachedLogoBitmap = decodeSafeLogoBitmap(settings.overlay.logoPath)
+        val cachedLogoBitmap = if (settings.overlay.hasLegacyLogo) {
+            decodeSafeLogoBitmap(settings.overlay.logoPath)
+        } else {
+            null
+        }
         val wmText = settings.overlay.effectiveWatermarkText
         val cachedWatermarkBitmap = if (settings.overlay.hasWatermark && wmText.isNotBlank()) {
             GlPartRenderer.renderWatermarkBitmap(
@@ -53,7 +57,7 @@ class CutterWorkRunner(private val context: Context) {
             null
         }
 
-        val preparedPhotos = settings.overlay.photoOverlays.mapNotNull { item ->
+        val preparedPhotos = settings.overlay.effectivePhotoOverlays.mapNotNull { item ->
             val bmp = decodeSafeLogoBitmap(item.path) ?: return@mapNotNull null
             PreparedPhotoOverlay(item, bmp)
         }
@@ -98,6 +102,11 @@ class CutterWorkRunner(private val context: Context) {
                     look = settings.look,
                     outputPartFile = partFile,
                     partGlobalStartSec = totalDurationUs / 1_000_000f,
+                    targetDurationMs = if (!slot.isOriginalGap && slot.segment.voiceAudioPath.isNotBlank()) {
+                        slot.audioDurationMs
+                    } else {
+                        0L
+                    },
                     cachedLogoBitmap = cachedLogoBitmap,
                     cachedWatermarkBitmap = cachedWatermarkBitmap,
                     preparedPhotos = preparedPhotos,

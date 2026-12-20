@@ -56,16 +56,16 @@ class RenderRepository(private val context: Context) {
         if (initialTimeline.isEmpty()) {
             error(
                 if (settings.isSubtitleMode) {
-                    "No transcript segments found. Complete Transcription in Step 2 first."
+                    "စာသားဖော်ထားတာ မရှိသေးပါ။ Step 2 Transcription ကို အရင်ပြီးအောင် လုပ်ပေးပါ။"
                 } else {
-                    "No generated voiceover audio files found. Generate Voice Over in Step 4 first."
+                    "အသံဖိုင်များ မရှိသေးပါ။ Step 4 Voice Over ကို အရင်ထုတ်ပေးပါ။"
                 }
             )
         }
 
         val sourceVideoFile = File(project.videoPath)
         if (!sourceVideoFile.exists()) {
-            error("Source video file is missing at ${project.videoPath}")
+            error("မူရင်း ဗီဒီယိုဖိုင်ကို မတွေ့တော့ပါ။ (${project.videoPath})")
         }
 
         val workDir = File(
@@ -98,15 +98,15 @@ class RenderRepository(private val context: Context) {
         }
 
         try {
-            emit(0, if (settings.isSubtitleMode) "Preparing subtitles..." else "Preparing voice...", RenderStage.AUDIO, 0)
+            emit(0, if (settings.isSubtitleMode) "စာတန်းများ ပြင်ဆင်နေပါသည်..." else "အသံဖိုင်များ ပြင်ဆင်နေပါသည်...", RenderStage.AUDIO, 0)
 
             // Quick audio pre-check pass (shown cleanly in AUDIO step)
             initialTimeline.forEachIndexed { idx, _ ->
-                if (cancelled.get()) throw InterruptedException("Render cancelled")
+                if (cancelled.get()) throw InterruptedException("Render ကို ရပ်တန့်လိုက်ပါပြီ")
                 while (paused.get() && !cancelled.get()) Thread.sleep(150L)
                 if (idx % 20 == 0 || idx == totalParts - 1) {
                     val audioPct = ((idx + 1).toFloat() / totalParts.coerceAtLeast(1) * 5f).toInt().coerceIn(0, 5)
-                    emit(audioPct, if (settings.isSubtitleMode) "Preparing subtitles..." else "Preparing voice...", RenderStage.AUDIO, idx + 1)
+                    emit(audioPct, if (settings.isSubtitleMode) "စာတန်းများ ပြင်ဆင်နေပါသည်..." else "အသံဖိုင်များ ပြင်ဆင်နေပါသည်...", RenderStage.AUDIO, idx + 1)
                 }
             }
 
@@ -121,20 +121,20 @@ class RenderRepository(private val context: Context) {
                 isPaused = paused,
             ) { completed, total, label ->
                 val pct = (5 + ((completed.toFloat() / total.coerceAtLeast(1)) * 70f)).toInt().coerceIn(5, 75)
-                emit(pct, label, RenderStage.VIDEO, completed)
+                emit(pct, "အပိုင်း $completed / $total ထုတ်နေပါသည်", RenderStage.VIDEO, completed)
             }
 
-            if (cancelled.get()) throw InterruptedException("Render cancelled")
+            if (cancelled.get()) throw InterruptedException("Render ကို ရပ်တန့်လိုက်ပါပြီ")
 
             // Stage 2: Zero-reencode MP4 part concatenation (75% - 84%)
-            emit(76, "Joining video parts...", RenderStage.SAVE, totalParts)
+            emit(76, "ဗီဒီယိုအပိုင်းများ ပေါင်းနေပါသည်...", RenderStage.SAVE, totalParts)
             val concatResult = Mp4Tools.concatVideoParts(
                 partFiles = cutterResult.partFiles,
                 outputVideoFile = concatVideoFile,
                 isCancelled = cancelled,
             ) { idx, total ->
                 val pct = (76 + ((idx.toFloat() / total.coerceAtLeast(1)) * 8f)).toInt().coerceIn(76, 84)
-                emit(pct, "Joining part $idx of $total...", RenderStage.SAVE, totalParts)
+                emit(pct, "အပိုင်း $idx / $total ပေါင်းနေပါသည်...", RenderStage.SAVE, totalParts)
             }
 
             // Lock audio & subtitle timeline to the exact microsecond PTS written into concat_video.mp4
@@ -145,7 +145,7 @@ class RenderRepository(private val context: Context) {
             )
 
             // Stage 3: Stream-mix narration + optional original audio + BGM -> AAC -> muxFinalMixed (84% - 99%)
-            emit(85, "Mixing AAC audio...", RenderStage.SAVE, totalParts)
+            emit(85, "AAC အသံ ပေါင်းစပ်နေပါသည်...", RenderStage.SAVE, totalParts)
             Mp4Tools.muxFinalMixed(
                 concatVideoFile = concatVideoFile,
                 videoDurationUs = concatResult.totalDurationUs,
@@ -156,19 +156,23 @@ class RenderRepository(private val context: Context) {
                 workDir = workDir,
                 outputMp4File = outputFile,
                 isCancelled = cancelled,
-            ) { pct, label ->
+            ) { pct, _ ->
                 val mapped = (85 + (pct * 0.14f)).toInt().coerceIn(85, 99)
-                emit(mapped, label, RenderStage.SAVE, totalParts)
+                emit(mapped, "အသံပေါင်းစပ်နေပါသည် ($pct%)...", RenderStage.SAVE, totalParts)
             }
 
             // Optional: Auto-save SRT to Downloads/RecapStudio (always on in Subtitle Mode)
             if (settings.burnIn.autoSaveSrt || settings.isSubtitleMode) {
                 runCatching {
-                    saveSrtToDownloads(context, project.name, buildSrtContent(alignedTimeline))
+                    saveSrtToDownloads(
+                        context,
+                        project.name,
+                        buildSrtContent(alignedTimeline, shortChunks = settings.burnIn.shortChunks),
+                    )
                 }
             }
 
-            emit(100, "Export complete", RenderStage.SAVE, totalParts)
+            emit(100, "ဗီဒီယို ထုတ်လုပ်ပြီးပါပြီ", RenderStage.SAVE, totalParts)
             outputFile
         } finally {
             workDir.deleteRecursively()
@@ -211,16 +215,28 @@ class RenderRepository(private val context: Context) {
             }
         }
 
-        fun buildSrtContent(timeline: List<RenderSegmentTimeline>): String = buildString {
-            timeline.forEachIndexed { idx, slot ->
+        fun buildSrtContent(
+            timeline: List<RenderSegmentTimeline>,
+            shortChunks: Boolean = false,
+        ): String = buildString {
+            var cueIndex = 1
+            timeline.forEach { slot ->
                 val text = slot.subtitleText.trim()
-                if (text.isBlank()) return@forEachIndexed
-                appendLine(idx + 1)
-                append(formatSrtTime(slot.timelineStartUs / 1000L))
-                append(" --> ")
-                appendLine(formatSrtTime(slot.timelineEndUs / 1000L))
-                appendLine(text)
-                appendLine()
+                if (text.isBlank()) return@forEach
+                val durUs = (slot.timelineEndUs - slot.timelineStartUs).coerceAtLeast(100_000L)
+                val chunks = SubtitleChunker.buildTimedChunks(
+                    text = text,
+                    totalDurationUs = durUs,
+                    shortChunks = shortChunks,
+                )
+                chunks.forEach { c ->
+                    appendLine(cueIndex++)
+                    append(formatSrtTime((slot.timelineStartUs + c.startUs) / 1000L))
+                    append(" --> ")
+                    appendLine(formatSrtTime((slot.timelineStartUs + c.endUs) / 1000L))
+                    appendLine(c.text)
+                    appendLine()
+                }
             }
         }
 

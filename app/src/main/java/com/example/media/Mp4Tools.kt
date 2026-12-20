@@ -390,6 +390,7 @@ object Mp4Tools {
                                         useSonic = useSonic,
                                         voiceSpeed = voiceSpeed,
                                         pitchFactor = pitchFactor,
+                                        trimSilence = settings.safePauseBetweenLinesMs == 0L,
                                         workDir = workDir,
                                     )
                                 }
@@ -619,6 +620,7 @@ object Mp4Tools {
         useSonic: Boolean,
         voiceSpeed: Float,
         pitchFactor: Float,
+        trimSilence: Boolean,
         workDir: File,
     ): ShortArray? {
         val rawFile = File(slot.segment.voiceAudioPath)
@@ -631,10 +633,16 @@ object Mp4Tools {
             rawFile
         }
         val wav = readWavPcm16(sourceFile) ?: return null
-        val processed = if (useSonic) {
-            applySonicTempoAndPitch(wav, voiceSpeed, pitchFactor)
+        val trimmed = if (trimSilence) {
+            trimEdgeSilence(wav.samples, wav.sampleRate, wav.channels)
         } else {
-            wav
+            wav.samples
+        }
+        val baseWav = WavPcmData(trimmed, wav.sampleRate, wav.channels)
+        val processed = if (useSonic) {
+            applySonicTempoAndPitch(baseWav, voiceSpeed, pitchFactor)
+        } else {
+            baseWav
         }
         return resampleToStereo(
             samples = processed.samples,
@@ -642,6 +650,61 @@ object Mp4Tools {
             srcChannels = processed.channels,
             dstRate = MIX_SAMPLE_RATE,
         )
+    }
+
+    /**
+     * Safely trims long dead silence at the very beginning and end of a TTS clip while
+     * keeping gentle lead-in and tail cushions so Burmese consonants are never clipped.
+     */
+    fun trimEdgeSilence(
+        samples: ShortArray,
+        sampleRate: Int,
+        channels: Int,
+        keepLeadMs: Int = 35,
+        keepTailMs: Int = 55,
+        threshold: Int = 260,
+    ): ShortArray {
+        if (samples.isEmpty() || sampleRate <= 0 || channels <= 0) return samples
+        val totalFrames = samples.size / channels
+        if (totalFrames <= sampleRate / 5) return samples
+
+        var firstActive = -1
+        for (f in 0 until totalFrames) {
+            var loud = false
+            for (c in 0 until channels) {
+                if (abs(samples[f * channels + c].toInt()) >= threshold) {
+                    loud = true
+                    break
+                }
+            }
+            if (loud) {
+                firstActive = f
+                break
+            }
+        }
+        if (firstActive < 0) return samples
+
+        var lastActive = firstActive
+        for (f in totalFrames - 1 downTo firstActive) {
+            var loud = false
+            for (c in 0 until channels) {
+                if (abs(samples[f * channels + c].toInt()) >= threshold) {
+                    loud = true
+                    break
+                }
+            }
+            if (loud) {
+                lastActive = f
+                break
+            }
+        }
+
+        val leadFrames = ((sampleRate.toLong() * keepLeadMs) / 1000L).toInt()
+        val tailFrames = ((sampleRate.toLong() * keepTailMs) / 1000L).toInt()
+        val startFrame = (firstActive - leadFrames).coerceAtLeast(0)
+        val endFrame = (lastActive + tailFrames + 1).coerceAtMost(totalFrames)
+        if (endFrame - startFrame >= totalFrames - (sampleRate / 25)) return samples
+        return samples.copyOfRange(startFrame * channels, endFrame * channels)
     }
 
     @OptIn(UnstableApi::class)

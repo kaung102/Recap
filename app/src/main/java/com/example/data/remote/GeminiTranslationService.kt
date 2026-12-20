@@ -47,9 +47,9 @@ data class ManualJsonPartFilter(
 class GeminiTranslationService {
 
     companion object {
-        const val DEFAULT_RETELL_PART_SIZE = 80
-        const val DEFAULT_TRANSLATE_PART_SIZE = 80
-        const val SUB_BATCH_FALLBACK_SIZE = 40
+        const val DEFAULT_RETELL_PART_SIZE = 240
+        const val DEFAULT_TRANSLATE_PART_SIZE = 240
+        const val SUB_BATCH_FALLBACK_SIZE = 120
         const val PREVIOUS_LINES_CONTEXT_COUNT = 5
 
         fun partSizeFor(style: TranslationStyle): Int = when (style) {
@@ -591,12 +591,20 @@ class GeminiTranslationService {
                     ) {
                         throw e
                     }
+                    val isTimeout = e is java.net.SocketTimeoutException ||
+                        msg.contains("timeout", ignoreCase = true)
+                    // On a large batch (> 120 lines), fail fast after a 60s timeout so the caller
+                    // immediately drops to 120-line sub-batches instead of waiting minutes.
+                    if (isTimeout && segments.size > SUB_BATCH_FALLBACK_SIZE) {
+                        onStatus("Timeout (60s), retrying 120-line chunks...")
+                        throw e
+                    }
                     val isTransient = msg.contains("HTTP 503") ||
                         msg.contains("HTTP 429") ||
                         msg.contains("HTTP 500") ||
                         msg.contains("HTTP 504") ||
                         msg.contains("high demand", ignoreCase = true) ||
-                        msg.contains("timeout", ignoreCase = true)
+                        isTimeout
                     if (isTransient && attempt == 0) {
                         onStatus("$modelId busy, switching...")
                         delay(1_500L)
@@ -636,7 +644,12 @@ class GeminiTranslationService {
         return ordered.take(4)
     }
 
-    private fun callGenerateContent(apiKey: String, modelId: String, prompt: String): String {
+    private fun callGenerateContent(
+        apiKey: String,
+        modelId: String,
+        prompt: String,
+        allowDisableThinking: Boolean = modelId.startsWith("gemini-2.5-flash"),
+    ): String {
         val bodyJson = JSONObject().apply {
             put(
                 "contents",
@@ -652,6 +665,10 @@ class GeminiTranslationService {
                 JSONObject().apply {
                     put("responseMimeType", "application/json")
                     put("temperature", 0.35)
+                    // Disable slow thinking tokens on Gemini 2.5 Flash/Lite so 240-line batches finish within 60s
+                    if (allowDisableThinking) {
+                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    }
                 }
             )
         }
@@ -664,6 +681,11 @@ class GeminiTranslationService {
         client.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                if (allowDisableThinking && response.code == 400 &&
+                    (raw.contains("thinking", ignoreCase = true))
+                ) {
+                    return callGenerateContent(apiKey, modelId, prompt, allowDisableThinking = false)
+                }
                 val errMsg = runCatching {
                     JSONObject(raw).optJSONObject("error")?.optString("message")
                 }.getOrNull()

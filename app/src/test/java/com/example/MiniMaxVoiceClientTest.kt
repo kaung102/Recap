@@ -39,6 +39,11 @@ class MiniMaxVoiceClientTest {
             "invalid api key (1004)",
             MiniMaxVoiceClient.parseBaseRespError("""{"base_resp":{"status_code":1004,"status_msg":"invalid api key"}}"""),
         )
+        val balanceErr = MiniMaxVoiceClient.parseBaseRespError(
+            """{"base_resp":{"status_code":1008,"status_msg":"insufficient balance"}}""",
+        )
+        assertTrue(balanceErr != null && balanceErr.contains("insufficient balance (1008)"))
+        assertTrue(balanceErr != null && balanceErr.contains("balance/credit"))
     }
 
     @Test

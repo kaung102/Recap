@@ -139,7 +139,7 @@ fun VoiceOverScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "Step 4 · Voice Over",
+                title = "အဆင့် ၄ · အသံသွင်း",
                 onBack = onBack,
             )
         },
@@ -161,13 +161,13 @@ fun VoiceOverScreen(
                 item {
                     DarkStudioCard {
                         Text(
-                            text = "Voice Engine",
+                            text = "အသံအင်ဂျင် ရွေးရန်",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Choose local Nara Mini, Edge TTS, VoxCPM2, or MiniMax Voice Clone.",
+                            text = "စက်ထဲက Nara Mini၊ Edge TTS၊ VoxCPM2 သို့မဟုတ် MiniMax Voice Clone ကို ရွေးပါ။",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
@@ -323,7 +323,7 @@ fun VoiceOverScreen(
                 // 4 Voice Profiles: Shoon, Thazin, Ko Banyar, Htet Myat
                 item {
                     Text(
-                        text = "SELECT VOICE PROFILE",
+                        text = "အသံပရိုဖိုင် ရွေးရန်",
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary,
                     )
@@ -419,7 +419,7 @@ fun VoiceOverScreen(
                             if (activeDownload != null) {
                                 val pct = (activeDownload.overallFraction * 100).toInt()
                                 Text(
-                                    text = "Downloading ${activeDownload.currentFile} (${activeDownload.fileIndex}/${activeDownload.totalFiles}) • $pct%",
+                                    text = "${activeDownload.currentFile} ဒေါင်းလုဒ်ဆွဲနေသည် (${activeDownload.fileIndex}/${activeDownload.totalFiles}) • $pct%",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = TextSecondary,
                                 )
@@ -438,9 +438,9 @@ fun VoiceOverScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    SuccessStatusPill("ONNX Ready")
+                                    SuccessStatusPill("ONNX အသင့်ဖြစ်")
                                     Text(
-                                        text = "${VideoMetadataHelper.formatFileSize(diskBytes)} • CPU Local",
+                                        text = "${VideoMetadataHelper.formatFileSize(diskBytes)} • စက်ထဲတွင်သုံး",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextMuted,
                                     )
@@ -469,7 +469,7 @@ fun VoiceOverScreen(
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = "Download ONNX Pack (${voice.id})",
+                                            text = "ONNX အသံဖိုင် ဒေါင်းရန် (${voice.id})",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = TextPrimary,
                                         )
@@ -489,19 +489,19 @@ fun VoiceOverScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Generation Speed",
+                                text = "အသံထုတ်နှုန်း",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
                             Text(
-                                text = "1.00x (Locked)",
+                                text = "1.00x (ပုံသေ)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SuccessGreen,
                             )
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "All clips generate at uniform 1.0x steady pace. Adjust final voice speed (${String.format(Locale.US, "%.2fx", settings.renderVoiceSpeed)}) after generation in Settings or Step 5 Render.",
+                            text = "စာကြောင်းအားလုံးကို 1.0x ပုံမှန်နှုန်းဖြင့် ထုတ်ပေးပါမည်။ နောက်ဆုံး အသံအမြန်နှုန်း (${String.format(Locale.US, "%.2fx", settings.renderVoiceSpeed)}) ကို အောက်တွင် သို့မဟုတ် အဆင့် ၅ Render တွင် ပြောင်းနိုင်ပါသည်။",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextMuted,
                         )
@@ -528,16 +528,16 @@ fun VoiceOverScreen(
                             )
                             Spacer(Modifier.height(12.dp))
                             EmberGradientButton(
-                                text = "Cancel Synthesis",
+                                text = "အသံထုတ်ခြင်း ရပ်ရန်",
                                 onClick = onCancelGenerate,
                                 testTag = "cancel_voice_gen_button",
                             )
                         } else {
                             EmberGradientButton(
                                 text = if (generatedCount > 0) {
-                                    "Regenerate All Voice Overs (24 kHz)"
+                                    "အသံများ အားလုံး ပြန်ထုတ်ရန် (24 kHz)"
                                 } else {
-                                    "Generate All Voice Overs (Local CPU)"
+                                    "အသံများ အားလုံး ထုတ်ရန် (စက်ထဲတွင်)"
                                 },
                                 icon = Icons.Rounded.RecordVoiceOver,
                                 enabled = selectedVoiceInstalled && segments.isNotEmpty(),
@@ -547,7 +547,7 @@ fun VoiceOverScreen(
                             if (!selectedVoiceInstalled) {
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    text = "Download the selected ONNX voice pack above to synthesize locally on your CPU.",
+                                    text = "အသံထုတ်ရန် အထက်က ရွေးထားသော ONNX အသံဖိုင်ကို အရင် ဒေါင်းလုဒ်ဆွဲပါ။",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                 )
@@ -603,12 +603,12 @@ fun VoiceOverScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Generated Audio Clips",
+                            text = "ထွက်ရှိထားသော အသံဖိုင်များ",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         Text(
-                            text = "$generatedCount / ${segments.size} ready",
+                            text = "$generatedCount / ${segments.size} အသင့်ဖြစ်",
                             style = MaterialTheme.typography.labelMedium,
                             color = TextSecondary,
                         )
@@ -644,7 +644,7 @@ fun VoiceOverScreen(
                                         StatusPill(
                                             text = String.format(
                                                 Locale.US,
-                                                "%.1fs • Video %.2fx",
+                                                "%.1fs • ဗီဒီယို %.2fx",
                                                 seg.voiceDurationMs / 1000f,
                                                 ratio
                                             ),

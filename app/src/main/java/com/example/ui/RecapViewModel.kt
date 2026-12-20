@@ -110,10 +110,10 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 enum class TranscriptionStage(val label: String) {
-    EXTRACT("Extract"),
-    PLAN("Plan"),
-    TRANSCRIBE("Transcribe"),
-    MERGE("Merge"),
+    EXTRACT("အသံထုတ်"),
+    PLAN("စီမံ"),
+    TRANSCRIBE("စာဖော်"),
+    MERGE("ပေါင်းစပ်"),
 }
 
 data class ImportUiState(
@@ -1236,16 +1236,16 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 val msg = e.localizedMessage.orEmpty()
-                val isNetwork = e is java.net.UnknownHostException ||
+                val isOffline = e is java.net.UnknownHostException ||
                     e is java.net.ConnectException ||
-                    e is java.net.SocketTimeoutException ||
                     msg.contains("Unable to resolve host", ignoreCase = true) ||
-                    msg.contains("No address associated", ignoreCase = true) ||
+                    msg.contains("No address associated", ignoreCase = true)
+                val isTimeout = e is java.net.SocketTimeoutException ||
                     msg.contains("timeout", ignoreCase = true)
                 dao.getProject(projectId)?.let { p ->
                     dao.updateProject(
                         p.copy(
-                            step3Status = if (isNetwork || latestSavedCount > 0) StepStatus.READY.name else StepStatus.ERROR.name,
+                            step3Status = if (isOffline || isTimeout || latestSavedCount > 0) StepStatus.READY.name else StepStatus.ERROR.name,
                             updatedAt = System.currentTimeMillis(),
                         )
                     )
@@ -1254,10 +1254,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isRunning = false,
                         progressText = if (latestSavedCount > 0) "Saved $latestSavedCount / $totalSegmentCount" else "",
-                        errorMessage = if (isNetwork) {
-                            "လိုင်းပြတ်သွားပါတယ် — ပြန်ချိတ်ပြီး Resume နှိပ်ရင် $latestSavedCount / $totalSegmentCount နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။"
-                        } else {
-                            msg.ifBlank { "Translation failed." }
+                        errorMessage = when {
+                            isOffline -> "လိုင်းပြတ်သွားပါတယ် — ပြန်ချိတ်ပြီး Resume နှိပ်ရင် $latestSavedCount / $totalSegmentCount နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။"
+                            isTimeout -> "Gemini တုံ့ပြန်ချိန် 60s ကျော်သွားပါတယ် — ပြန်နှိပ်ရင် $latestSavedCount / $totalSegmentCount နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။"
+                            else -> msg.ifBlank { "Translation failed." }
                         },
                     )
                 }
@@ -2671,7 +2671,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addRenderOverlayPhotoFromUri(uri: Uri) {
+    fun addRenderOverlayPhotoFromUri(uri: Uri, replaceExisting: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val dir = File(appContext.filesDir, "overlays").apply { mkdirs() }
@@ -2681,18 +2681,20 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 } ?: error("Cannot read selected image")
                 val name = resolveUriDisplayName(uri).ifBlank { "overlay.png" }
                 val current = RenderStudioConfig.fromJson(settingsRepo.getCurrentSettings().renderStudioConfigJson)
+                val offsetIndex = if (replaceExisting) 0 else current.photoOverlays.size
                 val item = PhotoOverlayItem(
                     id = "photo_${System.currentTimeMillis()}",
                     path = dest.absolutePath,
                     name = name,
-                    centerX = 0.25f + (current.photoOverlays.size * 0.08f).coerceAtMost(0.4f),
-                    centerY = 0.24f + (current.photoOverlays.size * 0.06f).coerceAtMost(0.4f),
+                    centerX = 0.25f + (offsetIndex * 0.08f).coerceAtMost(0.4f),
+                    centerY = 0.24f + (offsetIndex * 0.06f).coerceAtMost(0.4f),
                     sizeFraction = 0.28f,
                     opacity = 1.0f,
                 )
+                val nextPhotos = if (replaceExisting) listOf(item) else current.photoOverlays + item
                 settingsRepo.saveRenderStudioConfigJson(
                     current.copy(
-                        photoOverlays = current.photoOverlays + item,
+                        photoOverlays = nextPhotos,
                         watermark = current.watermark.copy(logoEnabled = true),
                         lockOverlays = false,
                     ).toJson()
@@ -2928,7 +2930,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     keepOriginalVideo = currentSettings.keepOriginalVideo &&
                         !project.isSubtitleMode() &&
                         project.translationStyle != TranslationStyle.RETELL.name,
-                    pauseBetweenLinesMs = if (currentSettings.pauseBetweenLines) 350L else 0L,
+                    pauseBetweenLinesMs = if (currentSettings.pauseBetweenLines) 180L else 0L,
                 )
 
                 renderer.renderWithSettings(

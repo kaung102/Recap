@@ -519,6 +519,9 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onAddOverlayPhotoUri = { uri ->
                         viewModel.addRenderOverlayPhotoFromUri(uri)
                     },
+                    onReplaceLogoUri = { uri ->
+                        viewModel.addRenderOverlayPhotoFromUri(uri, replaceExisting = true)
+                    },
                     onPickBgmUri = { uri -> viewModel.saveRenderBgmFromUri(uri) },
                     onClearBgm = { viewModel.clearRenderBgm() },
                     onUpdateBgmVolume = { vol -> viewModel.saveRenderBgmVolume(vol) },

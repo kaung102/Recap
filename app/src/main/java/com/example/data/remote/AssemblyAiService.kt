@@ -92,7 +92,7 @@ class AssemblyAiService {
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val errMsg = runCatching { JSONObject(raw).optString("error") }.getOrNull()
-                error("Upload failed (${response.code}): ${errMsg.orEmpty().ifBlank { raw }}")
+                error("အသံဖိုင် Upload မအောင်မြင်ပါ (${response.code}): ${errMsg.orEmpty().ifBlank { raw }}")
             }
             JSONObject(raw).getString("upload_url")
         }
@@ -121,6 +121,7 @@ class AssemblyAiService {
 
         var createdTranscriptId: String? = null
         var lastError: String? = null
+        var forceAutoDetect = false
         for (models in candidateModels) {
             val payload = JSONObject().apply {
                 put("audio_url", uploadUrl)
@@ -129,7 +130,7 @@ class AssemblyAiService {
                 if (models != null) {
                     put("speech_models", JSONArray(models))
                 }
-                if (sourceLanguage == "auto" || sourceLanguage.isBlank()) {
+                if (forceAutoDetect || sourceLanguage == "auto" || sourceLanguage.isBlank()) {
                     put("language_detection", true)
                 } else {
                     put("language_code", sourceLanguage)
@@ -149,9 +150,13 @@ class AssemblyAiService {
                 } else {
                     val errMsg = runCatching { JSONObject(raw).optString("error") }.getOrNull()
                     val cleanErr = errMsg.orEmpty().ifBlank { raw }
-                    lastError = "Transcription start failed (${response.code}): $cleanErr"
-                    // Only retry with next model list if error relates to model selection
-                    if (response.code != 400 || !cleanErr.contains("model", ignoreCase = true)) {
+                    lastError = "စာသားဖော်ခြင်း စတင်မရပါ (${response.code}): $cleanErr"
+                    val isUnsupportedLang = response.code == 400 &&
+                        (cleanErr.contains("language", ignoreCase = true) && !forceAutoDetect)
+                    val isModelIssue = response.code == 400 && cleanErr.contains("model", ignoreCase = true)
+                    if (isUnsupportedLang) {
+                        forceAutoDetect = true
+                    } else if (!isModelIssue) {
                         error(lastError!!)
                     }
                 }

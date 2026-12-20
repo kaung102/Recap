@@ -127,13 +127,16 @@ data class BlurBoxSpec(
     val top: Float = 0.76f,
     val width: Float = 0.84f,
     val height: Float = 0.14f,
-    val blurStrength: Int = 18,
+    val blurStrength: Int = 24,
 ) {
     val safeLeft: Float get() = left.coerceIn(0f, 0.90f)
     val safeTop: Float get() = top.coerceIn(0f, 0.90f)
     val safeWidth: Float get() = width.coerceIn(0.08f, 1.0f - safeLeft)
     val safeHeight: Float get() = height.coerceIn(0.05f, 1.0f - safeTop)
     val safeBlur: Int get() = blurStrength.coerceIn(0, 40)
+    /** Perceptual curve so even low slider values (e.g. 3..10) visibly frost & obscure subtitles. */
+    val normalizedShaderStrength: Float
+        get() = if (safeBlur <= 0) 0f else (0.38f + 0.62f * kotlin.math.sqrt(safeBlur / 40f)).coerceIn(0.38f, 1.0f)
 }
 
 data class WatermarkSpec(
@@ -171,7 +174,10 @@ data class OverlaySpec(
     val watermark: WatermarkSpec = WatermarkSpec(),
     val lockOverlays: Boolean = false,
 ) {
-    val hasLogo: Boolean get() = logoPath.isNotBlank() || (watermark.logoEnabled && photoOverlays.isNotEmpty())
+    val hasLegacyLogo: Boolean get() = watermark.logoEnabled && logoPath.isNotBlank()
+    val effectivePhotoOverlays: List<PhotoOverlayItem>
+        get() = if (watermark.logoEnabled) photoOverlays else emptyList()
+    val hasLogo: Boolean get() = watermark.logoEnabled && (logoPath.isNotBlank() || photoOverlays.isNotEmpty())
     val hasWatermark: Boolean get() = (watermark.textEnabled && watermark.text.isNotBlank()) || watermarkText.isNotBlank()
     val effectiveWatermarkText: String
         get() = if (watermark.textEnabled && watermark.text.isNotBlank()) watermark.text else watermarkText
@@ -233,6 +239,9 @@ data class RenderStudioConfig(
     val autoSaveSrt: Boolean = false,
     val subtitleColorArgb: Long = 0xFFFFFFFFL,
 ) {
+    val visiblePhotoOverlays: List<PhotoOverlayItem>
+        get() = if (watermark.logoEnabled) photoOverlays else emptyList()
+
     fun toJson(): String {
         val obj = JSONObject().apply {
             put("aspectRatioId", aspectRatioId)
@@ -314,7 +323,7 @@ data class RenderStudioConfig(
                         top = bbObj.optDouble("top", 0.76).toFloat(),
                         width = bbObj.optDouble("width", 0.84).toFloat(),
                         height = bbObj.optDouble("height", 0.14).toFloat(),
-                        blurStrength = bbObj.optInt("blurStrength", 18),
+                        blurStrength = bbObj.optInt("blurStrength", 24),
                     )
                 } else BlurBoxSpec()
 

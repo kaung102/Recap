@@ -68,7 +68,7 @@ fun VoiceTimingSettingsCard(
 
     DarkStudioCard {
         Text(
-            text = "Voice Timing & Timeline",
+            text = "အသံအမြန်နှုန်းနှင့် အချိန်ညှိခြင်း",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = TextPrimary,
@@ -82,7 +82,7 @@ fun VoiceTimingSettingsCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Speed",
+                text = "အမြန်",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextPrimary,
                 modifier = Modifier.width(52.dp),
@@ -127,10 +127,10 @@ fun VoiceTimingSettingsCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Pitch",
+                text = "အသံနိမ့်မြင့်",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextPrimary,
-                modifier = Modifier.width(52.dp),
+                modifier = Modifier.width(68.dp),
             )
             RoundStepButton(
                 icon = Icons.Rounded.Remove,
@@ -178,13 +178,13 @@ fun VoiceTimingSettingsCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Pause between lines",
+                    text = "စာကြောင်းကြား ခဏနားမည်",
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     color = TextPrimary,
                 )
                 Text(
-                    text = "On: natural pause · Off: no pause",
+                    text = "ဖွင့်: သဘာဝအတိုင်း ခဏနား · ပိတ်: တောက်လျှောက်ဆက်ပြော",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
@@ -216,7 +216,7 @@ fun VoiceTimingSettingsCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "Keep original video",
+                        text = "မူရင်းဗီဒီယို အခန်းများ ထိန်းမည် (KOV)",
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
                         color = TextPrimary,
@@ -224,14 +224,14 @@ fun VoiceTimingSettingsCard(
                     if (isRetellMode) {
                         Icon(
                             imageVector = Icons.Rounded.Lock,
-                            contentDescription = "Disabled in Retell mode",
+                            contentDescription = "Retell မုဒ်တွင် ပိတ်ထားသည်",
                             tint = EmberRed,
                             modifier = Modifier.size(16.dp),
                         )
                     }
                 }
                 Text(
-                    text = "Parts where nobody speaks stay as in the original video.",
+                    text = "စကားမပြောတဲ့ အခန်းတွေကို မူရင်းအတိုင်း ထားပေးပါမည်။",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
