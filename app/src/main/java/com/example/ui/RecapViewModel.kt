@@ -983,9 +983,12 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         if (translationJobs[projectId]?.isActive == true) return
         val taskKey = "translate_$projectId"
         val job = viewModelScope.launch {
+            var latestSavedCount = 0
+            var totalSegmentCount = 0
             try {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
-                val segments = dao.getSegments(projectId)
+                val segments = dao.getSegments(projectId).toMutableList()
+                totalSegmentCount = segments.size
                 if (segments.isEmpty()) error("No transcript segments to translate.")
 
                 val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
@@ -993,104 +996,141 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     error("GEMINI_API_KEY is missing. Please add it in Settings.")
                 }
 
-                val shortName = project.name.take(24)
-                RecapBackgroundService.updateTask(appContext, taskKey, "Translating: $shortName")
-                dao.updateProject(project.copy(step3Status = StepStatus.IN_PROGRESS.name))
                 val targetLang = TargetLanguage.valueOf(project.targetLanguage)
                 val style = TranslationStyle.valueOf(project.translationStyle)
                 val partSize = GeminiTranslationService.partSizeFor(style)
-                val parts = segments.chunked(partSize)
-                val totalParts = parts.size
-                var doneCount = 0
-                var storyNotesJson: String? = null
-                val recentTranslated = ArrayDeque<Triple<Int, String, String>>()
 
-                fun pushContext(id: Int, src: String, translated: String) {
-                    recentTranslated.addLast(Triple(id, src, translated))
-                    while (recentTranslated.size > GeminiTranslationService.PREVIOUS_LINES_CONTEXT_COUNT) {
-                        recentTranslated.removeFirst()
+                // Exact per-line resume: skips every already-clean line even inside a half-finished part!
+                val missingBatches = GeminiTranslationService.findContiguousMissingBatches(
+                    segments = segments,
+                    targetLanguage = targetLang,
+                    maxBatchSize = partSize,
+                )
+                val alreadyCleanCount = segments.size - missingBatches.sumOf { it.size }
+                latestSavedCount = alreadyCleanCount
+
+                if (missingBatches.isEmpty()) {
+                    dao.updateProject(
+                        project.copy(
+                            step3Status = StepStatus.COMPLETED.name,
+                            step4Status = if (project.step4Status == StepStatus.LOCKED.name) StepStatus.READY.name else project.step4Status,
+                            step5Status = if (project.isSubtitleMode() && project.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else project.step5Status,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    )
+                    updateTranslationState(projectId) {
+                        it.copy(
+                            isRunning = false,
+                            progressText = "Completed (${segments.size} segments)",
+                            infoMessage = "စာကြောင်းအားလုံး (${segments.size}) ဘာသာပြန်ပြီးသားဖြစ်ပါတယ်။",
+                        )
                     }
+                    return@launch
+                }
+
+                val shortName = project.name.take(24)
+                RecapBackgroundService.updateTask(appContext, taskKey, "Translating: $shortName")
+                dao.updateProject(project.copy(step3Status = StepStatus.IN_PROGRESS.name))
+
+                // Reload story notes persisted before an app kill or offline drop
+                var storyNotesJson: String? = settingsRepo.getProjectStoryNotes(projectId)
+                    ?: _translationStates.value[projectId]?.manualStoryNotesJson
+                val totalBatches = missingBatches.size
+                var doneCount = alreadyCleanCount
+
+                fun buildPreviousLinesBefore(firstId: Int): List<Triple<Int, String, String>> {
+                    val ctx = mutableListOf<Triple<Int, String, String>>()
+                    var idx = firstId - 1
+                    while (idx >= 0 && ctx.size < GeminiTranslationService.PREVIOUS_LINES_CONTEXT_COUNT) {
+                        val s = segments[idx]
+                        if (s.translatedText.isNotBlank()) {
+                            ctx.add(0, Triple(idx, s.sourceText, s.translatedText))
+                        }
+                        idx--
+                    }
+                    return ctx
                 }
 
                 suspend fun applyResult(
-                    chunk: List<SegmentEntity>,
-                    chunkOffset: Int,
+                    batchIds: List<Int>,
                     result: TranslationBatchResult,
                 ): Int {
                     if (!result.notesJson.isNullOrBlank()) {
                         storyNotesJson = result.notesJson
+                        settingsRepo.saveProjectStoryNotes(projectId, result.notesJson)
                     }
                     var matched = 0
-                    chunk.forEachIndexed { localIdx, seg ->
-                        val zeroId = chunkOffset + localIdx
+                    for (zeroId in batchIds) {
+                        val seg = segments[zeroId]
                         val translated = if (result.isZeroBased) {
                             result.translations[zeroId]
                         } else {
                             result.translations[zeroId + 1] ?: result.translations[zeroId]
                         }
                         if (!translated.isNullOrBlank()) {
-                            dao.updateSegment(seg.copy(translatedText = translated))
-                            pushContext(zeroId, seg.sourceText, translated)
+                            val updatedSeg = seg.copy(translatedText = translated)
+                            dao.updateSegment(updatedSeg)
+                            segments[zeroId] = updatedSeg
                             matched++
                         }
+                    }
+                    latestSavedCount = segments.count {
+                        GeminiTranslationService.isValidTargetTranslation(it.translatedText, it.sourceText, targetLang)
                     }
                     return matched
                 }
 
+                val startBanner = if (alreadyCleanCount > 0) {
+                    "Resuming from $alreadyCleanCount / ${segments.size} (Batch 1/$totalBatches)..."
+                } else {
+                    "Translating Part 1/$totalBatches (0 / ${segments.size})..."
+                }
                 updateTranslationState(projectId) {
                     it.copy(
                         isRunning = true,
-                        progressText = "Translating Part 1/$totalParts (0 / ${segments.size})...",
+                        manualStoryNotesJson = storyNotesJson ?: it.manualStoryNotesJson,
+                        progressText = startBanner,
                         errorMessage = null,
                         infoMessage = null,
                     )
                 }
 
-                var partOffset = 0
-                for ((partIdx, part) in parts.withIndex()) {
-                    val partNumber = partIdx + 1
-                    val partProblems = GeminiTranslationService.findProblemSegmentIndices(part, partOffset, targetLang)
-                    if (partProblems.isEmpty()) {
-                        // Already cleanly translated — skip to resume fast on long videos!
-                        part.forEachIndexed { localIdx, seg ->
-                            pushContext(partOffset + localIdx, seg.sourceText, seg.translatedText)
-                        }
-                        partOffset += part.size
-                        doneCount += part.size
-                        continue
-                    }
+                for ((batchIdx, batchIds) in missingBatches.withIndex()) {
+                    val batchNumber = batchIdx + 1
+                    val batchOffset = batchIds.first()
+                    val batchSegments = batchIds.map { segments[it] }
+                    val prevContext = buildPreviousLinesBefore(batchOffset)
 
                     RecapBackgroundService.updateTask(
                         appContext,
                         taskKey,
-                        "Translating $shortName • Part $partNumber/$totalParts ($doneCount/${segments.size})",
+                        "Translating $shortName • $doneCount/${segments.size} (Batch $batchNumber/$totalBatches)",
                     )
                     updateTranslationState(projectId) {
-                        it.copy(progressText = "Translating Part $partNumber/$totalParts ($doneCount / ${segments.size})...")
+                        it.copy(progressText = "Translating Part $batchNumber/$totalBatches ($doneCount / ${segments.size})...")
                     }
 
                     val failedOrIncomplete = try {
                         val result = geminiService.translateBatch(
                             apiKey = apiKey,
-                            segments = part,
-                            startIndexOffset = partOffset,
+                            segments = batchSegments,
+                            startIndexOffset = batchOffset,
                             targetLanguage = targetLang,
                             style = style,
                             selectedModelId = project.translationModel,
                             availableModels = _sharedGeminiModels.value,
-                            partNumber = partNumber,
-                            totalParts = totalParts,
-                            previousTranslatedLines = recentTranslated.toList(),
+                            partNumber = if (batchOffset > 0) batchNumber + 1 else 1,
+                            totalParts = if (batchOffset > 0) totalBatches + 1 else totalBatches,
+                            previousTranslatedLines = prevContext,
                             storyNotesJson = storyNotesJson,
                             onStatus = { status ->
                                 updateTranslationState(projectId) {
-                                    it.copy(progressText = "Translating Part $partNumber/$totalParts ($doneCount / ${segments.size}) · $status")
+                                    it.copy(progressText = "Translating Part $batchNumber/$totalBatches ($doneCount / ${segments.size}) · $status")
                                 }
                             },
                         )
-                        val matched = applyResult(part, partOffset, result)
-                        // If a large part returned less than 80% of lines, retry in smaller 60-line sub-chunks
-                        matched == 0 || (part.size > GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE && matched < (part.size * 0.8))
+                        val matched = applyResult(batchIds, result)
+                        matched == 0 || (batchIds.size > GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE && matched < (batchIds.size * 0.8))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -1101,49 +1141,62 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         ) {
                             throw e
                         }
-                        // Fallback to smaller sub-chunks only if this part is larger than fallback size
-                        if (part.size > GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE) true else throw e
+                        if (batchIds.size > GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE) true else throw e
                     }
 
                     if (failedOrIncomplete) {
-                        val subSize = GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE
-                        val subBatches = part.chunked(subSize)
-                        var subOffset = partOffset
-                        for ((subIdx, sub) in subBatches.withIndex()) {
-                            updateTranslationState(projectId) {
-                                it.copy(
-                                    progressText = "Retrying Part $partNumber/$totalParts (${subIdx + 1}/${subBatches.size}) · $doneCount / ${segments.size}..."
-                                )
+                        val subBatches = batchIds.chunked(GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE)
+                        for ((subIdx, subIds) in subBatches.withIndex()) {
+                            // Skip any sub-batch line that already came back cleanly!
+                            val stillBad = subIds.filter { idx ->
+                                !GeminiTranslationService.isValidTargetTranslation(segments[idx].translatedText, segments[idx].sourceText, targetLang)
                             }
-                            val subResult = geminiService.translateBatch(
-                                apiKey = apiKey,
-                                segments = sub,
-                                startIndexOffset = subOffset,
-                                targetLanguage = targetLang,
-                                style = style,
-                                selectedModelId = project.translationModel,
-                                availableModels = _sharedGeminiModels.value,
-                                partNumber = if (partNumber > 1 || subIdx > 0) 2 else 1,
-                                totalParts = maxOf(totalParts, 2),
-                                previousTranslatedLines = recentTranslated.toList(),
-                                storyNotesJson = storyNotesJson,
-                                onStatus = { status ->
-                                    updateTranslationState(projectId) {
-                                        it.copy(progressText = "Part $partNumber/$totalParts (${subIdx + 1}/${subBatches.size}) · $status")
-                                    }
-                                },
-                            )
-                            applyResult(sub, subOffset, subResult)
-                            subOffset += sub.size
+                            if (stillBad.isEmpty()) continue
+                            val subRuns = stillBad.fold(mutableListOf<MutableList<Int>>()) { acc, id ->
+                                if (acc.isEmpty() || id != acc.last().last() + 1) {
+                                    acc.add(mutableListOf(id))
+                                } else {
+                                    acc.last().add(id)
+                                }
+                                acc
+                            }
+                            for (runIds in subRuns) {
+                                val runOffset = runIds.first()
+                                val runSegs = runIds.map { segments[it] }
+                                val runPrev = buildPreviousLinesBefore(runOffset)
+                                updateTranslationState(projectId) {
+                                    it.copy(
+                                        progressText = "Retrying Part $batchNumber/$totalBatches (${subIdx + 1}/${subBatches.size}) · $latestSavedCount / ${segments.size}..."
+                                    )
+                                }
+                                val subResult = geminiService.translateBatch(
+                                    apiKey = apiKey,
+                                    segments = runSegs,
+                                    startIndexOffset = runOffset,
+                                    targetLanguage = targetLang,
+                                    style = style,
+                                    selectedModelId = project.translationModel,
+                                    availableModels = _sharedGeminiModels.value,
+                                    partNumber = if (runOffset > 0) 2 else 1,
+                                    totalParts = maxOf(totalBatches, 2),
+                                    previousTranslatedLines = runPrev,
+                                    storyNotesJson = storyNotesJson,
+                                    onStatus = { status ->
+                                        updateTranslationState(projectId) {
+                                            it.copy(progressText = "Part $batchNumber/$totalBatches (${subIdx + 1}/${subBatches.size}) · $status")
+                                        }
+                                    },
+                                )
+                                applyResult(runIds, subResult)
+                            }
                         }
                     }
 
-                    partOffset += part.size
-                    doneCount += part.size
+                    doneCount = latestSavedCount
                     updateTranslationState(projectId) {
                         it.copy(
                             manualStoryNotesJson = storyNotesJson ?: it.manualStoryNotesJson,
-                            progressText = "Translated $doneCount / ${segments.size} segments (Part $partNumber/$totalParts)...",
+                            progressText = "Translated $doneCount / ${segments.size} segments (Part $batchNumber/$totalBatches)...",
                         )
                     }
                 }
@@ -1162,7 +1215,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isRunning = false,
                         progressText = "Completed (${segments.size} segments)",
-                        infoMessage = "Translation completed with Gemini ($totalParts ${if (totalParts == 1) "part" else "parts"}).",
+                        infoMessage = "Translation completed with Gemini (${segments.size} segments).",
                     )
                 }
             } catch (e: CancellationException) {
@@ -1171,16 +1224,41 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         dao.updateProject(p.copy(step3Status = StepStatus.READY.name))
                     }
                 }
-                updateTranslationState(projectId) { it.copy(isRunning = false, progressText = "Cancelled") }
+                updateTranslationState(projectId) {
+                    it.copy(
+                        isRunning = false,
+                        progressText = "Saved $latestSavedCount / $totalSegmentCount",
+                        infoMessage = if (latestSavedCount > 0) {
+                            "$latestSavedCount / $totalSegmentCount နေရာအထိ သိမ်းထားပြီးပါပြီ။ Resume နှိပ်ရင် ရောက်တဲ့နေရာက ဆက်လုပ်ပေးပါမယ်။"
+                        } else null,
+                    )
+                }
                 throw e
             } catch (e: Exception) {
+                val msg = e.localizedMessage.orEmpty()
+                val isNetwork = e is java.net.UnknownHostException ||
+                    e is java.net.ConnectException ||
+                    e is java.net.SocketTimeoutException ||
+                    msg.contains("Unable to resolve host", ignoreCase = true) ||
+                    msg.contains("No address associated", ignoreCase = true) ||
+                    msg.contains("timeout", ignoreCase = true)
                 dao.getProject(projectId)?.let { p ->
-                    dao.updateProject(p.copy(step3Status = StepStatus.ERROR.name))
+                    dao.updateProject(
+                        p.copy(
+                            step3Status = if (isNetwork || latestSavedCount > 0) StepStatus.READY.name else StepStatus.ERROR.name,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    )
                 }
                 updateTranslationState(projectId) {
                     it.copy(
                         isRunning = false,
-                        errorMessage = e.localizedMessage ?: "Translation failed.",
+                        progressText = if (latestSavedCount > 0) "Saved $latestSavedCount / $totalSegmentCount" else "",
+                        errorMessage = if (isNetwork) {
+                            "လိုင်းပြတ်သွားပါတယ် — ပြန်ချိတ်ပြီး Resume နှိပ်ရင် $latestSavedCount / $totalSegmentCount နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။"
+                        } else {
+                            msg.ifBlank { "Translation failed." }
+                        },
                     )
                 }
             } finally {

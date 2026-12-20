@@ -144,6 +144,7 @@ class SettingsRepository(private val context: Context) {
         val RENDER_BGM_NAME = stringPreferencesKey("render_bgm_name")
         val RENDER_BGM_VOLUME = floatPreferencesKey("render_bgm_volume")
         val RENDER_STUDIO_CONFIG_JSON = stringPreferencesKey("render_studio_config_json")
+        val TRANSLATION_STORY_NOTES_MAP_JSON = stringPreferencesKey("translation_story_notes_map_json")
     }
 
     val settingsFlow: Flow<ApiKeySettings> = context.settingsDataStore.data.map { prefs ->
@@ -415,6 +416,27 @@ class SettingsRepository(private val context: Context) {
     suspend fun saveRenderStudioConfigJson(json: String) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.RENDER_STUDIO_CONFIG_JSON] = json
+        }
+    }
+
+    suspend fun getProjectStoryNotes(projectId: Long): String? {
+        val raw = context.settingsDataStore.data.first()[Keys.TRANSLATION_STORY_NOTES_MAP_JSON].orEmpty()
+        if (raw.isBlank()) return null
+        return runCatching {
+            val map = org.json.JSONObject(raw)
+            map.optString(projectId.toString()).takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    suspend fun saveProjectStoryNotes(projectId: Long, notesJson: String) {
+        if (notesJson.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            val currentRaw = prefs[Keys.TRANSLATION_STORY_NOTES_MAP_JSON].orEmpty()
+            val map = runCatching {
+                if (currentRaw.isBlank()) org.json.JSONObject() else org.json.JSONObject(currentRaw)
+            }.getOrElse { org.json.JSONObject() }
+            map.put(projectId.toString(), notesJson)
+            prefs[Keys.TRANSLATION_STORY_NOTES_MAP_JSON] = map.toString()
         }
     }
 

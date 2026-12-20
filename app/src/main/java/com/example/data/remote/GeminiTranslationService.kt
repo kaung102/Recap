@@ -87,6 +87,34 @@ class GeminiTranslationService {
         }
 
         /**
+         * Splits missing/invalid segment indices into strictly contiguous batches of at most
+         * [maxBatchSize], so Auto Translation resumes from the exact line where it stopped
+         * (even mid-part after an app kill or offline drop) without re-translating clean lines.
+         */
+        fun findContiguousMissingBatches(
+            segments: List<SegmentEntity>,
+            targetLanguage: TargetLanguage,
+            maxBatchSize: Int = DEFAULT_RETELL_PART_SIZE,
+        ): List<List<Int>> {
+            val badIds = findProblemSegmentIndices(segments, 0, targetLanguage)
+            if (badIds.isEmpty()) return emptyList()
+            val limit = maxBatchSize.coerceAtLeast(1)
+            val batches = mutableListOf<List<Int>>()
+            var current = mutableListOf<Int>()
+            for (id in badIds) {
+                val breaksRun = current.isNotEmpty() && id != current.last() + 1
+                val hitsLimit = current.size >= limit
+                if (breaksRun || hitsLimit) {
+                    batches.add(current)
+                    current = mutableListOf()
+                }
+                current.add(id)
+            }
+            if (current.isNotEmpty()) batches.add(current)
+            return batches
+        }
+
+        /**
          * Splits manual translation by video length:
          * - Short (<= 45m): 1 part
          * - Medium (46m - 90m, e.g. 1h 2m): 2 parts

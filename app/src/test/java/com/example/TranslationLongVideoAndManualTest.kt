@@ -124,4 +124,26 @@ class TranslationLongVideoAndManualTest {
         assertTrue(GeminiTranslationService.DEFAULT_TRANSLATE_PART_SIZE <= 100)
         assertTrue(GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE <= 50)
     }
+
+    @Test
+    fun findContiguousMissingBatches_skipsCleanLinesAndGroupsContiguousRuns() {
+        val segs = (0 until 10).map { idx ->
+            val translated = if (idx in listOf(0, 1, 2, 5)) "မြန်မာစာကြောင်း $idx" else ""
+            SegmentEntity(
+                id = (idx + 1).toLong(),
+                projectId = 1L,
+                orderIndex = idx,
+                startMs = idx * 1000L,
+                endMs = (idx + 1) * 1000L,
+                sourceText = "第${idx}句",
+                translatedText = translated,
+            )
+        }
+        val batches = GeminiTranslationService.findContiguousMissingBatches(
+            segments = segs,
+            targetLanguage = TargetLanguage.MYANMAR,
+            maxBatchSize = 3,
+        )
+        assertEquals(listOf(listOf(3, 4), listOf(6, 7, 8), listOf(9)), batches)
+    }
 }

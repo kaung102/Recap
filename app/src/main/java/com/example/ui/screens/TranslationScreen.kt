@@ -707,16 +707,25 @@ fun TranslationScreen(
                                 testTag = "open_settings_from_translation",
                             )
                         } else {
-                            EmberGradientButton(
-                                text = when {
-                                    translatedCount > 0 && totalProblemCount > 0 ->
-                                        "Resume Translation ($totalProblemCount left)"
-                                    translatedCount > 0 -> "Re-translate"
-                                    else -> "Translate with Gemini"
-                                },
-                                onClick = onStartAutoTranslate,
-                                testTag = "translate_cta_button",
-                            )
+                            val hasPartial = translatedCount > 0 && totalProblemCount in 1 until segments.size
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                EmberGradientButton(
+                                    text = when {
+                                        hasPartial -> "Resume Translation ($translatedCount/${segments.size} · $totalProblemCount left)"
+                                        translatedCount > 0 -> "Re-translate"
+                                        else -> "Translate with Gemini"
+                                    },
+                                    onClick = onStartAutoTranslate,
+                                    testTag = "translate_cta_button",
+                                )
+                                if (hasPartial) {
+                                    Text(
+                                        text = "စက်ရှင်းမိတာ / လိုင်းပြတ်တာဖြစ်လည်း ပြီးသားတွေကို မဖျက်ဘဲ ရောက်တဲ့နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
