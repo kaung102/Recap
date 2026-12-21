@@ -62,6 +62,7 @@ import com.example.ui.components.ErrorBanner
 import com.example.ui.components.StatusPill
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
+import com.example.ui.i18n.tr
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberDeep
@@ -104,7 +105,7 @@ fun ImportVideoScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "ဗီဒီယို ထည့်သွင်းရန်",
+                title = tr("ဗီဒီယို ထည့်သွင်းရန်", "Import Video"),
                 onBack = onBack,
             )
         },
@@ -181,7 +182,7 @@ fun ImportVideoScreen(
                             }
                             Spacer(Modifier.height(14.dp))
                             Text(
-                                text = "ဗီဒီယို ရွေးရန်",
+                                text = tr("ဗီဒီယို ရွေးရန်", "Select Video"),
                                 style = MaterialTheme.typography.titleLarge,
                                 color = TextPrimary,
                             )
@@ -204,7 +205,7 @@ fun ImportVideoScreen(
                                     .testTag("browse_files_button"),
                             ) {
                                 Text(
-                                    text = "ဖုန်းဖိုင်တွဲမှ ရှာရွေးရန် (MKV/MOV)",
+                                    text = tr("ဖုန်းဖိုင်တွဲမှ ရှာရွေးရန် (MKV/MOV)", "Browse Files (MKV/MOV)"),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = TextSecondary,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -216,13 +217,17 @@ fun ImportVideoScreen(
                     DarkStudioCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             StatusPill(
-                                text = if (state.isProbing) "ဖတ်နေသည်" else "စောင့်နေသည်",
+                                text = if (state.isProbing) tr("ဖတ်နေသည်", "Reading") else tr("စောင့်နေသည်", "Waiting"),
                                 color = WarningAmber,
                                 backgroundColor = EmberSoft,
                             )
                             Spacer(Modifier.width(12.dp))
                             Text(
-                                text = if (state.isProbing) "ဗီဒီယို အချက်အလက် ဖတ်နေပါသည်..." else "အချက်အလက် ကြည့်ရန် ဗီဒီယို ရွေးပါ",
+                                text = if (state.isProbing) {
+                                    tr("ဗီဒီယို အချက်အလက် ဖတ်နေပါသည်...", "Reading video details...")
+                                } else {
+                                    tr("အချက်အလက် ကြည့်ရန် ဗီဒီယို ရွေးပါ", "Pick a video to view details")
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
@@ -240,7 +245,7 @@ fun ImportVideoScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                SuccessStatusPill("အသင့်ဖြစ်")
+                                SuccessStatusPill(tr("အသင့်ဖြစ်", "Ready"))
                                 Text(
                                     text = probe.extension,
                                     style = MaterialTheme.typography.labelMedium,
@@ -272,7 +277,7 @@ fun ImportVideoScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "ဗီဒီယို ပြောင်းရန်",
+                                        text = tr("ဗီဒီယို ပြောင်းရန်", "Change video"),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = TextPrimary,
                                     )
@@ -336,19 +341,19 @@ fun ImportVideoScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            MetadataCol("ကြာချိန်", VideoMetadataHelper.formatDuration(probe.durationMs))
-                            MetadataCol("အရွယ်အစား", "${probe.width}×${probe.height}")
-                            MetadataCol("ဖိုင်ဆိုက်", VideoMetadataHelper.formatFileSize(probe.fileSizeBytes))
+                            MetadataCol(tr("ကြာချိန်", "Duration"), VideoMetadataHelper.formatDuration(probe.durationMs))
+                            MetadataCol(tr("အရွယ်အစား", "Resolution"), "${probe.width}×${probe.height}")
+                            MetadataCol(tr("ဖိုင်ဆိုက်", "Size"), VideoMetadataHelper.formatFileSize(probe.fileSizeBytes))
                             MetadataCol(
-                                "အသံ",
-                                if (probe.hasAudio) "ပါရှိ" else "မပါ",
+                                tr("အသံ", "Audio"),
+                                if (probe.hasAudio) tr("ပါရှိ", "Yes") else tr("မပါ", "No"),
                                 valueColor = if (probe.hasAudio) SuccessGreen else WarningAmber,
                             )
                         }
 
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "အပိုင်းလိုက် ခွဲပြီး လုပ်ဆောင်ပါမည်။",
+                            text = tr("အပိုင်းလိုက် ခွဲပြီး လုပ်ဆောင်ပါမည်။", "Will be processed step by step."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
@@ -358,7 +363,7 @@ fun ImportVideoScreen(
                 // Project Name Input
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "ပရောဂျက် အမည်",
+                        text = tr("ပရောဂျက် အမည်", "PROJECT NAME"),
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary,
                     )
@@ -398,13 +403,13 @@ fun ImportVideoScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "ပိုတိကျသော အသံဖော်စနစ်",
+                                text = tr("ပိုတိကျသော အသံဖော်စနစ်", "High-Accuracy Speech Mode"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = TextPrimary,
                             )
                             Text(
-                                text = "တိကျမှုမြင့် AssemblyAI speech model",
+                                text = tr("တိကျမှုမြင့် AssemblyAI speech model", "Uses best-tier AssemblyAI speech model"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
@@ -440,7 +445,10 @@ fun ImportVideoScreen(
                                 .clip(RoundedCornerShape(4.dp)),
                         )
                         EmberGradientButton(
-                            text = "ဗီဒီယို ကူးယူနေသည်... ${state.copyProgress}%",
+                            text = tr(
+                                "ဗီဒီယို ကူးယူနေသည်... ${state.copyProgress}%",
+                                "Copying video... ${state.copyProgress}%",
+                            ),
                             enabled = false,
                             onClick = {},
                             testTag = "copying_progress_button",
@@ -448,7 +456,7 @@ fun ImportVideoScreen(
                     }
                 } else {
                     EmberGradientButton(
-                        text = "ပရောဂျက် ဖန်တီးရန်",
+                        text = tr("ပရောဂျက် ဖန်တီးရန်", "Create Project"),
                         icon = Icons.AutoMirrored.Rounded.ArrowForward,
                         enabled = probe != null,
                         onClick = onCreateProject,
@@ -468,7 +476,10 @@ fun ImportVideoScreen(
                             .testTag("open_quick_srt_burner_button"),
                     ) {
                         Text(
-                            text = ".SRT ဖိုင်ရှိပြီးသားလား? စာတန်း တိုက်ရိုက်ထိုးရန် →",
+                            text = tr(
+                                ".SRT ဖိုင်ရှိပြီးသားလား? စာတန်း တိုက်ရိုက်ထိုးရန် →",
+                                "Already have an .SRT file? Burn subtitles directly →",
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

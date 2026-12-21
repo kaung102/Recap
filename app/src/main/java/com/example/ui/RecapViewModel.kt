@@ -45,8 +45,11 @@ import com.example.data.remote.ThumbnailTextPosition
 import com.example.data.remote.TranslationBatchResult
 import com.example.ui.theme.MyanmarSubtitleFont
 import com.example.media.AudioExtractor
+import com.example.media.CombineOutputResult
+import com.example.media.EpisodeOutputItem
 import com.example.media.ExtractedVideoFrame
 import com.example.media.FastVideoTools
+import com.example.media.MediaTransferProgress
 import com.example.media.AspectRatioPreset
 import com.example.media.BurnIn
 import com.example.media.FrameFillMode
@@ -207,17 +210,23 @@ data class BilibiliUiState(
 
 data class EpisodeMakerUiState(
     val probeResult: VideoProbeResult? = null,
+    val isOpeningVideo: Boolean = false,
     val isSplitting: Boolean = false,
-    val currentPart: Int = 0,
-    val totalParts: Int = 0,
+    val transferProgress: MediaTransferProgress = MediaTransferProgress(),
+    val results: List<EpisodeOutputItem> = emptyList(),
+    val tookSeconds: Long = 0L,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
 )
 
 data class CombineClipsUiState(
     val clips: List<VideoProbeResult> = emptyList(),
+    val outputName: String = "",
+    val availableStorageBytes: Long = 0L,
+    val isReadingClips: Boolean = false,
     val isCombining: Boolean = false,
-    val progress: Int = 0,
+    val transferProgress: MediaTransferProgress = MediaTransferProgress(),
+    val result: CombineOutputResult? = null,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
 )
@@ -336,6 +345,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private val ttsMutex = Mutex()
     private var frameExtractJob: Job? = null
     private var thumbnailPreviewJob: Job? = null
+    private var episodeSplitJob: Job? = null
+    private var combineClipsJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
 
     private fun updateTranscriptionState(
@@ -386,6 +397,12 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     fun observeSegments(projectId: Long) = dao.observeSegments(projectId)
 
     // ==================== Settings & Keys ====================
+
+    fun saveAppLanguage(languageCode: String) {
+        viewModelScope.launch {
+            settingsRepo.saveAppLanguage(languageCode)
+        }
+    }
 
     fun saveApiKeys(assemblyKey: String, geminiKey: String) {
         viewModelScope.launch {
@@ -3185,28 +3202,47 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pickEpisodeSourceVideo(uri: Uri) {
         viewModelScope.launch {
-            _episodeState.update { it.copy(errorMessage = null, infoMessage = null) }
+            _episodeState.update {
+                it.copy(
+                    isOpeningVideo = true,
+                    results = emptyList(),
+                    errorMessage = null,
+                    infoMessage = null,
+                )
+            }
             try {
                 val probe = VideoMetadataHelper.probeVideo(appContext, uri)
-                _episodeState.update { it.copy(probeResult = probe) }
+                _episodeState.update { it.copy(probeResult = probe, isOpeningVideo = false) }
             } catch (e: Exception) {
                 _episodeState.update {
-                    it.copy(errorMessage = e.localizedMessage ?: "Unable to open selected video.")
+                    it.copy(
+                        isOpeningVideo = false,
+                        errorMessage = e.localizedMessage ?: "Unable to open selected video.",
+                    )
                 }
             }
         }
     }
 
-    fun cutAndSaveEpisodes(rangesMs: List<Pair<Long, Long>>) {
+    fun cutAndSaveEpisodes(title: String, rangesMs: List<Pair<Long, Long>>) {
         val probe = _episodeState.value.probeResult ?: return
         if (rangesMs.isEmpty()) return
 
-        viewModelScope.launch {
+        episodeSplitJob?.cancel()
+        episodeSplitJob = viewModelScope.launch {
+            val startedMs = System.currentTimeMillis()
             _episodeState.update {
                 it.copy(
                     isSplitting = true,
-                    currentPart = 0,
-                    totalParts = rangesMs.size,
+                    results = emptyList(),
+                    transferProgress = MediaTransferProgress(
+                        percent = 0,
+                        totalBytes = probe.fileSizeBytes,
+                        activeIndex = 1,
+                        totalItems = rangesMs.size,
+                        activeLabel = "Part 1 of ${rangesMs.size}",
+                        phase = "cut",
+                    ),
                     errorMessage = null,
                     infoMessage = null,
                 )
@@ -3215,14 +3251,18 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 val saved = FastVideoTools.splitVideoIntoEpisodes(
                     context = appContext,
                     sourceUri = probe.uri,
-                    baseTitle = probe.displayName,
+                    baseTitle = title.ifBlank { probe.displayName },
+                    sourceSizeBytes = probe.fileSizeBytes,
                     rangesMs = rangesMs,
-                ) { idx, total ->
-                    _episodeState.update { it.copy(currentPart = idx, totalParts = total) }
+                ) { prog ->
+                    _episodeState.update { it.copy(transferProgress = prog) }
                 }
+                val tookSec = ((System.currentTimeMillis() - startedMs) / 1000L).coerceAtLeast(1L)
                 _episodeState.update {
                     it.copy(
                         isSplitting = false,
+                        results = saved,
+                        tookSeconds = tookSec,
                         infoMessage = "Saved ${saved.size} episode(s) to Movies/RecapStudio.",
                     )
                 }
@@ -3240,27 +3280,67 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cancelEpisodeSplit() {
+        episodeSplitJob?.cancel()
+        episodeSplitJob = null
+        _episodeState.update { it.copy(isSplitting = false) }
+    }
+
+    fun editEpisodeAgain() {
+        _episodeState.update { it.copy(results = emptyList(), errorMessage = null, infoMessage = null) }
+    }
+
+    fun resetEpisodeMaker() {
+        episodeSplitJob?.cancel()
+        episodeSplitJob = null
+        _episodeState.value = EpisodeMakerUiState()
+    }
+
     fun clearEpisodeMessages() {
         _episodeState.update { it.copy(errorMessage = null, infoMessage = null) }
     }
 
     // ==================== Combine Clips ====================
 
+    fun refreshCombineStorage() {
+        val freeBytes = FastVideoTools.getAvailableStorageBytes(appContext)
+        _combineState.update { it.copy(availableStorageBytes = freeBytes) }
+    }
+
     fun addCombineClips(uris: List<Uri>) {
         viewModelScope.launch {
-            _combineState.update { it.copy(errorMessage = null, infoMessage = null) }
+            _combineState.update {
+                it.copy(
+                    isReadingClips = true,
+                    result = null,
+                    errorMessage = null,
+                    infoMessage = null,
+                )
+            }
             try {
                 val probed = uris.map { uri -> VideoMetadataHelper.probeVideo(appContext, uri) }
+                val freeBytes = FastVideoTools.getAvailableStorageBytes(appContext)
                 _combineState.update { state ->
                     val merged = (state.clips + probed).take(30)
-                    state.copy(clips = merged)
+                    state.copy(
+                        clips = merged,
+                        isReadingClips = false,
+                        availableStorageBytes = freeBytes,
+                    )
                 }
             } catch (e: Exception) {
                 _combineState.update {
-                    it.copy(errorMessage = e.localizedMessage ?: "Failed reading one of the selected videos.")
+                    it.copy(
+                        isReadingClips = false,
+                        errorMessage = e.localizedMessage ?: "Failed reading one of the selected videos.",
+                    )
                 }
             }
         }
+    }
+
+    fun updateCombineOutputName(name: String) {
+        _combineState.update { it.copy(outputName = name) }
     }
 
     fun moveCombineClip(fromIdx: Int, toIdx: Int) {
@@ -3285,23 +3365,41 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     fun combineAndSaveClips() {
         val clips = _combineState.value.clips
         if (clips.size < 2) return
+        val desiredName = _combineState.value.outputName.trim()
+            .ifBlank { "Recap_${System.currentTimeMillis() % 10000}" }
+        val estTotal = clips.sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
 
-        viewModelScope.launch {
+        combineClipsJob?.cancel()
+        combineClipsJob = viewModelScope.launch {
             _combineState.update {
-                it.copy(isCombining = true, progress = 0, errorMessage = null, infoMessage = null)
+                it.copy(
+                    isCombining = true,
+                    result = null,
+                    transferProgress = MediaTransferProgress(
+                        percent = 0,
+                        totalBytes = estTotal,
+                        activeIndex = 1,
+                        totalItems = clips.size,
+                        activeLabel = "Clip 1 of ${clips.size}",
+                        activeSubLabel = clips.first().displayName,
+                        phase = "combine",
+                    ),
+                    errorMessage = null,
+                    infoMessage = null,
+                )
             }
             try {
-                FastVideoTools.combineVideos(
+                val output = FastVideoTools.combineVideos(
                     context = appContext,
-                    clipUris = clips.map { it.uri },
-                    outputTitle = "Combined_${clips.first().displayName}",
-                ) { pct ->
-                    _combineState.update { it.copy(progress = pct) }
+                    clips = clips,
+                    outputTitle = desiredName,
+                ) { prog ->
+                    _combineState.update { it.copy(transferProgress = prog) }
                 }
                 _combineState.update {
                     it.copy(
                         isCombining = false,
-                        progress = 100,
+                        result = output,
                         infoMessage = "Combined ${clips.size} clips and saved to Movies/RecapStudio.",
                     )
                 }
@@ -3317,6 +3415,20 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun cancelCombineClips() {
+        combineClipsJob?.cancel()
+        combineClipsJob = null
+        _combineState.update { it.copy(isCombining = false) }
+    }
+
+    fun resetCombineClips() {
+        combineClipsJob?.cancel()
+        combineClipsJob = null
+        _combineState.value = CombineClipsUiState(
+            availableStorageBytes = FastVideoTools.getAvailableStorageBytes(appContext)
+        )
     }
 
     fun clearCombineMessages() {

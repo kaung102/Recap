@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.ui.i18n.tr
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
 import com.example.ui.theme.EmberSoft
@@ -68,7 +69,7 @@ fun VoiceTimingSettingsCard(
 
     DarkStudioCard {
         Text(
-            text = "အသံအမြန်နှုန်းနှင့် အချိန်ညှိခြင်း",
+            text = tr("အသံအမြန်နှုန်းနှင့် အချိန်ညှိခြင်း", "Voice Speed & Timing"),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = TextPrimary,
@@ -82,10 +83,10 @@ fun VoiceTimingSettingsCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "အမြန်",
+                text = tr("အမြန်", "Speed"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextPrimary,
-                modifier = Modifier.width(52.dp),
+                modifier = Modifier.width(56.dp),
             )
             RoundStepButton(
                 icon = Icons.Rounded.Remove,
@@ -127,7 +128,7 @@ fun VoiceTimingSettingsCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "အသံနိမ့်မြင့်",
+                text = tr("အသံနိမ့်မြင့်", "Pitch"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextPrimary,
                 modifier = Modifier.width(68.dp),
@@ -178,13 +179,16 @@ fun VoiceTimingSettingsCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "စာကြောင်းကြား ခဏနားမည်",
+                    text = tr("စာကြောင်းကြား ခဏနားမည်", "Pause between lines"),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     color = TextPrimary,
                 )
                 Text(
-                    text = "ဖွင့်: သဘာဝအတိုင်း ခဏနား · ပိတ်: တောက်လျှောက်ဆက်ပြော",
+                    text = tr(
+                        "ဖွင့်: သဘာဝအတိုင်း ခဏနား · ပိတ်: တောက်လျှောက်ဆက်ပြော",
+                        "On: natural pauses · Off: continuous narration",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
@@ -216,7 +220,7 @@ fun VoiceTimingSettingsCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "မူရင်းဗီဒီယို အခန်းများ ထိန်းမည် (KOV)",
+                        text = tr("မူရင်းဗီဒီယို အခန်းများ ထိန်းမည် (KOV)", "Keep original video (KOV)"),
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
                         color = TextPrimary,
@@ -224,14 +228,17 @@ fun VoiceTimingSettingsCard(
                     if (isRetellMode) {
                         Icon(
                             imageVector = Icons.Rounded.Lock,
-                            contentDescription = "Retell မုဒ်တွင် ပိတ်ထားသည်",
+                            contentDescription = tr("Retell မုဒ်တွင် ပိတ်ထားသည်", "Disabled in Retell mode"),
                             tint = EmberRed,
                             modifier = Modifier.size(16.dp),
                         )
                     }
                 }
                 Text(
-                    text = "စကားမပြောတဲ့ အခန်းတွေကို မူရင်းအတိုင်း ထားပေးပါမည်။",
+                    text = tr(
+                        "စကားမပြောတဲ့ အခန်းတွေကို မူရင်းအတိုင်း ထားပေးပါမည်။",
+                        "Preserves silent/original scenes at original timing.",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
@@ -257,12 +264,18 @@ fun VoiceTimingSettingsCard(
             modifier = Modifier.fillMaxWidth(),
         ) {
             val hintText = when {
-                isRetellMode ->
-                    "Retell (Recap style) သုံးထားလို့ Keep original video ပိတ်ထားပါသည်။ မူရင်းအချိန်အတိုင်း နားနားပြီး ပြောချင်ရင် Step 3 မှာ Translate ကို ရွေးပါ။"
-                effectiveKov ->
-                    "KOV ဖွင့်ထားပါသည် — စကားမပြောတဲ့ အခန်းတွေကို မူရင်းအတိုင်း ထားပေးမည် (ဥပမာ ၄၀ မိနစ်ကားဆို ၄၀ မိနစ်ဝန်းကျင် ပြန်ထွက်မည်)။"
-                else ->
-                    "KOV ပိတ်ထားပါသည် — စကားမပြောတဲ့ အခန်းတွေကို ကျော်ပြီး တောက်လျှောက်ပြောမည် (Recap ပုံစံ ဇာတ်လမ်းတိုမည်)။"
+                isRetellMode -> tr(
+                    "Retell (Recap style) သုံးထားလို့ Keep original video ပိတ်ထားပါသည်။ မူရင်းအချိန်အတိုင်း နားနားပြီး ပြောချင်ရင် Step 3 မှာ Translate ကို ရွေးပါ။",
+                    "Keep original video is locked off in Retell (recap) mode. Switch Step 3 to Translate to preserve original timing.",
+                )
+                effectiveKov -> tr(
+                    "KOV ဖွင့်ထားပါသည် — စကားမပြောတဲ့ အခန်းတွေကို မူရင်းအတိုင်း ထားပေးမည် (ဥပမာ ၄၀ မိနစ်ကားဆို ၄၀ မိနစ်ဝန်းကျင် ပြန်ထွက်မည်)။",
+                    "KOV is ON — silent scenes are kept at original length.",
+                )
+                else -> tr(
+                    "KOV ပိတ်ထားပါသည် — စကားမပြောတဲ့ အခန်းတွေကို ကျော်ပြီး တောက်လျှောက်ပြောမည် (Recap ပုံစံ ဇာတ်လမ်းတိုမည်)။",
+                    "KOV is OFF — silent gaps are skipped for continuous recap flow.",
+                )
             }
             Text(
                 text = hintText,

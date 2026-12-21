@@ -58,6 +58,9 @@ import com.example.ui.components.ErrorBanner
 import com.example.ui.components.ShimmerSkeletonCard
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
+import com.example.ui.i18n.LocalIsBurmese
+import com.example.ui.i18n.tr
+import com.example.ui.i18n.trText
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberDeep
@@ -68,19 +71,21 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+private data class SourceLanguageOption(val code: String, val myLabel: String, val enLabel: String)
+
 private val SOURCE_LANGUAGE_OPTIONS = listOf(
-    "auto" to "အလိုအလျောက်",
-    "zh" to "တရုတ်",
-    "en" to "အင်္ဂလိပ်",
-    "hi" to "အိန္ဒိယ/ဟိန္ဒီ",
-    "ur" to "ကုလား/အူရဒူ",
-    "bn" to "ဘင်္ဂါလီ",
-    "ta" to "တမီလ်",
-    "te" to "တေလူဂူ",
-    "pa" to "ပန်ချာပီ",
-    "ja" to "ဂျပန်",
-    "ko" to "ကိုရီးယား",
-    "th" to "ထိုင်း",
+    SourceLanguageOption("auto", "အလိုအလျောက်", "Auto Detect"),
+    SourceLanguageOption("zh", "တရုတ်", "Chinese"),
+    SourceLanguageOption("en", "အင်္ဂလိပ်", "English"),
+    SourceLanguageOption("hi", "အိန္ဒိယ/ဟိန္ဒီ", "Hindi"),
+    SourceLanguageOption("ur", "ကုလား/အူရဒူ", "Urdu"),
+    SourceLanguageOption("bn", "ဘင်္ဂါလီ", "Bengali"),
+    SourceLanguageOption("ta", "တမီလ်", "Tamil"),
+    SourceLanguageOption("te", "တေလူဂူ", "Telugu"),
+    SourceLanguageOption("pa", "ပန်ချာပီ", "Punjabi"),
+    SourceLanguageOption("ja", "ဂျပန်", "Japanese"),
+    SourceLanguageOption("ko", "ကိုရီးယား", "Korean"),
+    SourceLanguageOption("th", "ထိုင်း", "Thai"),
 )
 
 @Composable
@@ -97,6 +102,7 @@ fun TranscriptionScreen(
     onEditSegmentText: (SegmentEntity, String) -> Unit,
     onClearError: () -> Unit = {},
 ) {
+    val isBurmese = LocalIsBurmese.current
     var editingSegment by remember { mutableStateOf<SegmentEntity?>(null) }
     var editedText by remember { mutableStateOf("") }
 
@@ -105,7 +111,7 @@ fun TranscriptionScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "စာသားဖော်ရန် (Step 2)",
+                title = tr("စာသားဖော်ရန် (Step 2)", "Transcription (Step 2)"),
                 onBack = onBack,
                 actions = {
                     IconButton(
@@ -114,7 +120,7 @@ fun TranscriptionScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
-                            contentDescription = "ဆက်တင်များ",
+                            contentDescription = tr("ဆက်တင်များ", "Settings"),
                             tint = TextPrimary,
                         )
                     }
@@ -179,13 +185,13 @@ fun TranscriptionScreen(
                             val mins = uiState.elapsedSeconds / 60
                             val secs = uiState.elapsedSeconds % 60
                             Text(
-                                text = uiState.statusMessage.ifBlank { "အသံမှ စာသားဖော်နေပါသည်..." },
+                                text = uiState.statusMessage.ifBlank { tr("အသံမှ စာသားဖော်နေပါသည်...", "Transcribing audio...") },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = String.format("ကြာချိန် %d:%02d", mins, secs),
+                                text = String.format(tr("ကြာချိန် %d:%02d", "Elapsed %d:%02d"), mins, secs),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextSecondary,
                             )
@@ -201,7 +207,7 @@ fun TranscriptionScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "ရပ်တန့်မည်",
+                                    text = tr("ရပ်တန့်မည်", "Cancel"),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextPrimary,
@@ -209,7 +215,10 @@ fun TranscriptionScreen(
                             }
                         } else {
                             Text(
-                                text = "မူရင်း ဗီဒီယို ဘာသာစကား ရွေးချယ်ရန် (AssemblyAI)",
+                                text = tr(
+                                    "မူရင်း ဗီဒီယို ဘာသာစကား ရွေးချယ်ရန် (AssemblyAI)",
+                                    "SOURCE VIDEO LANGUAGE (ASSEMBLYAI)",
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextSecondary,
                             )
@@ -220,11 +229,11 @@ fun TranscriptionScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    rowItems.forEach { (code, label) ->
+                                    rowItems.forEach { opt ->
                                         LangChip(
-                                            label = label,
-                                            selected = project.sourceLanguage == code,
-                                            onClick = { onSelectSourceLanguage(code) },
+                                            label = trText(isBurmese, opt.myLabel, opt.enLabel),
+                                            selected = project.sourceLanguage == opt.code,
+                                            onClick = { onSelectSourceLanguage(opt.code) },
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
@@ -237,20 +246,27 @@ fun TranscriptionScreen(
 
                             if (!hasAssemblyAiKey) {
                                 Text(
-                                    text = "Step 2 စာသားဖော်ရန် ASSEMBLYAI_API_KEY ထည့်ရန် လိုအပ်ပါသည်။",
+                                    text = tr(
+                                        "Step 2 စာသားဖော်ရန် ASSEMBLYAI_API_KEY ထည့်ရန် လိုအပ်ပါသည်။",
+                                        "Add your ASSEMBLYAI_API_KEY in Settings to transcribe.",
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 EmberGradientButton(
-                                    text = "Settings မှာ AssemblyAI Key ထည့်ရန်",
+                                    text = tr("Settings မှာ AssemblyAI Key ထည့်ရန်", "Add AssemblyAI Key in Settings"),
                                     icon = Icons.Rounded.Settings,
                                     onClick = onOpenSettings,
                                     testTag = "open_settings_from_transcription",
                                 )
                             } else {
                                 EmberGradientButton(
-                                    text = if (segments.isEmpty()) "စာသားဖော်ခြင်း စတင်မည်" else "အသံမှ ပြန်လည်စာသားဖော်မည်",
+                                    text = if (segments.isEmpty()) {
+                                        tr("စာသားဖော်ခြင်း စတင်မည်", "Start Transcription")
+                                    } else {
+                                        tr("အသံမှ ပြန်လည်စာသားဖော်မည်", "Re-run Transcription")
+                                    },
                                     icon = Icons.Rounded.GraphicEq,
                                     onClick = onStartTranscription,
                                     testTag = "start_transcription_button",
@@ -273,12 +289,12 @@ fun TranscriptionScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "ဖော်ထားသော စာကြောင်းများ",
+                            text = tr("ဖော်ထားသော စာကြောင်းများ", "Transcript Lines"),
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         if (segments.isNotEmpty()) {
-                            SuccessStatusPill("${segments.size} ကြောင်း")
+                            SuccessStatusPill(tr("${segments.size} ကြောင်း", "${segments.size} lines"))
                         }
                     }
                 }
@@ -328,7 +344,10 @@ fun TranscriptionScreen(
                     item {
                         DarkStudioCard {
                             Text(
-                                text = "စာသားမရှိသေးပါ။ \"စာသားဖော်ခြင်း စတင်မည်\" ကို နှိပ်ပြီး AssemblyAI ဖြင့် အသံမှ စာသားဖော်ပါ။",
+                                text = tr(
+                                    "စာသားမရှိသေးပါ။ \"စာသားဖော်ခြင်း စတင်မည်\" ကို နှိပ်ပြီး AssemblyAI ဖြင့် အသံမှ စာသားဖော်ပါ။",
+                                    "No transcript yet. Tap \"Start Transcription\" to transcribe speech with AssemblyAI.",
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextMuted,
                             )
@@ -343,7 +362,7 @@ fun TranscriptionScreen(
         AlertDialog(
             onDismissRequest = { editingSegment = null },
             containerColor = CardSurfaceElevated,
-            title = { Text("မူရင်းစာကြောင်း ပြင်ဆင်ရန်", color = TextPrimary) },
+            title = { Text(tr("မူရင်းစာကြောင်း ပြင်ဆင်ရန်", "Edit Transcript Line"), color = TextPrimary) },
             text = {
                 OutlinedTextField(
                     value = editedText,
@@ -365,12 +384,12 @@ fun TranscriptionScreen(
                         editingSegment = null
                     }
                 ) {
-                    Text("သိမ်းမည်", color = EmberRed, fontWeight = FontWeight.SemiBold)
+                    Text(tr("သိမ်းမည်", "Save"), color = EmberRed, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { editingSegment = null }) {
-                    Text("မလုပ်တော့ပါ", color = TextSecondary)
+                    Text(tr("မလုပ်တော့ပါ", "Cancel"), color = TextSecondary)
                 }
             },
         )

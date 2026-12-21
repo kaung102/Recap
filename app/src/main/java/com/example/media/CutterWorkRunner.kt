@@ -107,6 +107,11 @@ class CutterWorkRunner(private val context: Context) {
                     } else {
                         0L
                     },
+                    spokenDurationMs = if (!slot.isOriginalGap && slot.segment.voiceAudioPath.isNotBlank()) {
+                        slot.spokenDurationMs
+                    } else {
+                        0L
+                    },
                     cachedLogoBitmap = cachedLogoBitmap,
                     cachedWatermarkBitmap = cachedWatermarkBitmap,
                     preparedPhotos = preparedPhotos,

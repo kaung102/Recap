@@ -15,7 +15,7 @@ data class TimedSubtitleChunk(
  */
 object SubtitleChunker {
 
-    const val DEFAULT_SHORT_CHUNK_MAX_GRAPHEMES = 22
+    const val DEFAULT_SHORT_CHUNK_MAX_GRAPHEMES = 18
 
     private val MYANMAR_COMBINING_RANGES = listOf(
         0x102B..0x103E,
@@ -129,11 +129,11 @@ object SubtitleChunker {
             }
         }
 
-        // Merge tiny orphan trailing chunk into the previous one when it still fits comfortably
+        // Merge tiny orphan trailing chunk into the previous one only if it still stays single-line concise
         if (chunks.size >= 2) {
             val lastG = splitGraphemes(chunks.last()).size
             val prevG = splitGraphemes(chunks[chunks.size - 2]).size
-            if (lastG <= 6 && prevG + lastG + 1 <= safeMax + 8) {
+            if (lastG <= 4 && prevG + lastG + 1 <= safeMax + 2) {
                 val merged = "${chunks[chunks.size - 2]} ${chunks.last()}".replace(Regex("\\s+"), " ").trim()
                 chunks[chunks.size - 2] = merged
                 chunks.removeAt(chunks.lastIndex)

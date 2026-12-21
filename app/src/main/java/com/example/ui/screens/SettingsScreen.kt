@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Visibility
@@ -59,6 +60,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.heightIn
+import com.example.data.local.APP_LANG_ENGLISH
+import com.example.data.local.APP_LANG_MYANMAR
 import com.example.data.local.ApiKeySettings
 import com.example.media.VideoMetadataHelper
 import com.example.tts.VoiceProfile
@@ -66,8 +69,10 @@ import com.example.ui.KeyTestState
 import com.example.ui.VoiceOverUiState
 import com.example.ui.components.DarkStudioCard
 import com.example.ui.components.EmberGradientButton
+import com.example.ui.components.SegmentedToggle
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
+import com.example.ui.i18n.tr
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
 import com.example.ui.theme.ErrorCrimson
@@ -87,6 +92,7 @@ fun SettingsScreen(
     keyTestState: KeyTestState,
     voiceOverState: VoiceOverUiState,
     onBack: () -> Unit,
+    onChangeAppLanguage: (String) -> Unit,
     onSaveKeys: (assemblyKey: String, geminiKey: String) -> Unit,
     onTestAssemblyKey: (String) -> Unit,
     onTestGeminiKey: (String) -> Unit,
@@ -118,7 +124,7 @@ fun SettingsScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "ဆက်တင်နှင့် API Keys",
+                title = tr("ဆက်တင်နှင့် API Keys", "Settings & API Keys"),
                 onBack = onBack,
             )
         },
@@ -139,17 +145,52 @@ fun SettingsScreen(
                 item {
                     DarkStudioCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Key, contentDescription = null, tint = EmberRed)
+                            Icon(Icons.Rounded.Language, contentDescription = null, tint = EmberRed)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "API Keys (စက်ထဲတွင်သာ သိမ်းထားသည်)",
+                                text = tr("အက်ပ် ဘာသာစကား", "App Language"),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "API Key များကို သင့်ဖုန်းထဲက DataStore တွင်သာ သိမ်းထားပြီး AssemblyAI သို့မဟုတ် Gemini ခေါ်ဆိုချိန်တွင်သာ အသုံးပြုပါသည်။",
+                            text = tr(
+                                "မြန်မာ ရွေးလျှင် အက်ပ်တစ်ခုလုံး မြန်မာစာဖြင့် ပြမည်။ English ရွေးလျှင် အင်္ဂလိပ်စာဖြင့် ပြမည်။",
+                                "Switch the entire app between 100% Burmese and 100% English instantly.",
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        SegmentedToggle(
+                            options = listOf("မြန်မာ", "English"),
+                            selectedIndex = if (settings.isBurmese) 0 else 1,
+                            onSelect = { idx ->
+                                onChangeAppLanguage(if (idx == 0) APP_LANG_MYANMAR else APP_LANG_ENGLISH)
+                            },
+                            testTagPrefix = "app_lang_toggle",
+                        )
+                    }
+                }
+
+                item {
+                    DarkStudioCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, tint = EmberRed)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = tr("API Keys (စက်ထဲတွင်သာ သိမ်းထားသည်)", "API Keys (Stored on device)"),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = tr(
+                                "API Key များကို သင့်ဖုန်းထဲက DataStore တွင်သာ သိမ်းထားပြီး AssemblyAI သို့မဟုတ် Gemini ခေါ်ဆိုချိန်တွင်သာ အသုံးပြုပါသည်။",
+                                "API keys are saved only in local DataStore on your phone and sent only when calling AssemblyAI or Gemini.",
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
@@ -226,7 +267,7 @@ fun SettingsScreen(
                                         Spacer(Modifier.width(6.dp))
                                     }
                                     Text(
-                                        text = "AssemblyAI Key စစ်ရန်",
+                                        text = tr("AssemblyAI Key စစ်ရန်", "Test AssemblyAI Key"),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = TextPrimary,
                                     )
@@ -315,7 +356,7 @@ fun SettingsScreen(
                                         Spacer(Modifier.width(6.dp))
                                     }
                                     Text(
-                                        text = "Gemini Key စစ်ရန်",
+                                        text = tr("Gemini Key စစ်ရန်", "Test Gemini Key"),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = TextPrimary,
                                     )
@@ -334,7 +375,7 @@ fun SettingsScreen(
                         Spacer(Modifier.height(18.dp))
 
                         EmberGradientButton(
-                            text = "API Keys သိမ်းရန်",
+                            text = tr("API Keys သိမ်းရန်", "Save API Keys"),
                             icon = Icons.Rounded.Save,
                             onClick = {
                                 onSaveKeys(assemblyInput, geminiInput)
@@ -358,7 +399,7 @@ fun SettingsScreen(
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SuccessGreen)
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "API key များကို သိမ်းပြီးပါပြီ။",
+                                        text = tr("API key များကို သိမ်းပြီးပါပြီ။", "API keys saved."),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = SuccessGreen,
                                     )
@@ -375,14 +416,17 @@ fun SettingsScreen(
                             Icon(Icons.Rounded.Speed, contentDescription = null, tint = EmberRed)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "အသံအမြန်နှုန်းနှင့် နောက်ခံလုပ်ဆောင်မှု",
+                                text = tr("အသံအမြန်နှုန်းနှင့် နောက်ခံလုပ်ဆောင်မှု", "Voice Speed & Background"),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "အသံဖိုင်များကို 1.0x ပုံမှန်နှုန်းဖြင့် ထုတ်ပေးပါသည်။ အသံထုတ်ပြီးမှ နောက်ဆုံးအမြန်နှုန်းကို အောက်တွင် သို့မဟုတ် အဆင့် ၅ Render တွင် ညှိနိုင်ပါသည်။",
+                            text = tr(
+                                "အသံဖိုင်များကို 1.0x ပုံမှန်နှုန်းဖြင့် ထုတ်ပေးပါသည်။ အသံထုတ်ပြီးမှ နောက်ဆုံးအမြန်နှုန်းကို အောက်တွင် သို့မဟုတ် အဆင့် ၅ Render တွင် ညှိနိုင်ပါသည်။",
+                                "Voice clips are generated at 1.0x natural pace. Adjust final playback speed below or inside Step 5 Render.",
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
@@ -393,7 +437,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "နောက်ဆုံး အသံအမြန်နှုန်း",
+                                text = tr("နောက်ဆုံး အသံအမြန်နှုန်း", "Final voice speed"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextPrimary,
                                 modifier = Modifier.weight(1f),
@@ -412,7 +456,7 @@ fun SettingsScreen(
                                     .heightIn(min = 48.dp)
                                     .testTag("settings_reset_voice_speed_button"),
                             ) {
-                                Text("1.00x ပြန်ထား", color = TextSecondary)
+                                Text(tr("1.00x ပြန်ထား", "Reset 1.00x"), color = TextSecondary)
                             }
                         }
                         Slider(
@@ -435,12 +479,15 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                 Text(
-                                    text = "VoxCPM2 Steady Pace Lock (1.0x)",
+                                    text = tr("VoxCPM2 အမြန်နှုန်းငြိမ်ထား (1.0x)", "VoxCPM2 Steady Pace Lock (1.0x)"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextPrimary,
                                 )
                                 Text(
-                                    text = "Prevents fast/slow jumps between cloned voice lines.",
+                                    text = tr(
+                                        "အသံတစ်ကြောင်းနှင့်တစ်ကြောင်း မြန်လိုက်နှေးလိုက် မဖြစ်အောင် ထိန်းပေးသည်။",
+                                        "Prevents fast/slow jumps between cloned voice lines.",
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextMuted,
                                 )
@@ -463,12 +510,15 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                 Text(
-                                    text = "Auto-Level Voice Volume (အသံအတိုးအကျယ်ညှိ)",
+                                    text = tr("အသံအတိုးအကျယ် အလိုအလျောက်ညှိ", "Auto-Level Voice Volume"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextPrimary,
                                 )
                                 Text(
-                                    text = "Normalizes loudness evenly across every line & on Render.",
+                                    text = tr(
+                                        "စာကြောင်းတိုင်းနှင့် Render ထုတ်ချိန်တွင် အသံအား တညီတည်းဖြစ်အောင် ညှိပေးသည်။",
+                                        "Normalizes loudness evenly across every line & on Render.",
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextMuted,
                                 )
@@ -491,7 +541,10 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "စာဖော်၊ ဘာသာပြန်၊ အသံသွင်းနှင့် Render လုပ်နေချိန်တွင် ဖန်သားပိတ်ထားသော်လည်း နောက်ခံမှ ဆက်လုပ်ပေးနေပါမည်။ ဖုန်းမှ အလုပ်ရပ်သွားပါက Battery Saver ကို ပိတ်ထားပါ။",
+                                text = tr(
+                                    "စာဖော်၊ ဘာသာပြန်၊ အသံသွင်းနှင့် Render လုပ်နေချိန်တွင် ဖန်သားပိတ်ထားသော်လည်း နောက်ခံမှ ဆက်လုပ်ပေးနေပါမည်။ ဖုန်းမှ အလုပ်ရပ်သွားပါက Battery Saver ကို ပိတ်ထားပါ။",
+                                    "Transcription, translation, voice generation, and rendering continue in the background even when the screen is off. Disable Battery Saver if your phone stops background work.",
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                                 modifier = Modifier.padding(12.dp),
@@ -503,7 +556,10 @@ fun SettingsScreen(
                 // Nara Mini v1 ONNX Voice Pack Manager
                 item {
                     Text(
-                        text = "NARA MINI V1 ONNX VOICE PACKS (24 KHZ MONO)",
+                        text = tr(
+                            "NARA MINI V1 (KOKORO ONNX) မြန်မာအသံများ (24 KHZ MONO)",
+                            "NARA MINI V1 (KOKORO ONNX) VOICE PACKS (24 KHZ MONO)",
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary,
                     )
@@ -527,7 +583,7 @@ fun SettingsScreen(
                                 )
                                 Text(
                                     text = if (installed) {
-                                        "ထည့်သွင်းပြီး • ${VideoMetadataHelper.formatFileSize(diskSize)}"
+                                        "${tr("ထည့်သွင်းပြီး", "Installed")} • ${VideoMetadataHelper.formatFileSize(diskSize)}"
                                     } else {
                                         voice.description
                                     },
@@ -536,7 +592,7 @@ fun SettingsScreen(
                                 )
                             }
                             if (installed) {
-                                SuccessStatusPill("အသင့်ဖြစ်")
+                                SuccessStatusPill(tr("အသင့်ဖြစ်", "Ready"))
                                 Spacer(Modifier.width(4.dp))
                                 IconButton(
                                     onClick = { onDeleteVoice(voice.id) },

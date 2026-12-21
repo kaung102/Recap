@@ -60,6 +60,7 @@ import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.StatusPill
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
+import com.example.ui.i18n.tr
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
 import com.example.ui.theme.EmberSoft
@@ -91,7 +92,7 @@ fun HistoryScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "မှတ်တမ်း",
+                title = tr("မှတ်တမ်း", "History"),
                 onBack = onBack,
             )
         },
@@ -124,19 +125,22 @@ fun HistoryScreen(
                     item {
                         DarkStudioCard {
                             Text(
-                                text = "ပရောဂျက် မရှိသေးပါ",
+                                text = tr("ပရောဂျက် မရှိသေးပါ", "No projects yet"),
                                 style = MaterialTheme.typography.titleLarge,
                                 color = TextPrimary,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "ဗီဒီယို အသစ်တင်ပြီး ပထမဆုံး Recap ပရောဂျက်ကို စတင်လိုက်ပါ။",
+                                text = tr(
+                                    "ဗီဒီယို အသစ်တင်ပြီး ပထမဆုံး Recap ပရောဂျက်ကို စတင်လိုက်ပါ။",
+                                    "Import a video to start your first recap project.",
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
                             )
                             Spacer(Modifier.height(16.dp))
                             EmberGradientButton(
-                                text = "Dubbing အသစ်ဖန်တီးရန်",
+                                text = tr("Dubbing အသစ်ဖန်တီးရန်", "Create New Dubbing"),
                                 icon = Icons.Rounded.Add,
                                 onClick = onCreateNew,
                             )
@@ -161,10 +165,13 @@ fun HistoryScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             containerColor = CardSurfaceElevated,
-            title = { Text("ပရောဂျက် ဖျက်မလား?", color = TextPrimary) },
+            title = { Text(tr("ပရောဂျက် ဖျက်မလား?", "Delete project?"), color = TextPrimary) },
             text = {
                 Text(
-                    "\"${proj.name}\" နှင့် စက်ထဲက ဖိုင်များကို ဖျက်ပစ်မလား?",
+                    tr(
+                        "\"${proj.name}\" နှင့် စက်ထဲက ဖိုင်များကို ဖျက်ပစ်မလား?",
+                        "Delete \"${proj.name}\" and its local files?",
+                    ),
                     color = TextSecondary,
                 )
             },
@@ -175,12 +182,12 @@ fun HistoryScreen(
                         pendingDelete = null
                     }
                 ) {
-                    Text("ဖျက်မည်", color = EmberRed, fontWeight = FontWeight.SemiBold)
+                    Text(tr("ဖျက်မည်", "Delete"), color = EmberRed, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
-                    Text("ပယ်ဖျက်", color = TextSecondary)
+                    Text(tr("ပယ်ဖျက်", "Cancel"), color = TextSecondary)
                 }
             },
         )
@@ -300,10 +307,10 @@ private fun HistoryProjectCard(
                             borderColor = EmberRed.copy(alpha = 0.65f),
                         )
                     } else if (completedSteps == 5) {
-                        SuccessStatusPill("ထုတ်ပြီး")
+                        SuccessStatusPill(tr("ထုတ်ပြီး", "Exported"))
                     } else {
                         StatusPill(
-                            text = "အဆင့် $completedSteps/5",
+                            text = tr("အဆင့် $completedSteps/5", "Step $completedSteps/5"),
                             color = WarningAmber,
                             backgroundColor = EmberSoft,
                             borderColor = EmberRed.copy(alpha = 0.4f),
@@ -316,7 +323,7 @@ private fun HistoryProjectCard(
                             border = BorderStroke(1.dp, SubtleBorder),
                         ) {
                             Text(
-                                text = "$segmentCount ကြောင်း",
+                                text = tr("$segmentCount ကြောင်း", "$segmentCount lines"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),

@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
@@ -24,6 +25,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.ui.RecapViewModel
+import com.example.ui.i18n.LocalIsBurmese
+import com.example.ui.i18n.trText
 import com.example.ui.screens.BilibiliDownloaderScreen
 import com.example.ui.screens.CombineClipsScreen
 import com.example.ui.screens.EpisodeMakerScreen
@@ -115,98 +118,113 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
         }
     }
 
-    NavHost(
-        navController = navController,
-        startDestination = Routes.HOME_HUB,
-    ) {
-        composable(Routes.HOME_HUB) {
-            HomeHubScreen(
-                projectCount = projects.size,
-                settings = settings,
-                onCreateDubbing = {
-                    viewModel.resetImportState(isSubtitleMode = false)
-                    navController.navigate(Routes.IMPORT)
-                },
-                onOpenBilibili = { navController.navigate(Routes.BILIBILI) },
-                onOpenEpisodeMaker = { navController.navigate(Routes.EPISODE_MAKER) },
-                onOpenThumbnailMaker = { navController.navigate(Routes.THUMBNAIL_MAKER) },
-                onOpenCombineClips = { navController.navigate(Routes.COMBINE_CLIPS) },
-                onOpenSubtitleMode = {
-                    viewModel.resetImportState(isSubtitleMode = true)
-                    navController.navigate(Routes.IMPORT)
-                },
-                onOpenHistory = { navController.navigate(Routes.HISTORY) },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-            )
-        }
-
-        composable(Routes.HISTORY) {
-            val activeLabels = buildMap<Long, String> {
-                transcriptionStates.forEach { (id, st) ->
-                    if (st.isRunning) put(id, "Transcribing...")
-                }
-                translationStates.forEach { (id, st) ->
-                    if (st.isRunning) put(id, "Translating...")
-                }
-                voiceOverStates.forEach { (id, st) ->
-                    if (st.isGenerating) put(id, "Voice Over...")
-                }
-                renderStates.forEach { (id, st) ->
-                    if (st.isRendering) put(id, "Rendering ${st.progress.percentage}%")
-                }
+    CompositionLocalProvider(LocalIsBurmese provides settings.isBurmese) {
+        NavHost(
+            navController = navController,
+            startDestination = Routes.HOME_HUB,
+        ) {
+            composable(Routes.HOME_HUB) {
+                HomeHubScreen(
+                    projectCount = projects.size,
+                    settings = settings,
+                    onCreateDubbing = {
+                        viewModel.resetImportState(isSubtitleMode = false)
+                        navController.navigate(Routes.IMPORT)
+                    },
+                    onOpenBilibili = { navController.navigate(Routes.BILIBILI) },
+                    onOpenEpisodeMaker = { navController.navigate(Routes.EPISODE_MAKER) },
+                    onOpenThumbnailMaker = { navController.navigate(Routes.THUMBNAIL_MAKER) },
+                    onOpenCombineClips = { navController.navigate(Routes.COMBINE_CLIPS) },
+                    onOpenSubtitleMode = {
+                        viewModel.resetImportState(isSubtitleMode = true)
+                        navController.navigate(Routes.IMPORT)
+                    },
+                    onOpenHistory = { navController.navigate(Routes.HISTORY) },
+                    onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                )
             }
-            HistoryScreen(
-                projects = projects,
-                segmentCounts = segmentCounts,
-                activeTaskLabels = activeLabels,
-                onBack = { navController.popBackStack() },
-                onCreateNew = {
-                    viewModel.resetImportState()
-                    navController.navigate(Routes.IMPORT)
-                },
-                onOpenProject = { projectId ->
-                    navController.navigate(Routes.pipeline(projectId))
-                },
-                onDeleteProject = { proj -> viewModel.deleteProject(proj) },
-            )
-        }
 
-        composable(Routes.BILIBILI) {
-            BilibiliDownloaderScreen(
-                uiState = bilibiliState,
-                onBack = { navController.popBackStack() },
-                onFetchLink = { url -> viewModel.fetchBilibiliVideo(url) },
-                onTogglePage = { cid -> viewModel.toggleBilibiliPage(cid) },
-                onSelectAllPages = { selected -> viewModel.selectAllBilibiliPages(selected) },
-                onSelectQuality = { qn -> viewModel.selectBilibiliQuality(qn) },
-                onDownloadSelected = { viewModel.downloadSelectedBilibiliPages() },
-                onClearHistory = { viewModel.clearBilibiliHistory() },
-                onRemoveHistoryItem = { bvid -> viewModel.removeBilibiliHistoryItem(bvid) },
-                onClearMessages = { viewModel.clearBilibiliMessages() },
-            )
-        }
+            composable(Routes.HISTORY) {
+                val activeLabels = buildMap<Long, String> {
+                    transcriptionStates.forEach { (id, st) ->
+                        if (st.isRunning) put(id, trText(settings.isBurmese, "စာဖော်နေ...", "Transcribing..."))
+                    }
+                    translationStates.forEach { (id, st) ->
+                        if (st.isRunning) put(id, trText(settings.isBurmese, "ဘာသာပြန်နေ...", "Translating..."))
+                    }
+                    voiceOverStates.forEach { (id, st) ->
+                        if (st.isGenerating) put(id, trText(settings.isBurmese, "အသံသွင်းနေ...", "Voice Over..."))
+                    }
+                    renderStates.forEach { (id, st) ->
+                        if (st.isRendering) put(
+                            id,
+                            trText(
+                                settings.isBurmese,
+                                "ထုတ်နေ ${st.progress.percentage}%",
+                                "Rendering ${st.progress.percentage}%",
+                            ),
+                        )
+                    }
+                }
+                HistoryScreen(
+                    projects = projects,
+                    segmentCounts = segmentCounts,
+                    activeTaskLabels = activeLabels,
+                    onBack = { navController.popBackStack() },
+                    onCreateNew = {
+                        viewModel.resetImportState()
+                        navController.navigate(Routes.IMPORT)
+                    },
+                    onOpenProject = { projectId ->
+                        navController.navigate(Routes.pipeline(projectId))
+                    },
+                    onDeleteProject = { proj -> viewModel.deleteProject(proj) },
+                )
+            }
 
-        composable(Routes.EPISODE_MAKER) {
-            EpisodeMakerScreen(
-                uiState = episodeState,
-                onBack = { navController.popBackStack() },
-                onPickVideo = { uri -> viewModel.pickEpisodeSourceVideo(uri) },
-                onCutEpisodes = { ranges -> viewModel.cutAndSaveEpisodes(ranges) },
-                onClearMessages = { viewModel.clearEpisodeMessages() },
-            )
-        }
+            composable(Routes.BILIBILI) {
+                BilibiliDownloaderScreen(
+                    uiState = bilibiliState,
+                    onBack = { navController.popBackStack() },
+                    onFetchLink = { url -> viewModel.fetchBilibiliVideo(url) },
+                    onTogglePage = { cid -> viewModel.toggleBilibiliPage(cid) },
+                    onSelectAllPages = { selected -> viewModel.selectAllBilibiliPages(selected) },
+                    onSelectQuality = { qn -> viewModel.selectBilibiliQuality(qn) },
+                    onDownloadSelected = { viewModel.downloadSelectedBilibiliPages() },
+                    onClearHistory = { viewModel.clearBilibiliHistory() },
+                    onRemoveHistoryItem = { bvid -> viewModel.removeBilibiliHistoryItem(bvid) },
+                    onClearMessages = { viewModel.clearBilibiliMessages() },
+                )
+            }
 
-        composable(Routes.COMBINE_CLIPS) {
-            CombineClipsScreen(
-                uiState = combineState,
-                onBack = { navController.popBackStack() },
-                onAddClips = { uris -> viewModel.addCombineClips(uris) },
-                onMoveClip = { from, to -> viewModel.moveCombineClip(from, to) },
-                onRemoveClip = { idx -> viewModel.removeCombineClip(idx) },
-                onCombineAndSave = { viewModel.combineAndSaveClips() },
-                onClearMessages = { viewModel.clearCombineMessages() },
-            )
-        }
+            composable(Routes.EPISODE_MAKER) {
+                EpisodeMakerScreen(
+                    uiState = episodeState,
+                    onBack = { navController.popBackStack() },
+                    onPickVideo = { uri -> viewModel.pickEpisodeSourceVideo(uri) },
+                    onCutEpisodes = { title, ranges -> viewModel.cutAndSaveEpisodes(title, ranges) },
+                    onCancelSplit = { viewModel.cancelEpisodeSplit() },
+                    onEditAgain = { viewModel.editEpisodeAgain() },
+                    onCutAnother = { viewModel.resetEpisodeMaker() },
+                    onClearMessages = { viewModel.clearEpisodeMessages() },
+                )
+            }
+
+            composable(Routes.COMBINE_CLIPS) {
+                CombineClipsScreen(
+                    uiState = combineState,
+                    onBack = { navController.popBackStack() },
+                    onAddClips = { uris -> viewModel.addCombineClips(uris) },
+                    onMoveClip = { from, to -> viewModel.moveCombineClip(from, to) },
+                    onRemoveClip = { idx -> viewModel.removeCombineClip(idx) },
+                    onRefreshStorage = { viewModel.refreshCombineStorage() },
+                    onUpdateOutputName = { name -> viewModel.updateCombineOutputName(name) },
+                    onCombineAndSave = { viewModel.combineAndSaveClips() },
+                    onCancelCombine = { viewModel.cancelCombineClips() },
+                    onCombineMore = { viewModel.resetCombineClips() },
+                    onClearMessages = { viewModel.clearCombineMessages() },
+                )
+            }
 
         composable(Routes.THUMBNAIL_MAKER) {
             ThumbnailMakerScreen(
@@ -303,6 +321,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 keyTestState = keyTestState,
                 voiceOverState = voiceOverState,
                 onBack = { navController.popBackStack() },
+                onChangeAppLanguage = { lang -> viewModel.saveAppLanguage(lang) },
                 onSaveKeys = { assemblyKey, geminiKey ->
                     viewModel.saveApiKeys(assemblyKey, geminiKey)
                 },
@@ -536,5 +555,6 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 )
             }
         }
+    }
     }
 }

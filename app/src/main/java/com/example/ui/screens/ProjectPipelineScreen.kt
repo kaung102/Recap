@@ -63,6 +63,9 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
 import com.example.ui.components.VideoThumbnailCard
+import com.example.ui.i18n.LocalIsBurmese
+import com.example.ui.i18n.tr
+import com.example.ui.i18n.trText
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
@@ -92,6 +95,7 @@ fun ProjectPipelineScreen(
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val isBurmese = LocalIsBurmese.current
     val isSubtitleMode = project.isSubtitleMode()
     var menuExpanded by remember { mutableStateOf(false) }
     var showInlinePlayer by remember { mutableStateOf(false) }
@@ -121,7 +125,7 @@ fun ProjectPipelineScreen(
                             containerColor = CardSurfaceElevated,
                         ) {
                             DropdownMenuItem(
-                                text = { Text("API Keys နှင့် ဆက်တင်များ", color = TextPrimary) },
+                                text = { Text(tr("API Keys နှင့် ဆက်တင်များ", "API Keys & Settings"), color = TextPrimary) },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.Settings, contentDescription = null, tint = EmberRed)
                                 },
@@ -172,9 +176,9 @@ fun ProjectPipelineScreen(
                 // Step 1: Video Import
                 PipelineStepCard(
                     stepNumber = 1,
-                    title = "ဗီဒီယို ထည့်ရန်",
+                    title = tr("ဗီဒီယို ထည့်ရန်", "Import Video"),
                     status = StepStatus.valueOf(project.step1Status),
-                    subtitle = "${VideoMetadataHelper.formatDuration(project.durationMs)}  ${project.width} × ${project.height}  ${if (project.hasAudio) "အသံပါ" else "အသံမပါ"}",
+                    subtitle = "${VideoMetadataHelper.formatDuration(project.durationMs)}  ${project.width} × ${project.height}  ${if (project.hasAudio) tr("အသံပါ", "Has audio") else tr("အသံမပါ", "No audio")}",
                     enabled = true,
                     onClick = {},
                     onLockedClick = null,
@@ -185,13 +189,13 @@ fun ProjectPipelineScreen(
                 val step2Status = StepStatus.valueOf(project.step2Status)
                 PipelineStepCard(
                     stepNumber = 2,
-                    title = "စာသားဖော်ရန် (Transcription)",
+                    title = tr("စာသားဖော်ရန် (Transcription)", "Transcription"),
                     status = step2Status,
                     subtitle = when {
                         step2Status == StepStatus.IN_PROGRESS && transcriptionStatusText.isNotBlank() -> transcriptionStatusText
-                        step2Status == StepStatus.IN_PROGRESS -> "အသံထုတ်ယူနေပါသည်..."
-                        segmentCount > 0 -> "$segmentCount ကြောင်း • AssemblyAI"
-                        else -> "AssemblyAI ဖြင့် အသံမှ စာသားဖော်မည်"
+                        step2Status == StepStatus.IN_PROGRESS -> tr("အသံထုတ်ယူနေပါသည်...", "Extracting audio...")
+                        segmentCount > 0 -> tr("$segmentCount ကြောင်း • AssemblyAI", "$segmentCount lines • AssemblyAI")
+                        else -> tr("AssemblyAI ဖြင့် အသံမှ စာသားဖော်မည်", "Transcribe speech with AssemblyAI")
                     },
                     enabled = true,
                     onClick = onOpenTranscription,
@@ -203,13 +207,17 @@ fun ProjectPipelineScreen(
                 val step3Status = StepStatus.valueOf(project.step3Status)
                 PipelineStepCard(
                     stepNumber = 3,
-                    title = "ဘာသာပြန်ရန် (Translation)",
+                    title = tr("ဘာသာပြန်ရန် (Translation)", "Translation"),
                     status = step3Status,
-                    subtitle = "မြန်မာ • Gemini / Manual",
+                    subtitle = tr("မြန်မာ • Gemini / Manual", "Burmese • Gemini / Manual"),
                     enabled = step3Status != StepStatus.LOCKED,
                     onClick = onOpenTranslation,
                     onLockedClick = {
-                        Toast.makeText(context, "Transcription အရင်ပြီးပါစေ", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            trText(isBurmese, "Transcription အရင်ပြီးပါစေ", "Complete Transcription first"),
+                            Toast.LENGTH_SHORT,
+                        ).show()
                     },
                     testTag = "step_card_3",
                 )
@@ -220,13 +228,17 @@ fun ProjectPipelineScreen(
                     val voiceName = VoiceProfile.byId(project.selectedVoiceId).displayName
                     PipelineStepCard(
                         stepNumber = 4,
-                        title = "အသံသွင်းရန် (Voice Over)",
+                        title = tr("အသံသွင်းရန် (Voice Over)", "Voice Over"),
                         status = step4Status,
                         subtitle = "$voiceName (Nara Mini / Edge / Clone)",
                         enabled = step4Status != StepStatus.LOCKED,
                         onClick = onOpenVoiceOver,
                         onLockedClick = {
-                            Toast.makeText(context, "Translation အရင်ပြီးပါစေ", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                trText(isBurmese, "Translation အရင်ပြီးပါစေ", "Complete Translation first"),
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         },
                         testTag = "step_card_4",
                     )
@@ -236,16 +248,20 @@ fun ProjectPipelineScreen(
                 val step5Status = StepStatus.valueOf(project.step5Status)
                 PipelineStepCard(
                     stepNumber = if (isSubtitleMode) 4 else 5,
-                    title = "ဗီဒီယိုထုတ်ရန် (Render)",
+                    title = tr("ဗီဒီယိုထုတ်ရန် (Render)", "Render Video"),
                     status = step5Status,
-                    subtitle = if (isSubtitleMode) "စာတန်းထိုး + မူရင်းအသံ ထိန်းသိမ်းမည်" else "Blur / စာတန်း / AAC အသံ ပေါင်းစပ်ထုတ်မည်",
+                    subtitle = if (isSubtitleMode) {
+                        tr("စာတန်းထိုး + မူရင်းအသံ ထိန်းသိမ်းမည်", "Burn subtitles + keep original audio")
+                    } else {
+                        tr("Blur / စာတန်း / AAC အသံ ပေါင်းစပ်ထုတ်မည်", "Blur / subtitles / AAC voice mix")
+                    },
                     enabled = step5Status != StepStatus.LOCKED,
                     onClick = onOpenRender,
                     onLockedClick = {
                         val msg = when {
-                            step2Status != StepStatus.COMPLETED -> "Transcription အရင်ပြီးပါစေ"
-                            step3Status != StepStatus.COMPLETED -> "Translation အရင်ပြီးပါစေ"
-                            else -> "Voice Over အရင်ပြီးပါစေ"
+                            step2Status != StepStatus.COMPLETED -> trText(isBurmese, "Transcription အရင်ပြီးပါစေ", "Complete Transcription first")
+                            step3Status != StepStatus.COMPLETED -> trText(isBurmese, "Translation အရင်ပြီးပါစေ", "Complete Translation first")
+                            else -> trText(isBurmese, "Voice Over အရင်ပြီးပါစေ", "Complete Voice Over first")
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     },
@@ -343,9 +359,9 @@ private fun PipelineStepCard(
             Spacer(Modifier.width(8.dp))
 
             when (status) {
-                StepStatus.COMPLETED -> SuccessStatusPill("Completed")
+                StepStatus.COMPLETED -> SuccessStatusPill(tr("ပြီးဆုံး", "Completed"))
                 StepStatus.IN_PROGRESS -> StatusPill(
-                    text = "In Progress",
+                    text = tr("လုပ်နေ", "In Progress"),
                     color = EmberRed,
                     backgroundColor = EmberSoft,
                 )
@@ -355,14 +371,14 @@ private fun PipelineStepCard(
                     border = BorderStroke(1.dp, SubtleBorder),
                 ) {
                     Text(
-                        text = "Open",
+                        text = tr("ဖွင့်ရန်", "Open"),
                         style = MaterialTheme.typography.labelMedium,
                         color = TextPrimary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
                 StepStatus.ERROR -> StatusPill(
-                    text = "Error",
+                    text = tr("အမှား", "Error"),
                     color = ErrorCrimson,
                     backgroundColor = ErrorCrimsonBg,
                 )
@@ -371,7 +387,7 @@ private fun PipelineStepCard(
                     color = CardSurfaceElevated,
                 ) {
                     Text(
-                        text = "Locked",
+                        text = tr("ပိတ်ထား", "Locked"),
                         style = MaterialTheme.typography.labelMedium,
                         color = TextMuted,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

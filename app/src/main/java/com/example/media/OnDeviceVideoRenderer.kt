@@ -21,6 +21,7 @@ data class RenderSegmentTimeline(
     val timelineStartUs: Long,
     val timelineEndUs: Long,
     val isOriginalGap: Boolean = false,
+    val spokenDurationMs: Long = audioDurationMs,
 )
 
 data class RenderProgress(
@@ -90,6 +91,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
                         timelineStartUs = cursorUs,
                         timelineEndUs = cursorUs + durUs,
                         isOriginalGap = true,
+                        spokenDurationMs = 0L,
                     )
                 )
                 cursorUs += durUs
@@ -119,8 +121,15 @@ class OnDeviceVideoRenderer(private val context: Context) {
             val (clipStart, clipEnd, speed) = when (syncMode) {
                 SyncMode.SMART_SPEED -> {
                     val rawSpeed = origDurMs.toFloat() / targetAudioDurMs.toFloat()
-                    val clamped = rawSpeed.coerceIn(0.45f, 2.2f)
-                    Triple(origStart, origEnd, clamped)
+                    if (!effectiveKov) {
+                        val clamped = rawSpeed.coerceIn(0.45f, 2.5f)
+                        val maxSpanMs = (targetAudioDurMs * clamped).toLong().coerceAtLeast(300L)
+                        val fittedEnd = minOf(origEnd, origStart + maxSpanMs)
+                        Triple(origStart, fittedEnd, clamped)
+                    } else {
+                        val clamped = rawSpeed.coerceIn(0.45f, 2.2f)
+                        Triple(origStart, origEnd, clamped)
+                    }
                 }
                 SyncMode.TRIM_OR_HOLD -> {
                     val desiredEnd = origStart + targetAudioDurMs
@@ -151,6 +160,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
                     timelineStartUs = cursorUs,
                     timelineEndUs = cursorUs + segmentSlotUs,
                     isOriginalGap = false,
+                    spokenDurationMs = spokenAudioDurMs,
                 )
             )
             cursorUs += segmentSlotUs

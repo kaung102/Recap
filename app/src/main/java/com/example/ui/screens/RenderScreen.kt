@@ -72,6 +72,9 @@ import com.example.ui.components.RenderToolPanelContent
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
 import com.example.ui.components.WatermarksBottomSheet
+import com.example.ui.i18n.LocalIsBurmese
+import com.example.ui.i18n.tr
+import com.example.ui.i18n.trText
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
@@ -111,6 +114,7 @@ fun RenderScreen(
     onClearMessages: () -> Unit,
 ) {
     val context = LocalContext.current
+    val isBurmese = LocalIsBurmese.current
     val syncMode = SyncMode.valueOf(project.syncMode)
     val studioConfig = remember(settings.renderStudioConfigJson) {
         RenderStudioConfig.fromJson(settings.renderStudioConfigJson)
@@ -182,11 +186,15 @@ fun RenderScreen(
 
     val isRetellStyle = project.translationStyle == TranslationStyle.RETELL.name
     val effectiveKov = settings.keepOriginalVideo && !isSubtitleMode && !isRetellStyle
-    val origAudioLabel = if (project.originalAudioVolume > 0.01f) "${(project.originalAudioVolume * 100).toInt()}%" else "ပိတ်"
+    val origAudioLabel = if (project.originalAudioVolume > 0.01f) {
+        "${(project.originalAudioVolume * 100).toInt()}%"
+    } else {
+        tr("ပိတ်", "Off")
+    }
     val kovLabel = when {
-        isRetellStyle -> "ပိတ် (Retell)"
-        effectiveKov -> "ဖွင့်"
-        else -> "ပိတ်"
+        isRetellStyle -> tr("ပိတ် (Retell)", "Off (Retell)")
+        effectiveKov -> tr("ဖွင့်", "On")
+        else -> tr("ပိတ်", "Off")
     }
     val canStartRender = if (isSubtitleMode) segments.isNotEmpty() else readyVoiceClips.isNotEmpty()
 
@@ -195,7 +203,11 @@ fun RenderScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = if (isSubtitleMode) "ဗီဒီယိုထုတ်ရန် (Step 4)" else "ဗီဒီယိုထုတ်ရန် (Step 5)",
+                title = if (isSubtitleMode) {
+                    tr("ဗီဒီယိုထုတ်ရန် (Step 4)", "Render Video (Step 4)")
+                } else {
+                    tr("ဗီဒီယိုထုတ်ရန် (Step 5)", "Render Video (Step 5)")
+                },
                 onBack = onBack,
             )
         },
@@ -227,15 +239,16 @@ fun RenderScreen(
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                                 .testTag("render_tab_${tab.name.lowercase()}"),
                         ) {
+                            val tabLabel = trText(isBurmese, tab.label, tab.enLabel)
                             Icon(
                                 imageVector = tab.icon,
-                                contentDescription = tab.label,
+                                contentDescription = tabLabel,
                                 tint = if (active) EmberRed else TextSecondary,
                                 modifier = Modifier.size(22.dp),
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                text = tab.label,
+                                text = tabLabel,
                                 fontSize = 10.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 color = if (active) EmberRed else TextSecondary,
@@ -270,7 +283,7 @@ fun RenderScreen(
                                 horizontalArrangement = Arrangement.Center,
                             ) {
                                 Text(
-                                    text = "မူရင်းဗီဒီယို ထိန်း: ",
+                                    text = tr("မူရင်းဗီဒီယို ထိန်း: ", "Keep original: "),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
                                 )
@@ -306,7 +319,7 @@ fun RenderScreen(
                             horizontalArrangement = Arrangement.Center,
                         ) {
                             Text(
-                                text = "မူရင်းအသံ: ",
+                                text = tr("မူရင်းအသံ: ", "Original audio: "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
@@ -327,13 +340,17 @@ fun RenderScreen(
                         RenderPipelineMath.formatEstimatedSizeLabel(estDurationMs.coerceAtLeast(10_000L), estDims)
                     }
                     Text(
-                        text = "ခန့်မှန်း ဖိုင်အရွယ်အစား: $subModeEst",
+                        text = tr("ခန့်မှန်း ဖိုင်အရွယ်အစား: $subModeEst", "Estimated size: $subModeEst"),
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                     )
                     Spacer(Modifier.height(8.dp))
                     EmberGradientButton(
-                        text = if (hasExportedVideo) "ဗီဒီယို ပြန်ထုတ်မည်" else "ဗီဒီယို စတင်ထုတ်မည်",
+                        text = if (hasExportedVideo) {
+                            tr("ဗီဒီယို ပြန်ထုတ်မည်", "Re-render Video")
+                        } else {
+                            tr("ဗီဒီယို စတင်ထုတ်မည်", "Start Render")
+                        },
                         icon = Icons.Rounded.Movie,
                         enabled = canStartRender,
                         onClick = { onStartRender(null) },
@@ -341,7 +358,7 @@ fun RenderScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "ဖုန်းထဲမှာ တိုက်ရိုက် ထုတ်လုပ်နေပါသည်။",
+                        text = tr("ဖုန်းထဲမှာ တိုက်ရိုက် ထုတ်လုပ်နေပါသည်။", "Rendered directly on your device."),
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted,
                         textAlign = TextAlign.Center,
@@ -473,7 +490,7 @@ fun RenderScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("ထွက်လာသော ဗီဒီယို", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                            Text(tr("ထွက်လာသော ဗီဒီယို", "Exported Video"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                             SuccessStatusPill(VideoMetadataHelper.formatFileSize(exportedFile.length()))
                         }
                         Spacer(Modifier.height(10.dp))
@@ -507,7 +524,7 @@ fun RenderScreen(
                                 ) {
                                     Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = EmberRed, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Gallery သိမ်းရန်", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                                    Text(tr("Gallery သိမ်းရန်", "Save to Gallery"), style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                                 }
                             }
                             Surface(
@@ -529,7 +546,9 @@ fun RenderScreen(
                                             putExtra(Intent.EXTRA_STREAM, uri)
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                        context.startActivity(Intent.createChooser(intent, "ဗီဒီယို မျှဝေရန်"))
+                                        context.startActivity(
+                                            Intent.createChooser(intent, trText(isBurmese, "ဗီဒီယို မျှဝေရန်", "Share Video"))
+                                        )
                                     }
                                     .testTag("share_rendered_video_button"),
                             ) {
@@ -540,7 +559,7 @@ fun RenderScreen(
                                 ) {
                                     Icon(Icons.Rounded.Share, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("မျှဝေရန်", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                                    Text(tr("မျှဝေရန်", "Share"), style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                                 }
                             }
                         }

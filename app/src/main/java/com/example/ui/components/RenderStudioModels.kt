@@ -18,17 +18,17 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class RenderStudioTab(val label: String, val icon: ImageVector) {
-    RATIO("အချိုး", Icons.Rounded.AspectRatio),
-    SIZE("အရွယ်", Icons.Rounded.PhotoSizeSelectLarge),
-    MOVE("ရွှေ့", Icons.Rounded.OpenWith),
-    ZOOM("ချဲ့", Icons.Rounded.ZoomIn),
-    FILL("နောက်ခံ", Icons.Rounded.BlurOn),
-    MIRROR("မှန်ပြန်", Icons.Rounded.Flip),
-    LOOK("အရောင်", Icons.Rounded.AutoFixHigh),
-    OVERLAY("ပုံ/စာ", Icons.Rounded.Layers),
-    MUSIC("တေးဂီတ", Icons.Rounded.MusicNote),
-    EXTRAS("အခြား", Icons.Rounded.Tune),
+enum class RenderStudioTab(val label: String, val enLabel: String, val icon: ImageVector) {
+    RATIO("အချိုး", "Ratio", Icons.Rounded.AspectRatio),
+    SIZE("အရွယ်", "Size", Icons.Rounded.PhotoSizeSelectLarge),
+    MOVE("ရွှေ့", "Move", Icons.Rounded.OpenWith),
+    ZOOM("ချဲ့", "Zoom", Icons.Rounded.ZoomIn),
+    FILL("နောက်ခံ", "Fill", Icons.Rounded.BlurOn),
+    MIRROR("မှန်ပြန်", "Mirror", Icons.Rounded.Flip),
+    LOOK("အရောင်", "Look", Icons.Rounded.AutoFixHigh),
+    OVERLAY("ပုံ/စာ", "Overlay", Icons.Rounded.Layers),
+    MUSIC("တေးဂီတ", "Music", Icons.Rounded.MusicNote),
+    EXTRAS("အခြား", "Extras", Icons.Rounded.Tune),
 }
 
 val STUDIO_COLOR_SWATCHES: List<Long> = listOf(

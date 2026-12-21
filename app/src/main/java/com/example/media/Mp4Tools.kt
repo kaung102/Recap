@@ -390,7 +390,7 @@ object Mp4Tools {
                                         useSonic = useSonic,
                                         voiceSpeed = voiceSpeed,
                                         pitchFactor = pitchFactor,
-                                        trimSilence = settings.safePauseBetweenLinesMs == 0L,
+                                        trimSilence = true,
                                         workDir = workDir,
                                     )
                                 }
@@ -705,6 +705,28 @@ object Mp4Tools {
         val endFrame = (lastActive + tailFrames + 1).coerceAtMost(totalFrames)
         if (endFrame - startFrame >= totalFrames - (sampleRate / 25)) return samples
         return samples.copyOfRange(startFrame * channels, endFrame * channels)
+    }
+
+    /**
+     * Measures the real active speech duration of a TTS WAV file after trimming leading/trailing
+     * dead silence so video slots and short-chunk subtitles lock tightly to the spoken voice.
+     */
+    fun measureTrimmedWavDurationMs(
+        wavFile: File,
+        trimSilence: Boolean = true,
+    ): Long? {
+        if (!wavFile.exists() || wavFile.length() <= 44L || wavFile.length() > 16L * 1024L * 1024L) {
+            return null
+        }
+        val wav = readWavPcm16(wavFile) ?: return null
+        if (wav.sampleRate <= 0 || wav.channels <= 0 || wav.samples.isEmpty()) return null
+        val effective = if (trimSilence) {
+            trimEdgeSilence(wav.samples, wav.sampleRate, wav.channels)
+        } else {
+            wav.samples
+        }
+        val frames = effective.size / wav.channels
+        return ((frames * 1000L) / wav.sampleRate.toLong()).coerceAtLeast(150L)
     }
 
     @OptIn(UnstableApi::class)

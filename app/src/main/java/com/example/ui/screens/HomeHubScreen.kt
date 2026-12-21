@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ApiKeySettings
 import com.example.ui.components.DarkStudioCard
 import com.example.ui.components.WarningBanner
+import com.example.ui.i18n.tr
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberDeep
@@ -125,7 +126,7 @@ fun HomeHubScreen(
                         color = TextPrimary,
                     )
                     Text(
-                        text = "မြန်မာ AI အသံသွင်းနှင့် ဗီဒီယိုတည်းဖြတ်ကိရိယာ",
+                        text = tr("မြန်မာ AI အသံသွင်းနှင့် ဗီဒီယိုတည်းဖြတ်ကိရိယာ", "AI Dubbing & Video Recap Studio"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
@@ -136,7 +137,7 @@ fun HomeHubScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.History,
-                        contentDescription = "မှတ်တမ်း",
+                        contentDescription = tr("မှတ်တမ်း", "History"),
                         tint = TextPrimary,
                     )
                 }
@@ -146,7 +147,7 @@ fun HomeHubScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "ဆက်တင်များ",
+                        contentDescription = tr("ဆက်တင်များ", "Settings"),
                         tint = TextPrimary,
                     )
                 }
@@ -177,7 +178,7 @@ fun HomeHubScreen(
                         ) {
                             FabMenuItem(
                                 icon = Icons.Rounded.History,
-                                label = "မှတ်တမ်း ($projectCount)",
+                                label = "${tr("မှတ်တမ်း", "History")} ($projectCount)",
                                 onClick = {
                                     fabExpanded = false
                                     onOpenHistory()
@@ -186,7 +187,7 @@ fun HomeHubScreen(
                             )
                             FabMenuItem(
                                 icon = Icons.Rounded.Settings,
-                                label = "ဆက်တင်နှင့် Keys",
+                                label = tr("ဆက်တင်နှင့် Keys", "Settings & Keys"),
                                 onClick = {
                                     fabExpanded = false
                                     onOpenSettings()
@@ -232,8 +233,11 @@ fun HomeHubScreen(
                             if (!settings.hasGeminiKey) add("Gemini")
                         }.joinToString(" & ")
                         WarningBanner(
-                            message = "$missing API key မထည့်ရသေးပါ။ Step 2 နဲ့ Step 3 အတွက် ဆက်တင်မှာ ထည့်ပေးပါ။",
-                            actionLabel = "ထည့်ရန်",
+                            message = tr(
+                                "$missing API key မထည့်ရသေးပါ။ Step 2 နဲ့ Step 3 အတွက် ဆက်တင်မှာ ထည့်ပေးပါ။",
+                                "$missing API key is missing. Add it in Settings for Step 2 and Step 3.",
+                            ),
+                            actionLabel = tr("ထည့်ရန်", "Add Key"),
                             onAction = onOpenSettings,
                         )
                     }
@@ -264,12 +268,12 @@ fun HomeHubScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Nara Mini v1 + ဖုန်းတွင်း GL Render",
+                                    text = tr("Nara Mini v1 + ဖုန်းတွင်း GL Render", "Nara Mini v1 + On-Device GL Render"),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                 )
                                 Text(
-                                    text = "အခမဲ့ မြန်မာအသံ • မြန်ဆန်သော ဗီဒီယိုထုတ်လုပ်မှု",
+                                    text = tr("အခမဲ့ မြန်မာအသံ • မြန်ဆန်သော ဗီဒီယိုထုတ်လုပ်မှု", "Kokoro ONNX Burmese Voice • Fast Export"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                 )
@@ -282,8 +286,8 @@ fun HomeHubScreen(
                 item {
                     HeroActionBanner(
                         icon = Icons.Rounded.GraphicEq,
-                        title = "အသံသွင်း ဗီဒီယိုလုပ်မည်",
-                        subtitle = "ဇာတ်ကားရှည်များကို မြန်မာ Recap ပြုလုပ်ရန်",
+                        title = tr("အသံသွင်း ဗီဒီယိုလုပ်မည်", "Create Dubbing"),
+                        subtitle = tr("ဇာတ်ကားရှည်များကို မြန်မာ Recap ပြုလုပ်ရန်", "Turn long videos into Burmese recaps"),
                         onClick = onCreateDubbing,
                         testTag = "hub_create_dubbing",
                     )
@@ -293,8 +297,8 @@ fun HomeHubScreen(
                 item {
                     HeroActionBanner(
                         icon = Icons.Rounded.Download,
-                        title = "Bilibili ဒေါင်းလုဒ်",
-                        subtitle = "Bilibili ဗီဒီယိုများ ဒေါင်းလုဒ်ဆွဲရန်",
+                        title = tr("Bilibili ဒေါင်းလုဒ်", "Bilibili Downloader"),
+                        subtitle = tr("Bilibili ဗီဒီယိုများ ဒေါင်းလုဒ်ဆွဲရန်", "Download Bilibili episodes directly"),
                         onClick = onOpenBilibili,
                         testTag = "hub_bilibili_downloader",
                     )
@@ -308,8 +312,8 @@ fun HomeHubScreen(
                     ) {
                         ToolGridCard(
                             icon = Icons.Rounded.ContentCut,
-                            title = "အပိုင်းခွဲရန်",
-                            subtitle = "အပိုင်းလိုက် ဖြတ်ရန်",
+                            title = tr("အပိုင်းခွဲရန်", "Episode Maker"),
+                            subtitle = tr("အပိုင်းလိုက် ဖြတ်ရန်", "Split into parts"),
                             isNew = false,
                             onClick = onOpenEpisodeMaker,
                             modifier = Modifier.weight(1f),
@@ -317,8 +321,8 @@ fun HomeHubScreen(
                         )
                         ToolGridCard(
                             icon = Icons.Rounded.Image,
-                            title = "Thumbnail လုပ်ရန်",
-                            subtitle = "ကာဗာပုံ ဖန်တီးရန်",
+                            title = tr("Thumbnail လုပ်ရန်", "Thumbnail Maker"),
+                            subtitle = tr("ကာဗာပုံ ဖန်တီးရန်", "Create cover art"),
                             isNew = false,
                             onClick = onOpenThumbnailMaker,
                             modifier = Modifier.weight(1f),
@@ -335,8 +339,8 @@ fun HomeHubScreen(
                     ) {
                         ToolGridCard(
                             icon = Icons.Rounded.VideoLibrary,
-                            title = "ဗီဒီယိုဆက်ရန်",
-                            subtitle = "ကလစ်များ ပေါင်းရန်",
+                            title = tr("ဗီဒီယိုဆက်ရန်", "Combine Clips"),
+                            subtitle = tr("ကလစ်များ ပေါင်းရန်", "Join clips fast"),
                             isNew = true,
                             onClick = onOpenCombineClips,
                             modifier = Modifier.weight(1f),
@@ -344,8 +348,8 @@ fun HomeHubScreen(
                         )
                         ToolGridCard(
                             icon = Icons.Rounded.ClosedCaption,
-                            title = "စာတန်းထိုးရန်",
-                            subtitle = "စာတန်းသီးသန့် ထိုးရန်",
+                            title = tr("စာတန်းထိုးရန်", "Subtitle Mode"),
+                            subtitle = tr("စာတန်းသီးသန့် ထိုးရန်", "Burn subtitles only"),
                             isNew = true,
                             onClick = onOpenSubtitleMode,
                             modifier = Modifier.weight(1f),
@@ -371,7 +375,7 @@ fun HomeHubScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Processed on your device",
+                            text = tr("သင့်ဖုန်းထဲတွင်သာ အလုပ်လုပ်သည်", "Processed on your device"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextMuted,
                         )

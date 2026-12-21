@@ -165,11 +165,12 @@ class GlPartRenderer(private val context: Context) {
                 setShadowLayer(shadowRadius, 0f, 2f, Color.argb(235, 0, 0, 0))
             }
 
-            val maxTextWidth = (canvasWidth * 0.90f).toInt()
+            val maxTextWidth = (canvasWidth * if (burnIn.shortChunks) 0.94f else 0.90f).toInt()
             val cleanText = text.trim()
             val baseSize = burnIn.fontSizePx.coerceIn(24f, 72f)
-            // Short chunks show crisp 1-line punchy text (no truncation!); whole line auto-scales gently so all words fit.
-            val effectiveSize = if (!burnIn.shortChunks) {
+            // Short chunks auto-fit gently to 1 crisp punchy line (no orphan 2-line wrap, zero truncation).
+            // Whole line auto-scales so every word fits comfortably.
+            var effectiveSize = if (!burnIn.shortChunks) {
                 when {
                     cleanText.length > 160 -> (baseSize * 0.72f).coerceAtLeast(24f)
                     cleanText.length > 110 -> (baseSize * 0.82f).coerceAtLeast(26f)
@@ -181,13 +182,29 @@ class GlPartRenderer(private val context: Context) {
             }
             textPaint.textSize = effectiveSize
 
-            val staticLayout = StaticLayout.Builder
+            var staticLayout = StaticLayout.Builder
                 .obtain(cleanText, 0, cleanText.length, textPaint, maxTextWidth)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setLineSpacing(8f, 1.16f)
+                .setLineSpacing(6f, 1.12f)
                 .setIncludePad(true)
-                .setMaxLines(if (burnIn.shortChunks) 2 else 6)
+                .setMaxLines(if (burnIn.shortChunks) 10 else 6)
                 .build()
+
+            if (burnIn.shortChunks && staticLayout.lineCount > 1) {
+                var candidate = effectiveSize - 3f
+                while (candidate >= 24f && staticLayout.lineCount > 1) {
+                    textPaint.textSize = candidate
+                    staticLayout = StaticLayout.Builder
+                        .obtain(cleanText, 0, cleanText.length, textPaint, maxTextWidth)
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        .setLineSpacing(6f, 1.12f)
+                        .setIncludePad(true)
+                        .setMaxLines(10)
+                        .build()
+                    effectiveSize = candidate
+                    candidate -= 3f
+                }
+            }
 
             val textHeight = staticLayout.height.toFloat()
             var maxLineWidth = 0f
@@ -195,28 +212,47 @@ class GlPartRenderer(private val context: Context) {
                 maxLineWidth = maxOf(maxLineWidth, staticLayout.getLineWidth(i))
             }
 
-            val padX = 32f
-            val padY = 20f
+            val padX = if (burnIn.showBackdrop) 26f else 18f
+            val padY = if (burnIn.showBackdrop) 14f else 10f
             val bottomPadding = 10f
-            val boxWidth = (maxLineWidth + padX * 2).coerceAtMost(canvasWidth * 0.94f)
+            val boxWidth = (maxLineWidth + padX * 2).coerceAtMost(canvasWidth * 0.96f)
             val boxLeft = (canvasWidth - boxWidth) / 2f
             val boxBottom = canvasHeight - bottomPadding
             val boxTop = (boxBottom - textHeight - padY * 2).coerceAtLeast(8f)
 
             if (burnIn.showBackdrop) {
                 val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(190, 12, 12, 16)
+                    color = Color.argb(155, 10, 10, 14)
                 }
                 canvas.drawRoundRect(
                     RectF(boxLeft, boxTop, boxLeft + boxWidth, boxBottom),
-                    20f,
-                    20f,
+                    18f,
+                    18f,
                     bgPaint,
                 )
             }
 
             canvas.save()
             canvas.translate((canvasWidth - maxTextWidth) / 2f, boxTop + padY)
+            if (!burnIn.showBackdrop) {
+                // Crisp dark outline behind text over blurred video (clean reference-video style)
+                val strokePaint = TextPaint(textPaint).apply {
+                    style = Paint.Style.STROKE
+                    strokeJoin = Paint.Join.ROUND
+                    strokeMiter = 4f
+                    strokeWidth = (effectiveSize * 0.14f).coerceIn(4f, 8f)
+                    color = Color.argb(235, 0, 0, 0)
+                    clearShadowLayer()
+                }
+                val strokeLayout = StaticLayout.Builder
+                    .obtain(cleanText, 0, cleanText.length, strokePaint, maxTextWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setLineSpacing(6f, 1.12f)
+                    .setIncludePad(true)
+                    .setMaxLines(if (burnIn.shortChunks) 10 else 6)
+                    .build()
+                strokeLayout.draw(canvas)
+            }
             staticLayout.draw(canvas)
             canvas.restore()
 
@@ -280,6 +316,7 @@ class GlPartRenderer(private val context: Context) {
         outputPartFile: File,
         partGlobalStartSec: Float = 0f,
         targetDurationMs: Long = 0L,
+        spokenDurationMs: Long = 0L,
         cachedLogoBitmap: Bitmap? = null,
         cachedWatermarkBitmap: Bitmap? = null,
         preparedPhotos: List<PreparedPhotoOverlay> = emptyList(),
@@ -340,9 +377,14 @@ class GlPartRenderer(private val context: Context) {
             textureSurface = GlOutputTextureSurface(oesTexId)
 
             if (burnIn.enabled && subtitleText.isNotBlank()) {
+                val subtitleSpanUs = if (spokenDurationMs > 0L) {
+                    (spokenDurationMs * 1000L).coerceIn(150_000L, targetDurationUs)
+                } else {
+                    targetDurationUs
+                }
                 val timedChunks = SubtitleChunker.buildTimedChunks(
                     text = subtitleText,
-                    totalDurationUs = targetDurationUs,
+                    totalDurationUs = subtitleSpanUs,
                     shortChunks = burnIn.shortChunks,
                 )
                 timedChunks.forEach { chunk ->
@@ -760,8 +802,15 @@ private data class UploadedSubtitleChunk(
 
 private class GlPartScene {
     private var videoProgram = 0
+    private var blurProgram = 0
     private var overlayProgram = 0
     private var oesTextureId = 0
+    private var blurFboA = 0
+    private var blurFboB = 0
+    private var blurTexA = 0
+    private var blurTexB = 0
+    private var blurFboW = 0
+    private var blurFboH = 0
     private val uploadedSubtitleChunks = mutableListOf<UploadedSubtitleChunk>()
     private var logoTexId = 0
     private var watermarkTexId = 0
@@ -789,6 +838,13 @@ private class GlPartScene {
     private var vBlurBoxRectLoc = 0
     private var vBlurBoxStrengthLoc = 0
     private var vOutputAspectLoc = 0
+    private var vUseBlurTexLoc = 0
+    private var vBlurTexSamplerLoc = 0
+    private var vBgUseBlurTexLoc = 0
+
+    private var bPosLoc = 0
+    private var bTexLoc = 0
+    private var bStepLoc = 0
 
     private var oPosLoc = 0
     private var oTexLoc = 0
@@ -841,11 +897,104 @@ private class GlPartScene {
         vBlurBoxRectLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBoxRect")
         vBlurBoxStrengthLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBoxStrength")
         vOutputAspectLoc = GLES20.glGetUniformLocation(videoProgram, "uOutputAspect")
+        vUseBlurTexLoc = GLES20.glGetUniformLocation(videoProgram, "uUseBlurTex")
+        vBlurTexSamplerLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurTex")
+        vBgUseBlurTexLoc = GLES20.glGetUniformLocation(videoProgram, "uBgUseBlurTex")
+
+        blurProgram = createProgram(VERTEX_SHADER, GAUSSIAN_BLUR_FRAGMENT_SHADER)
+        bPosLoc = GLES20.glGetAttribLocation(blurProgram, "aPosition")
+        bTexLoc = GLES20.glGetAttribLocation(blurProgram, "aTexCoord")
+        bStepLoc = GLES20.glGetUniformLocation(blurProgram, "uTexelStep")
 
         overlayProgram = createProgram(OVERLAY_VERTEX_SHADER, OVERLAY_FRAGMENT_SHADER)
         oPosLoc = GLES20.glGetAttribLocation(overlayProgram, "aPosition")
         oTexLoc = GLES20.glGetAttribLocation(overlayProgram, "aTexCoord")
         oAlphaLoc = GLES20.glGetUniformLocation(overlayProgram, "uAlpha")
+    }
+
+    private fun ensureBlurFbos(outputWidth: Int, outputHeight: Int) {
+        val targetW = (outputWidth / 8).coerceIn(96, 224)
+        val targetH = (outputHeight / 8).coerceIn(96, 224)
+        if (blurFboA != 0 && blurFboB != 0 && blurFboW == targetW && blurFboH == targetH) return
+        deleteBlurFbos()
+        val a = createFboAndTexture(targetW, targetH)
+        val b = createFboAndTexture(targetW, targetH)
+        blurFboA = a.first
+        blurTexA = a.second
+        blurFboB = b.first
+        blurTexB = b.second
+        blurFboW = targetW
+        blurFboH = targetH
+    }
+
+    private fun createFboAndTexture(width: Int, height: Int): Pair<Int, Int> {
+        val texIds = IntArray(1)
+        GLES20.glGenTextures(1, texIds, 0)
+        val texId = texIds[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+        )
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        val fboIds = IntArray(1)
+        GLES20.glGenFramebuffers(1, fboIds, 0)
+        val fboId = fboIds[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
+        GLES20.glFramebufferTexture2D(
+            GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D, texId, 0,
+        )
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        return fboId to texId
+    }
+
+    private fun deleteBlurFbos() {
+        val fbos = buildList {
+            if (blurFboA != 0) add(blurFboA)
+            if (blurFboB != 0) add(blurFboB)
+        }.toIntArray()
+        if (fbos.isNotEmpty()) GLES20.glDeleteFramebuffers(fbos.size, fbos, 0)
+        val texs = buildList {
+            if (blurTexA != 0) add(blurTexA)
+            if (blurTexB != 0) add(blurTexB)
+        }.toIntArray()
+        if (texs.isNotEmpty()) GLES20.glDeleteTextures(texs.size, texs, 0)
+        blurFboA = 0; blurFboB = 0; blurTexA = 0; blurTexB = 0; blurFboW = 0; blurFboH = 0
+    }
+
+    private fun runGaussianPasses(iterations: Int, spread: Float) {
+        GLES20.glUseProgram(blurProgram)
+        quadVertices.position(0)
+        GLES20.glEnableVertexAttribArray(bPosLoc)
+        GLES20.glVertexAttribPointer(bPosLoc, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
+        videoTexCoords.position(0)
+        GLES20.glEnableVertexAttribArray(bTexLoc)
+        GLES20.glVertexAttribPointer(bTexLoc, 2, GLES20.GL_FLOAT, false, 0, videoTexCoords)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+
+        val stepX = spread / blurFboW.coerceAtLeast(1).toFloat()
+        val stepY = spread / blurFboH.coerceAtLeast(1).toFloat()
+        for (i in 0 until iterations) {
+            // Horizontal pass: A -> B
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFboB)
+            GLES20.glViewport(0, 0, blurFboW, blurFboH)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTexA)
+            GLES20.glUniform2f(bStepLoc, stepX, 0f)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            // Vertical pass: B -> A
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFboA)
+            GLES20.glViewport(0, 0, blurFboW, blurFboH)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTexB)
+            GLES20.glUniform2f(bStepLoc, 0f, stepY)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
     fun createOesTexture(): Int {
@@ -946,57 +1095,150 @@ private class GlPartScene {
 
         val filter = look.filterPreset
         val hueRad = look.safeHue * (PI.toFloat() / 180f)
-
-        GLES20.glUseProgram(videoProgram)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
-        GLES20.glUniformMatrix4fv(vStMatrixLoc, 1, false, stMatrix, 0)
-        GLES20.glUniform1f(vMirrorLoc, if (mirrorHorizontal) 1f else 0f)
-        GLES20.glUniform1f(vGrainLoc, look.safeGrain / 100f)
-        GLES20.glUniform1f(vTimeLoc, globalTimeSec)
-        GLES20.glUniform1f(vHueSinLoc, sin(hueRad))
-        GLES20.glUniform1f(vHueCosLoc, cos(hueRad))
-        GLES20.glUniform1f(vSatLoc, filter.saturation)
-        GLES20.glUniform1f(vContrastLoc, filter.contrast)
-        GLES20.glUniform1f(vBrightLoc, filter.brightness)
-        GLES20.glUniform3f(vTintLoc, filter.tintR, filter.tintG, filter.tintB)
-
         val bb = overlay.blurBox
-        GLES20.glUniform1f(vBlurBoxEnabledLoc, if (bb.enabled && bb.safeBlur > 0) 1f else 0f)
-        // Convert top-origin normalized rect to GL bottom-origin vTexCoord space
+        val bbEnabled = bb.enabled && bb.safeBlur > 0
+        val bbStrength = bb.normalizedShaderStrength
         val bbLeft = bb.safeLeft
         val bbBottom = (1f - (bb.safeTop + bb.safeHeight)).coerceIn(0f, 1f)
         val bbRight = (bb.safeLeft + bb.safeWidth).coerceIn(0f, 1f)
         val bbTop = (1f - bb.safeTop).coerceIn(0f, 1f)
-        GLES20.glUniform4f(vBlurBoxRectLoc, bbLeft, bbBottom, bbRight, bbTop)
-        GLES20.glUniform1f(vBlurBoxStrengthLoc, bb.normalizedShaderStrength)
-        GLES20.glUniform1f(vOutputAspectLoc, (outputWidth.toFloat() / outputHeight.coerceAtLeast(1)).coerceIn(0.4f, 2.5f))
+        val outputAspect = (outputWidth.toFloat() / outputHeight.coerceAtLeast(1)).coerceIn(0.4f, 2.5f)
+        val needBgFbo = drawBlurredBackground && blurStrength > 0.02f
 
-        quadVertices.position(0)
-        GLES20.glEnableVertexAttribArray(vPosLoc)
-        GLES20.glVertexAttribPointer(vPosLoc, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
-
-        videoTexCoords.position(0)
-        GLES20.glEnableVertexAttribArray(vTexLoc)
-        GLES20.glVertexAttribPointer(vTexLoc, 2, GLES20.GL_FLOAT, false, 0, videoTexCoords)
-
-        // Pass 1: Blurred cover background when FillMode == BLUR and aspects differ
-        if (drawBlurredBackground) {
-            GLES20.glUniform2f(vScaleLoc, scales.bgScaleX, scales.bgScaleY)
-            GLES20.glUniform2f(vPanLoc, 0f, 0f)
-            GLES20.glUniform1f(vBlurLoc, blurStrength.coerceIn(0f, 1f))
-            GLES20.glUniform1f(vDimLoc, if (blurStrength > 0.02f) 0.65f else 0.35f)
-            GLES20.glUniform1f(vClipBoundsLoc, 0f)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        if (bbEnabled || needBgFbo) {
+            ensureBlurFbos(outputWidth, outputHeight)
         }
 
-        // Pass 2: Foreground frame (contain/crop + size + zoom + pan + mirror + look + blur box)
+        fun bindCommonVideoAttribs() {
+            GLES20.glUseProgram(videoProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+            GLES20.glUniformMatrix4fv(vStMatrixLoc, 1, false, stMatrix, 0)
+            GLES20.glUniform1f(vMirrorLoc, if (mirrorHorizontal) 1f else 0f)
+            GLES20.glUniform1f(vOutputAspectLoc, outputAspect)
+            GLES20.glUniform1i(vBlurTexSamplerLoc, 1)
+
+            quadVertices.position(0)
+            GLES20.glEnableVertexAttribArray(vPosLoc)
+            GLES20.glVertexAttribPointer(vPosLoc, 2, GLES20.GL_FLOAT, false, 0, quadVertices)
+
+            videoTexCoords.position(0)
+            GLES20.glEnableVertexAttribArray(vTexLoc)
+            GLES20.glVertexAttribPointer(vTexLoc, 2, GLES20.GL_FLOAT, false, 0, videoTexCoords)
+        }
+
+        fun setNeutralColorForDownsample() {
+            GLES20.glUniform1f(vGrainLoc, 0f)
+            GLES20.glUniform1f(vTimeLoc, globalTimeSec)
+            GLES20.glUniform1f(vHueSinLoc, 0f)
+            GLES20.glUniform1f(vHueCosLoc, 1f)
+            GLES20.glUniform1f(vSatLoc, 1f)
+            GLES20.glUniform1f(vContrastLoc, 1f)
+            GLES20.glUniform1f(vBrightLoc, 0f)
+            GLES20.glUniform3f(vTintLoc, 1f, 1f, 1f)
+            GLES20.glUniform1f(vBlurLoc, 0f)
+            GLES20.glUniform1f(vDimLoc, 1f)
+            GLES20.glUniform1f(vBlurBoxEnabledLoc, 0f)
+            GLES20.glUniform1f(vUseBlurTexLoc, 0f)
+            GLES20.glUniform1f(vBgUseBlurTexLoc, 0f)
+        }
+
+        fun setLookColorUniforms() {
+            GLES20.glUniform1f(vGrainLoc, look.safeGrain / 100f)
+            GLES20.glUniform1f(vTimeLoc, globalTimeSec)
+            GLES20.glUniform1f(vHueSinLoc, sin(hueRad))
+            GLES20.glUniform1f(vHueCosLoc, cos(hueRad))
+            GLES20.glUniform1f(vSatLoc, filter.saturation)
+            GLES20.glUniform1f(vContrastLoc, filter.contrast)
+            GLES20.glUniform1f(vBrightLoc, filter.brightness)
+            GLES20.glUniform3f(vTintLoc, filter.tintR, filter.tintG, filter.tintB)
+            GLES20.glUniform4f(vBlurBoxRectLoc, bbLeft, bbBottom, bbRight, bbTop)
+            GLES20.glUniform1f(vBlurBoxStrengthLoc, bbStrength)
+        }
+
+        // Pass 1: Silky multi-pass Gaussian blurred cover background (FillMode == BLUR)
+        if (drawBlurredBackground) {
+            if (needBgFbo && blurFboA != 0) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFboA)
+                GLES20.glViewport(0, 0, blurFboW, blurFboH)
+                bindCommonVideoAttribs()
+                setNeutralColorForDownsample()
+                GLES20.glUniform2f(vScaleLoc, scales.bgScaleX, scales.bgScaleY)
+                GLES20.glUniform2f(vPanLoc, 0f, 0f)
+                GLES20.glUniform1f(vClipBoundsLoc, 0f)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+                val bgPasses = if (blurStrength > 0.55f) 3 else 2
+                val bgSpread = 0.85f + blurStrength.coerceIn(0f, 1f) * 1.15f
+                runGaussianPasses(bgPasses, bgSpread)
+
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glViewport(0, 0, outputWidth, outputHeight)
+                bindCommonVideoAttribs()
+                setLookColorUniforms()
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTexA)
+                GLES20.glUniform2f(vScaleLoc, scales.bgScaleX, scales.bgScaleY)
+                GLES20.glUniform2f(vPanLoc, 0f, 0f)
+                GLES20.glUniform1f(vBlurLoc, 0f)
+                GLES20.glUniform1f(vDimLoc, 0.65f)
+                GLES20.glUniform1f(vClipBoundsLoc, 0f)
+                GLES20.glUniform1f(vBlurBoxEnabledLoc, 0f)
+                GLES20.glUniform1f(vUseBlurTexLoc, 0f)
+                GLES20.glUniform1f(vBgUseBlurTexLoc, 1f)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            } else {
+                bindCommonVideoAttribs()
+                setLookColorUniforms()
+                GLES20.glUniform2f(vScaleLoc, scales.bgScaleX, scales.bgScaleY)
+                GLES20.glUniform2f(vPanLoc, 0f, 0f)
+                GLES20.glUniform1f(vBlurLoc, blurStrength.coerceIn(0f, 1f))
+                GLES20.glUniform1f(vDimLoc, 0.35f)
+                GLES20.glUniform1f(vClipBoundsLoc, 0f)
+                GLES20.glUniform1f(vBlurBoxEnabledLoc, 0f)
+                GLES20.glUniform1f(vUseBlurTexLoc, 0f)
+                GLES20.glUniform1f(vBgUseBlurTexLoc, 0f)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            }
+        }
+
+        // Pre-pass for Blur Box: downsample foreground frame & apply creamy separable Gaussian blur
+        if (bbEnabled && blurFboA != 0) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFboA)
+            GLES20.glViewport(0, 0, blurFboW, blurFboH)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            bindCommonVideoAttribs()
+            setNeutralColorForDownsample()
+            GLES20.glUniform2f(vScaleLoc, scales.fgScaleX, scales.fgScaleY)
+            GLES20.glUniform2f(vPanLoc, panOffsetX, panOffsetY)
+            GLES20.glUniform1f(vClipBoundsLoc, 0f)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            val boxPasses = if (bbStrength >= 0.72f) 3 else 2
+            val boxSpread = 0.90f + bbStrength * 1.10f
+            runGaussianPasses(boxPasses, boxSpread)
+        }
+
+        // Pass 2: Foreground frame (contain/crop + size + zoom + pan + mirror + look + feathered frosted blur box)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, outputWidth, outputHeight)
+        bindCommonVideoAttribs()
+        setLookColorUniforms()
+        if (bbEnabled && blurTexA != 0) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTexA)
+        }
         GLES20.glUniform2f(vScaleLoc, scales.fgScaleX, scales.fgScaleY)
         GLES20.glUniform2f(vPanLoc, panOffsetX, panOffsetY)
         GLES20.glUniform1f(vBlurLoc, 0f)
         GLES20.glUniform1f(vDimLoc, 1.0f)
         GLES20.glUniform1f(vClipBoundsLoc, if (drawBlurredBackground || look.safeVideoSize < 0.99f) 1f else 0f)
+        GLES20.glUniform1f(vBlurBoxEnabledLoc, if (bbEnabled) 1f else 0f)
+        GLES20.glUniform1f(vUseBlurTexLoc, if (bbEnabled && blurTexA != 0) 1f else 0f)
+        GLES20.glUniform1f(vBgUseBlurTexLoc, 0f)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
 
         // Pass 3: 2D RGBA Overlays (photo layers, legacy logo, text layers, bouncing watermark, subtitles)
         val hasAnyOverlay = logoTexId != 0 || watermarkTexId != 0 || uploadedSubtitleChunks.isNotEmpty() ||
@@ -1062,9 +1304,8 @@ private class GlPartScene {
                 drawOverlayQuad(watermarkTexId, rect, 1.0f)
             }
 
-            // Burned-in Burmese subtitle (timed short chunks or whole line, pinned safely above bottom edge)
+            // Burned-in Burmese subtitle (timed short chunks or whole line; clears cleanly once speech ends)
             val activeSubChunk = uploadedSubtitleChunks.firstOrNull { localTimeUs >= it.startUs && localTimeUs < it.endUs }
-                ?: uploadedSubtitleChunks.lastOrNull()
             if (activeSubChunk != null && activeSubChunk.texId != 0) {
                 val rect = RenderPipelineMath.computeSubtitleNdcRect(
                     outputWidth = outputWidth,
@@ -1162,7 +1403,9 @@ private class GlPartScene {
             uploadedTexts.forEach { if (it.texId != 0) add(it.texId) }
         }.toIntArray()
         if (ids.isNotEmpty()) GLES20.glDeleteTextures(ids.size, ids, 0)
+        deleteBlurFbos()
         if (videoProgram != 0) GLES20.glDeleteProgram(videoProgram)
+        if (blurProgram != 0) GLES20.glDeleteProgram(blurProgram)
         if (overlayProgram != 0) GLES20.glDeleteProgram(overlayProgram)
     }
 
@@ -1223,6 +1466,7 @@ private class GlPartScene {
         precision mediump float;
         varying vec2 vTexCoord;
         uniform samplerExternalOES sTexture;
+        uniform sampler2D uBlurTex;
         uniform mat4 uSTMatrix;
         uniform vec2 uScale;
         uniform vec2 uPan;
@@ -1242,6 +1486,8 @@ private class GlPartScene {
         uniform vec4 uBlurBoxRect;
         uniform float uBlurBoxStrength;
         uniform float uOutputAspect;
+        uniform float uUseBlurTex;
+        uniform float uBgUseBlurTex;
 
         vec4 sampleTransformed(vec2 uv) {
             vec2 muv = uv;
@@ -1290,46 +1536,17 @@ private class GlPartScene {
             return sum;
         }
 
-        vec4 frostedBlurBoxSample(vec2 uv, float strength) {
-            float rx = strength * 0.028 / max(uOutputAspect, 0.5);
-            float ry = strength * 0.028;
-            vec4 sum = sampleTransformed(uv) * 0.090;
-            // Ring 1 (tight inner kernel)
-            vec2 r1 = vec2(rx * 0.45, ry * 0.45);
-            sum += sampleTransformed(clamp(uv + vec2(r1.x, 0.0), 0.0, 1.0)) * 0.055;
-            sum += sampleTransformed(clamp(uv - vec2(r1.x, 0.0), 0.0, 1.0)) * 0.055;
-            sum += sampleTransformed(clamp(uv + vec2(0.0, r1.y), 0.0, 1.0)) * 0.055;
-            sum += sampleTransformed(clamp(uv - vec2(0.0, r1.y), 0.0, 1.0)) * 0.055;
-            sum += sampleTransformed(clamp(uv + vec2(r1.x, r1.y), 0.0, 1.0)) * 0.045;
-            sum += sampleTransformed(clamp(uv + vec2(-r1.x, r1.y), 0.0, 1.0)) * 0.045;
-            sum += sampleTransformed(clamp(uv + vec2(r1.x, -r1.y), 0.0, 1.0)) * 0.045;
-            sum += sampleTransformed(clamp(uv + vec2(-r1.x, -r1.y), 0.0, 1.0)) * 0.045;
-            // Ring 2 (medium Gaussian radius)
-            vec2 r2 = vec2(rx * 1.0, ry * 1.0);
-            sum += sampleTransformed(clamp(uv + vec2(r2.x, 0.0), 0.0, 1.0)) * 0.040;
-            sum += sampleTransformed(clamp(uv - vec2(r2.x, 0.0), 0.0, 1.0)) * 0.040;
-            sum += sampleTransformed(clamp(uv + vec2(0.0, r2.y), 0.0, 1.0)) * 0.040;
-            sum += sampleTransformed(clamp(uv - vec2(0.0, r2.y), 0.0, 1.0)) * 0.040;
-            sum += sampleTransformed(clamp(uv + vec2(r2.x, r2.y), 0.0, 1.0)) * 0.032;
-            sum += sampleTransformed(clamp(uv + vec2(-r2.x, r2.y), 0.0, 1.0)) * 0.032;
-            sum += sampleTransformed(clamp(uv + vec2(r2.x, -r2.y), 0.0, 1.0)) * 0.032;
-            sum += sampleTransformed(clamp(uv + vec2(-r2.x, -r2.y), 0.0, 1.0)) * 0.032;
-            // Ring 3 (wide outer frosted sweep to completely obliterate hard subtitle strokes)
-            vec2 r3 = vec2(rx * 1.75, ry * 1.75);
-            sum += sampleTransformed(clamp(uv + vec2(r3.x, 0.0), 0.0, 1.0)) * 0.028;
-            sum += sampleTransformed(clamp(uv - vec2(r3.x, 0.0), 0.0, 1.0)) * 0.028;
-            sum += sampleTransformed(clamp(uv + vec2(0.0, r3.y), 0.0, 1.0)) * 0.028;
-            sum += sampleTransformed(clamp(uv - vec2(0.0, r3.y), 0.0, 1.0)) * 0.028;
-            sum += sampleTransformed(clamp(uv + vec2(r3.x, r3.y), 0.0, 1.0)) * 0.023;
-            sum += sampleTransformed(clamp(uv + vec2(-r3.x, r3.y), 0.0, 1.0)) * 0.023;
-            sum += sampleTransformed(clamp(uv + vec2(r3.x, -r3.y), 0.0, 1.0)) * 0.023;
-            sum += sampleTransformed(clamp(uv + vec2(-r3.x, -r3.y), 0.0, 1.0)) * 0.023;
-            // Subtle frosted veil softening bright edges underneath
-            vec3 frosted = mix(sum.rgb, vec3(dot(sum.rgb, vec3(0.299, 0.587, 0.114))), 0.12);
-            return vec4(frosted * 0.92, sum.a);
+        vec3 applyFrostedVeil(vec3 rgb) {
+            float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
+            return mix(rgb, vec3(luma), 0.10) * 0.94;
         }
 
         void main() {
+            if (uBgUseBlurTex > 0.5) {
+                vec3 bgCol = texture2D(uBlurTex, vTexCoord).rgb;
+                gl_FragColor = vec4(applyColorLook(bgCol) * uDim, 1.0);
+                return;
+            }
             vec2 centered = (vTexCoord - vec2(0.5)) * uScale + vec2(0.5) + uPan;
             if (uClipBounds > 0.5) {
                 if (centered.x < 0.0 || centered.x > 1.0 || centered.y < 0.0 || centered.y > 1.0) {
@@ -1340,12 +1557,21 @@ private class GlPartScene {
             vec4 color;
             if (uBlurStrength > 0.01) {
                 color = blurredSample(clamped, uBlurStrength * 0.032);
-            } else if (uBlurBoxEnabled > 0.5 &&
-                       vTexCoord.x >= uBlurBoxRect.x && vTexCoord.x <= uBlurBoxRect.z &&
-                       vTexCoord.y >= uBlurBoxRect.y && vTexCoord.y <= uBlurBoxRect.w) {
-                color = frostedBlurBoxSample(clamped, uBlurBoxStrength);
             } else {
                 color = sampleTransformed(clamped);
+                if (uBlurBoxEnabled > 0.5 && uUseBlurTex > 0.5) {
+                    vec2 boxSize = max(uBlurBoxRect.zw - uBlurBoxRect.xy, vec2(0.001));
+                    vec2 feather = min(boxSize * 0.18, vec2(0.012 / max(uOutputAspect, 0.5), 0.018));
+                    float mx = smoothstep(uBlurBoxRect.x, uBlurBoxRect.x + feather.x, vTexCoord.x) *
+                               (1.0 - smoothstep(uBlurBoxRect.z - feather.x, uBlurBoxRect.z, vTexCoord.x));
+                    float my = smoothstep(uBlurBoxRect.y, uBlurBoxRect.y + feather.y, vTexCoord.y) *
+                               (1.0 - smoothstep(uBlurBoxRect.w - feather.y, uBlurBoxRect.w, vTexCoord.y));
+                    float boxMask = mx * my;
+                    if (boxMask > 0.001) {
+                        vec3 frosted = applyFrostedVeil(texture2D(uBlurTex, vTexCoord).rgb);
+                        color = vec4(mix(color.rgb, frosted, boxMask), 1.0);
+                    }
+                }
             }
             vec3 graded = applyColorLook(color.rgb) * uDim;
             if (uGrain > 0.01 && uBlurStrength <= 0.01) {
@@ -1353,6 +1579,21 @@ private class GlPartScene {
                 graded = clamp(graded + n, 0.0, 1.0);
             }
             gl_FragColor = vec4(graded, 1.0);
+        }
+    """.trimIndent()
+
+    private val GAUSSIAN_BLUR_FRAGMENT_SHADER = """
+        precision mediump float;
+        varying vec2 vTexCoord;
+        uniform sampler2D sTexture;
+        uniform vec2 uTexelStep;
+        void main() {
+            vec4 sum = texture2D(sTexture, vTexCoord) * 0.227027;
+            sum += texture2D(sTexture, clamp(vTexCoord + uTexelStep * 1.384615, 0.0, 1.0)) * 0.316216;
+            sum += texture2D(sTexture, clamp(vTexCoord - uTexelStep * 1.384615, 0.0, 1.0)) * 0.316216;
+            sum += texture2D(sTexture, clamp(vTexCoord + uTexelStep * 3.230769, 0.0, 1.0)) * 0.070270;
+            sum += texture2D(sTexture, clamp(vTexCoord - uTexelStep * 3.230769, 0.0, 1.0)) * 0.070270;
+            gl_FragColor = sum;
         }
     """.trimIndent()
 

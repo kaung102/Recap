@@ -6,8 +6,11 @@ package com.example.util
  */
 object MyanmarErrorFormatter {
 
-    fun toBurmese(raw: String?): String {
+    fun toBurmese(raw: String?, isBurmese: Boolean = true): String {
         val msg = raw.orEmpty().trim()
+        if (!isBurmese) {
+            return msg.ifBlank { "An unexpected error occurred." }
+        }
         if (msg.isBlank()) return "မမျှော်လင့်သော အမှားတစ်ခု ဖြစ်ပွားခဲ့ပါသည်။"
         // If message is already predominantly Burmese, keep it as-is.
         val burmeseCount = msg.count { it in '\u1000'..'\u109F' }

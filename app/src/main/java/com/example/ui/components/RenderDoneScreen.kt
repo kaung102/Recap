@@ -71,6 +71,9 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.example.media.VideoMetadataHelper
+import com.example.ui.i18n.LocalIsBurmese
+import com.example.ui.i18n.tr
+import com.example.ui.i18n.trText
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberDeep
@@ -98,6 +101,7 @@ fun RenderDoneScreen(
     onSaveToGallery: () -> Unit,
 ) {
     val context = LocalContext.current
+    val isBurmese = LocalIsBurmese.current
     var isPlaying by remember { mutableStateOf(true) }
     var isExpanded by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -165,7 +169,7 @@ fun RenderDoneScreen(
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 TopStudioBar(
-                    title = "ပြီးဆုံးပါပြီ",
+                    title = tr("ပြီးဆုံးပါပြီ", "Done"),
                     onBack = onBack,
                 )
             },
@@ -199,7 +203,10 @@ fun RenderDoneScreen(
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
-                                text = String.format(Locale.US, "ဘက်ထရီအပူချိန် %.1f °C", peakBatteryTempC),
+                                text = tr(
+                                    String.format(Locale.US, "ဘက်ထရီအပူချိန် %.1f °C", peakBatteryTempC),
+                                    String.format(Locale.US, "Peak battery %.1f °C", peakBatteryTempC),
+                                ),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color(0xFFFFD8A6),
                             )
@@ -235,7 +242,7 @@ fun RenderDoneScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
-                            contentDescription = "ထုတ်လုပ်ပြီးပါပြီ",
+                            contentDescription = tr("ထုတ်လုပ်ပြီးပါပြီ", "Render complete"),
                             tint = TextPrimary,
                             modifier = Modifier.size(34.dp),
                         )
@@ -244,7 +251,7 @@ fun RenderDoneScreen(
 
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "ဗီဒီယို အဆင်သင့် ဖြစ်ပါပြီ",
+                    text = tr("ဗီဒီယို အဆင်သင့် ဖြစ်ပါပြီ", "Your video is ready"),
                     fontSize = 24.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = TextPrimary,
@@ -363,7 +370,7 @@ fun RenderDoneScreen(
                         append(aspectRatioLabel)
                         append(" · ")
                         append(durationText)
-                        if (savedToGallery) append(" · Gallery ထဲ သိမ်းပြီး")
+                        if (savedToGallery) append(trText(isBurmese, " · Gallery ထဲ သိမ်းပြီး", " · Saved to Gallery"))
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
@@ -372,7 +379,10 @@ fun RenderDoneScreen(
                 if (srtSaved) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "SRT စာတန်းဖိုင်ကို Downloads ထဲ သိမ်းပြီးပါပြီ",
+                        text = tr(
+                            "SRT စာတန်းဖိုင်ကို Downloads ထဲ သိမ်းပြီးပါပြီ",
+                            "SRT subtitle file saved to Downloads",
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = TextMuted,
                         textAlign = TextAlign.Center,
@@ -383,7 +393,7 @@ fun RenderDoneScreen(
 
                 // Full-width Share button
                 EmberGradientButton(
-                    text = "မျှဝေရန် (Share)",
+                    text = tr("မျှဝေရန် (Share)", "Share"),
                     onClick = {
                         val uri = FileProvider.getUriForFile(
                             context,
@@ -395,7 +405,9 @@ fun RenderDoneScreen(
                             putExtra(Intent.EXTRA_STREAM, uri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        context.startActivity(Intent.createChooser(intent, "ဗီဒီယို မျှဝေရန်"))
+                        context.startActivity(
+                            Intent.createChooser(intent, trText(isBurmese, "ဗီဒီယို မျှဝေရန်", "Share Video"))
+                        )
                     },
                     testTag = "done_share_button",
                 )
@@ -422,7 +434,7 @@ fun RenderDoneScreen(
                     ) {
                         Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("ပြန်ပြင်မည်", fontWeight = FontWeight.Medium)
+                        Text(tr("ပြန်ပြင်မည်", "Edit again"), fontWeight = FontWeight.Medium)
                     }
 
                     OutlinedButton(
@@ -450,7 +462,7 @@ fun RenderDoneScreen(
                     ) {
                         Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Gallery ဖွင့်ရန်", fontWeight = FontWeight.Medium)
+                        Text(tr("Gallery ဖွင့်ရန်", "Open gallery"), fontWeight = FontWeight.Medium)
                     }
                 }
 

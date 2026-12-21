@@ -41,12 +41,31 @@ class RenderRepository(private val context: Context) {
         val startMs = System.currentTimeMillis()
 
         val timelineBuilder = OnDeviceVideoRenderer(context)
+        val initialSegments = if (!settings.isSubtitleMode) {
+            segments.mapIndexed { idx, seg ->
+                if (cancelled.get()) throw InterruptedException("Render ကို ရပ်တန့်လိုက်ပါပြီ")
+                while (paused.get() && !cancelled.get()) Thread.sleep(150L)
+                if (seg.voiceAudioPath.isNotBlank()) {
+                    val wavFile = File(seg.voiceAudioPath)
+                    val trimmedMs = Mp4Tools.measureTrimmedWavDurationMs(wavFile, trimSilence = true)
+                    if (trimmedMs != null && trimmedMs > 0L) {
+                        seg.copy(voiceDurationMs = trimmedMs)
+                    } else {
+                        seg
+                    }
+                } else {
+                    seg
+                }
+            }
+        } else {
+            segments
+        }
         val initialTimeline = if (settings.isSubtitleMode) {
-            timelineBuilder.buildSubtitleTimeline(project = project, segments = segments)
+            timelineBuilder.buildSubtitleTimeline(project = project, segments = initialSegments)
         } else {
             timelineBuilder.buildSyncedTimeline(
                 project = project,
-                segments = segments,
+                segments = initialSegments,
                 syncMode = settings.syncMode,
                 voiceSpeed = settings.safeVoiceSpeed,
                 keepOriginalVideo = settings.keepOriginalVideo,
@@ -223,10 +242,15 @@ class RenderRepository(private val context: Context) {
             timeline.forEach { slot ->
                 val text = slot.subtitleText.trim()
                 if (text.isBlank()) return@forEach
-                val durUs = (slot.timelineEndUs - slot.timelineStartUs).coerceAtLeast(100_000L)
+                val slotDurUs = (slot.timelineEndUs - slot.timelineStartUs).coerceAtLeast(100_000L)
+                val spokenUs = if (!slot.isOriginalGap && slot.spokenDurationMs > 0L) {
+                    (slot.spokenDurationMs * 1000L).coerceIn(100_000L, slotDurUs)
+                } else {
+                    slotDurUs
+                }
                 val chunks = SubtitleChunker.buildTimedChunks(
                     text = text,
-                    totalDurationUs = durUs,
+                    totalDurationUs = spokenUs,
                     shortChunks = shortChunks,
                 )
                 chunks.forEach { c ->

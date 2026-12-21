@@ -3,6 +3,8 @@ package com.example
 import com.example.media.BlurBoxSpec
 import com.example.media.Mp4Tools
 import com.example.media.SubtitleChunker
+import com.example.ui.i18n.trText
+import com.example.ui.screens.computeEpisodeRanges
 import com.example.util.MyanmarErrorFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -114,5 +116,29 @@ class RenderQualityFixesTest {
 
         val alreadyBurmese = "မူရင်း ဗီဒီယိုဖိုင်ကို မတွေ့တော့ပါ။"
         assertEquals(alreadyBurmese, MyanmarErrorFormatter.toBurmese(alreadyBurmese))
+    }
+
+    @Test
+    fun appLanguageAndErrorFormatter_respectEnglishAndBurmeseModes() {
+        val raw = "HTTP 401 Unauthorized"
+        assertEquals(raw, MyanmarErrorFormatter.toBurmese(raw, isBurmese = false))
+        assertTrue(MyanmarErrorFormatter.toBurmese(raw, isBurmese = true).any { it in '\u1000'..'\u109F' })
+
+        assertEquals("က", trText(true, "က", "A"))
+        assertEquals("A", trText(false, "က", "A"))
+    }
+
+    @Test
+    fun computeEpisodeRanges_matchesReferenceThreePartsForLongVideo() {
+        // 3h58m55s = 14,335 seconds
+        val totalMs = ((3L * 3600L) + (58L * 60L) + 55L) * 1000L
+        val ranges = computeEpisodeRanges(totalMs, chunkMinutes = 100)
+        assertEquals(3, ranges.size)
+        assertEquals(0L, ranges[0].first)
+        assertEquals(6_000_000L, ranges[0].second)
+        assertEquals(6_000_000L, ranges[1].first)
+        assertEquals(12_000_000L, ranges[1].second)
+        assertEquals(12_000_000L, ranges[2].first)
+        assertEquals(totalMs, ranges[2].second)
     }
 }

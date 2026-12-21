@@ -28,8 +28,11 @@ const val DEFAULT_VOXCPM2_SERVER_URL = "https://openbmb-voxcpm-demo.hf.space"
 const val DEFAULT_MINIMAX_MODEL = "speech-2.8-hd"
 const val VIDEO_CODEC_H264 = "h264"
 const val VIDEO_CODEC_HEVC = "hevc"
+const val APP_LANG_MYANMAR = "my"
+const val APP_LANG_ENGLISH = "en"
 
 data class ApiKeySettings(
+    val appLanguage: String = APP_LANG_MYANMAR,
     val assemblyAiApiKey: String = "",
     val geminiApiKey: String = "",
     val preferredVoiceId: String = "shoon",
@@ -88,12 +91,14 @@ data class ApiKeySettings(
     val isMiniMaxSelected: Boolean get() = voiceEngine == VOICE_ENGINE_MINIMAX
     val hasMiniMaxKey: Boolean get() = minimaxApiKey.isNotBlank()
     val preferHevc: Boolean get() = renderVideoCodec == VIDEO_CODEC_HEVC
+    val isBurmese: Boolean get() = appLanguage != APP_LANG_ENGLISH
     val savedVoiceClones: List<SavedVoiceClone> get() = SavedVoiceClone.decodeList(savedVoiceClonesJson)
 }
 
 class SettingsRepository(private val context: Context) {
 
     private object Keys {
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
         val ASSEMBLYAI_API_KEY = stringPreferencesKey("assemblyai_api_key")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val PREFERRED_VOICE_ID = stringPreferencesKey("preferred_voice_id")
@@ -154,6 +159,7 @@ class SettingsRepository(private val context: Context) {
         val defaultGemini = cleanPlaceholderKey(BuildConfig.GEMINI_API_KEY, "MY_GEMINI_API_KEY")
 
         ApiKeySettings(
+            appLanguage = prefs[Keys.APP_LANGUAGE]?.takeIf { it == APP_LANG_ENGLISH || it == APP_LANG_MYANMAR } ?: APP_LANG_MYANMAR,
             assemblyAiApiKey = savedAssembly.ifBlank { defaultAssembly },
             geminiApiKey = savedGemini.ifBlank { defaultGemini },
             preferredVoiceId = prefs[Keys.PREFERRED_VOICE_ID] ?: "shoon",
@@ -208,6 +214,12 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun getCurrentSettings(): ApiKeySettings = settingsFlow.first()
+
+    suspend fun saveAppLanguage(languageCode: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.APP_LANGUAGE] = if (languageCode == APP_LANG_ENGLISH) APP_LANG_ENGLISH else APP_LANG_MYANMAR
+        }
+    }
 
     suspend fun saveApiKeys(assemblyAiKey: String, geminiKey: String) {
         context.settingsDataStore.edit { prefs ->
