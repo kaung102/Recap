@@ -58,6 +58,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.heightIn
 import com.example.data.local.APP_LANG_ENGLISH
@@ -97,6 +105,7 @@ fun SettingsScreen(
     onTestAssemblyKey: (String) -> Unit,
     onTestGeminiKey: (String) -> Unit,
     onDownloadVoice: (VoiceProfile) -> Unit,
+    onCancelDownloadVoice: () -> Unit = {},
     onDeleteVoice: (String) -> Unit,
     onUpdateFinalVoiceSpeed: (Float) -> Unit,
     onToggleSteadyPace: (Boolean) -> Unit,
@@ -534,21 +543,73 @@ fun SettingsScreen(
                             )
                         }
                         Spacer(Modifier.height(12.dp))
+                        val ctx = LocalContext.current
+                        val pm = remember(ctx) { ctx.getSystemService(Context.POWER_SERVICE) as PowerManager }
+                        val isBatteryUnrestricted = remember(ctx) {
+                            runCatching { pm.isIgnoringBatteryOptimizations(ctx.packageName) }.getOrDefault(false)
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = ObsidianBg,
-                            border = BorderStroke(1.dp, SubtleBorder),
+                            border = BorderStroke(1.dp, if (isBatteryUnrestricted) SuccessGreenBorder else SubtleBorder),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = tr(
-                                    "စာဖော်၊ ဘာသာပြန်၊ အသံသွင်းနှင့် Render လုပ်နေချိန်တွင် ဖန်သားပိတ်ထားသော်လည်း နောက်ခံမှ ဆက်လုပ်ပေးနေပါမည်။ ဖုန်းမှ အလုပ်ရပ်သွားပါက Battery Saver ကို ပိတ်ထားပါ။",
-                                    "Transcription, translation, voice generation, and rendering continue in the background even when the screen is off. Disable Battery Saver if your phone stops background work.",
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
+                            Column(
                                 modifier = Modifier.padding(12.dp),
-                            )
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.BatteryChargingFull,
+                                        contentDescription = null,
+                                        tint = if (isBatteryUnrestricted) SuccessGreen else EmberRed,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = if (isBatteryUnrestricted) {
+                                            tr("စခရင်ပိတ်ထားလည်း ဆက်လုပ်ခွင့် ဖွင့်ပြီးပါပြီ", "Background Unrestricted Enabled")
+                                        } else {
+                                            tr("စခရင်ပိတ်လည်း အလုပ်မရပ်စေရန်", "Keep Running With Screen Off")
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isBatteryUnrestricted) SuccessGreen else TextPrimary,
+                                    )
+                                }
+                                Text(
+                                    text = tr(
+                                        "အသံဖိုင်ဒေါင်းလုဒ်၊ စာဖော်၊ ဘာသာပြန်၊ အသံသွင်း၊ Video ခွဲ/ဆက် နှင့် Render လုပ်နေချိန်တွင် ဖန်သားပိတ်ထားသော်လည်း ဆက်လုပ်နေစေရန် Battery Unrestricted ကို ဖွင့်ထားပေးပါ။",
+                                        "Allow unrestricted battery so downloads, transcription, translation, voiceover, video split/combine, and rendering never pause when your screen turns off.",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                                if (!isBatteryUnrestricted) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                ctx.startActivity(
+                                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_battery_unrestricted_button"),
+                                    ) {
+                                        Text(
+                                            text = tr("Battery Optimization ပိတ်ရန် ဖွင့်ပါ", "Open Battery Settings"),
+                                            color = TextPrimary,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -581,11 +642,12 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                 )
+                                val estMb = (voice.expectedSizeBytes / (1024L * 1024L)).toInt()
                                 Text(
                                     text = if (installed) {
                                         "${tr("ထည့်သွင်းပြီး", "Installed")} • ${VideoMetadataHelper.formatFileSize(diskSize)}"
                                     } else {
-                                        voice.description
+                                        "${voice.description} • ~${estMb} MB"
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
@@ -615,18 +677,44 @@ fun SettingsScreen(
                                         tint = EmberRed,
                                     )
                                 }
+                            } else {
+                                IconButton(
+                                    onClick = onCancelDownloadVoice,
+                                    modifier = Modifier.testTag("settings_cancel_download_voice_${voice.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = tr("ဒေါင်းလုဒ် ရပ်ရန်", "Cancel download"),
+                                        tint = TextSecondary,
+                                    )
+                                }
                             }
                         }
 
                         if (dlProgress != null) {
                             Spacer(Modifier.height(8.dp))
+                            val pct = (dlProgress.overallFraction * 100).toInt().coerceIn(0, 100)
+                            val doneMb = dlProgress.overallDownloadedBytes / (1024f * 1024f)
+                            val totalMb = dlProgress.overallTotalBytes.coerceAtLeast(1L) / (1024f * 1024f)
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    tr("%.1f / %.0f MB • %d%% ဒေါင်းနေသည်", "%.1f / %.0f MB • %d%% downloading"),
+                                    doneMb,
+                                    totalMb,
+                                    pct,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmberRed,
+                            )
+                            Spacer(Modifier.height(4.dp))
                             LinearProgressIndicator(
                                 progress = { dlProgress.overallFraction },
                                 color = EmberRed,
                                 trackColor = CardSurfaceElevated,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(5.dp)
+                                    .height(7.dp)
                                     .clip(RoundedCornerShape(4.dp)),
                             )
                         }

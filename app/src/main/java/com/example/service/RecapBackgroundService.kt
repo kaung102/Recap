@@ -150,15 +150,15 @@ class RecapBackgroundService : Service() {
     }
 
     private fun acquireLocks() {
-        if (wakeLock?.isHeld != true) {
-            runCatching {
+        runCatching {
+            if (wakeLock == null) {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RecapStudio:BgTaskWakeLock").apply {
                     setReferenceCounted(false)
-                    // 6-hour safety timeout matching Android 15 dataSync cap
-                    acquire(6L * 60L * 60L * 1000L)
                 }
             }
+            // Refresh 6-hour safety timeout matching Android 15 dataSync cap
+            wakeLock?.acquire(6L * 60L * 60L * 1000L)
         }
         if (wifiLock?.isHeld != true) {
             runCatching {
@@ -200,6 +200,9 @@ class RecapBackgroundService : Service() {
         }
 
         fun resolveNotificationTitle(taskKey: String): String = when {
+            taskKey.startsWith("download_voice_") -> "Downloading Voice Pack"
+            taskKey.startsWith("episode_split") -> "Splitting Episodes"
+            taskKey.startsWith("combine_clips") -> "Combining Videos"
             taskKey.startsWith("render_") -> "Rendering MP4"
             taskKey.startsWith("voice_") -> "Generating Voice Over"
             taskKey.startsWith("translate_") -> "Translating Subtitles"

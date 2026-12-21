@@ -99,8 +99,8 @@ class RenderQualityFixesTest {
 
     @Test
     fun myanmarErrorFormatter_translatesKnownErrorsAndPreservesBurmese() {
-        val balanceErr = MyanmarErrorFormatter.toBurmese("MiniMax voice clone error: insufficient balance (1008)")
-        assertTrue(balanceErr.contains("1008") && balanceErr.any { it in '\u1000'..'\u109F' })
+        val busyErr = MyanmarErrorFormatter.toBurmese("Gemini HTTP 503 (gemini-flash-latest): This model is currently experiencing high demand.")
+        assertTrue(busyErr.contains("503") && busyErr.any { it in '\u1000'..'\u109F' })
 
         val authErr = MyanmarErrorFormatter.toBurmese("HTTP 401 Unauthorized")
         assertTrue(authErr.contains("API Key") && authErr.any { it in '\u1000'..'\u109F' })
@@ -111,7 +111,7 @@ class RenderQualityFixesTest {
         val timeoutErr = MyanmarErrorFormatter.toBurmese("SocketTimeoutException: timeout")
         assertTrue(timeoutErr.contains("အချိန်ကျော်"))
 
-        val offlineErr = MyanmarErrorFormatter.toBurmese("Unable to resolve host api.minimax.io")
+        val offlineErr = MyanmarErrorFormatter.toBurmese("Unable to resolve host generativelanguage.googleapis.com")
         assertTrue(offlineErr.contains("အင်တာနက်လိုင်း"))
 
         val alreadyBurmese = "မူရင်း ဗီဒီယိုဖိုင်ကို မတွေ့တော့ပါ။"

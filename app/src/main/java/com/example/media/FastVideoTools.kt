@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
@@ -94,7 +95,62 @@ data class CombineOutputResult(
 object FastVideoTools {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private const val STREAM_COPY_BUFFER_BYTES = 1024 * 1024 // 1 MB buffer for high throughput
+    private const val STREAM_COPY_BUFFER_BYTES = 2 * 1024 * 1024 // 2 MB direct buffer for high throughput
+    private const val PROGRESS_CHECK_MASK = 255 // Check wall clock every 256 samples
+    private const val CANCEL_CHECK_MASK = 511 // Check coroutine cancellation every 512 samples
+    private const val MAX_KEEP_OPEN_CLIPS = 16
+
+    private fun createPendingVideoEntry(
+        context: Context,
+        displayTitle: String,
+    ): Uri {
+        val safeName = displayTitle
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            .trim('_')
+            .take(48)
+            .ifBlank { "recap" }
+        val fileName = "${safeName}_${System.currentTimeMillis()}.mp4"
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/RecapStudio")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        return context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("Could not create MediaStore entry for exported video.")
+    }
+
+    private fun finalizePendingVideoEntry(context: Context, uri: Uri) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val updateValues = ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+            }
+            context.contentResolver.update(uri, updateValues, null, null)
+        }
+    }
+
+    private fun deletePendingVideoEntryQuietly(context: Context, uri: Uri?) {
+        if (uri != null) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+        }
+    }
+
+    private fun openExtractorWithFd(
+        context: Context,
+        uri: Uri,
+    ): Pair<MediaExtractor, ParcelFileDescriptor?> {
+        val extractor = MediaExtractor()
+        val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+        if (pfd != null) {
+            val ok = runCatching { extractor.setDataSource(pfd.fileDescriptor) }.isSuccess
+            if (ok) return extractor to pfd
+            runCatching { pfd.close() }
+        }
+        extractor.setDataSource(context, uri, null)
+        return extractor to null
+    }
 
     /** Returns free bytes available on the app/device storage partition. */
     fun getAvailableStorageBytes(context: Context): Long = runCatching {
@@ -128,8 +184,8 @@ object FastVideoTools {
 
     /**
      * Episode Maker: Splits [sourceUri] into [rangesMs] episodes using fast MediaExtractor + MediaMuxer
-     * stream-copying (no re-encoding, ~70–150 MB/s), reporting live MB/speed/ETA telemetry,
-     * and saving each episode into Movies/RecapStudio.
+     * stream-copying directly into MediaStore on API 26+ (no re-encoding and no duplicate 1.6GB copy),
+     * reporting live MB/speed/ETA telemetry.
      */
     suspend fun splitVideoIntoEpisodes(
         context: Context,
@@ -150,8 +206,21 @@ object FastVideoTools {
         val estimatedTotalBytes = sourceSizeBytes.coerceAtLeast(1024L * 1024L)
         val startWallMs = System.currentTimeMillis()
         var completedBytesBeforePart = 0L
+
         val retriever = MediaMetadataRetriever()
-        val canReadThumbs = runCatching { retriever.setDataSource(context, sourceUri) }.isSuccess
+        val thumbPfd = runCatching { context.contentResolver.openFileDescriptor(sourceUri, "r") }.getOrNull()
+        val canReadThumbs = runCatching {
+            if (thumbPfd != null) {
+                retriever.setDataSource(thumbPfd.fileDescriptor)
+            } else {
+                retriever.setDataSource(context, sourceUri)
+            }
+        }.isSuccess
+        val sourceRotation = if (canReadThumbs) {
+            runCatching {
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
+            }.getOrNull()
+        } else null
 
         try {
             rangesMs.forEachIndexed { idx, (startMs, endMs) ->
@@ -161,15 +230,8 @@ object FastVideoTools {
                     .coerceAtLeast(1L)
                 val partLabel = "${VideoMetadataHelper.formatDuration(startMs)} – ${VideoMetadataHelper.formatDuration(endMs)}"
                 val partTitle = "${safeTitle}_Part${idx + 1}"
-                val partFile = File(tmpDir, "$partTitle.mp4")
 
-                val partBytesWritten = remuxSegment(
-                    context = context,
-                    sourceUri = sourceUri,
-                    startUs = startMs * 1000L,
-                    endUs = endMs * 1000L,
-                    outFile = partFile,
-                ) { partFrac, writtenInPart ->
+                val emitCutProgress: (Float, Long) -> Unit = { partFrac, writtenInPart ->
                     val elapsedMs = (System.currentTimeMillis() - startWallMs).coerceAtLeast(1L)
                     val totalWritten = (completedBytesBeforePart + writtenInPart).coerceAtMost(estimatedTotalBytes)
                     val speed = ((totalWritten.toDouble() / elapsedMs.toDouble()) * 1000.0).toLong()
@@ -195,31 +257,118 @@ object FastVideoTools {
                     )
                 }
 
-                val elapsedSave = (System.currentTimeMillis() - startWallMs).coerceAtLeast(1L)
-                onProgress(
-                    MediaTransferProgress(
-                        percent = (((completedBytesBeforePart + partEstimatedBytes).toFloat() / estimatedTotalBytes.toFloat()) * 100f)
-                            .toInt().coerceIn(0, 99),
-                        writtenBytes = (completedBytesBeforePart + partBytesWritten).coerceAtMost(estimatedTotalBytes),
-                        totalBytes = estimatedTotalBytes,
-                        speedBytesPerSec = ((completedBytesBeforePart + partBytesWritten).toDouble() / elapsedSave * 1000.0).toLong(),
-                        elapsedMs = elapsedSave,
-                        etaSec = if (idx == rangesMs.lastIndex) 0L else -1L,
-                        activeIndex = idx + 1,
-                        totalItems = rangesMs.size,
-                        activeLabel = "Part ${idx + 1} of ${rangesMs.size}",
-                        activeSubLabel = partLabel,
-                        itemProgressFraction = 1f,
-                        phase = "save",
-                    )
-                )
+                var galleryUri: Uri? = null
+                var partBytesWritten = 0L
+                var wroteDirectly = false
 
-                val galleryUri = VideoMetadataHelper.saveVideoToGallery(
-                    context = context,
-                    videoFile = partFile,
-                    displayTitle = partTitle,
-                )
-                val finalSize = partFile.length().coerceAtLeast(partBytesWritten)
+                // Primary engine: Native C FFmpeg stream-copy straight to MediaStore (zero re-encode, zero extra copy)
+                val ffPendingUri = runCatching { createPendingVideoEntry(context, partTitle) }.getOrNull()
+                if (ffPendingUri != null) {
+                    try {
+                        val ffBytes = FfmpegNativeTools.splitSegmentToUri(
+                            context = context,
+                            sourceUri = sourceUri,
+                            outputUri = ffPendingUri,
+                            startMs = startMs,
+                            endMs = endMs,
+                            onProgress = emitCutProgress,
+                        )
+                        if (ffBytes > 1024L) {
+                            finalizePendingVideoEntry(context, ffPendingUri)
+                            galleryUri = ffPendingUri
+                            partBytesWritten = ffBytes
+                            wroteDirectly = true
+                        } else {
+                            deletePendingVideoEntryQuietly(context, ffPendingUri)
+                        }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        deletePendingVideoEntryQuietly(context, ffPendingUri)
+                        throw ce
+                    } catch (_: Throwable) {
+                        deletePendingVideoEntryQuietly(context, ffPendingUri)
+                    }
+                }
+
+                // Fallback #1 (API 26+): Optimized direct-fd MediaExtractor + MediaMuxer stream-copy
+                if (!wroteDirectly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val pendingUri = runCatching { createPendingVideoEntry(context, partTitle) }.getOrNull()
+                    if (pendingUri != null) {
+                        val outPfd = runCatching {
+                            context.contentResolver.openFileDescriptor(pendingUri, "rw")
+                        }.getOrNull()
+                        if (outPfd != null) {
+                            try {
+                                outPfd.use { pfd ->
+                                    partBytesWritten = remuxSegment(
+                                        context = context,
+                                        sourceUri = sourceUri,
+                                        startUs = startMs * 1000L,
+                                        endUs = endMs * 1000L,
+                                        rotationHint = sourceRotation,
+                                        outFile = null,
+                                        outFd = pfd.fileDescriptor,
+                                        onPartProgress = emitCutProgress,
+                                    )
+                                }
+                                finalizePendingVideoEntry(context, pendingUri)
+                                galleryUri = pendingUri
+                                wroteDirectly = true
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                deletePendingVideoEntryQuietly(context, pendingUri)
+                                throw ce
+                            } catch (_: Exception) {
+                                deletePendingVideoEntryQuietly(context, pendingUri)
+                            }
+                        } else {
+                            deletePendingVideoEntryQuietly(context, pendingUri)
+                        }
+                    }
+                }
+
+                val finalUri: Uri
+                val finalSize: Long
+                if (wroteDirectly && galleryUri != null) {
+                    finalUri = galleryUri
+                    finalSize = partBytesWritten
+                } else {
+                    val partFile = File(tmpDir, "$partTitle.mp4")
+                    partBytesWritten = remuxSegment(
+                        context = context,
+                        sourceUri = sourceUri,
+                        startUs = startMs * 1000L,
+                        endUs = endMs * 1000L,
+                        rotationHint = sourceRotation,
+                        outFile = partFile,
+                        outFd = null,
+                        onPartProgress = emitCutProgress,
+                    )
+                    val elapsedSave = (System.currentTimeMillis() - startWallMs).coerceAtLeast(1L)
+                    onProgress(
+                        MediaTransferProgress(
+                            percent = (((completedBytesBeforePart + partEstimatedBytes).toFloat() / estimatedTotalBytes.toFloat()) * 100f)
+                                .toInt().coerceIn(0, 99),
+                            writtenBytes = (completedBytesBeforePart + partBytesWritten).coerceAtMost(estimatedTotalBytes),
+                            totalBytes = estimatedTotalBytes,
+                            speedBytesPerSec = ((completedBytesBeforePart + partBytesWritten).toDouble() / elapsedSave * 1000.0).toLong(),
+                            elapsedMs = elapsedSave,
+                            etaSec = if (idx == rangesMs.lastIndex) 0L else -1L,
+                            activeIndex = idx + 1,
+                            totalItems = rangesMs.size,
+                            activeLabel = "Part ${idx + 1} of ${rangesMs.size}",
+                            activeSubLabel = partLabel,
+                            itemProgressFraction = 1f,
+                            phase = "save",
+                        )
+                    )
+                    finalUri = VideoMetadataHelper.saveVideoToGallery(
+                        context = context,
+                        videoFile = partFile,
+                        displayTitle = partTitle,
+                    )
+                    finalSize = partFile.length().coerceAtLeast(partBytesWritten)
+                    partFile.delete()
+                }
+
                 val thumb = if (canReadThumbs) {
                     runCatching {
                         val sampleUs = (startMs + minOf(3000L, partDurationMs / 3L)) * 1000L
@@ -231,7 +380,7 @@ object FastVideoTools {
                     EpisodeOutputItem(
                         partNumber = idx + 1,
                         title = "Part ${idx + 1}",
-                        uri = galleryUri,
+                        uri = finalUri,
                         startMs = startMs,
                         endMs = endMs,
                         sizeBytes = finalSize,
@@ -239,7 +388,6 @@ object FastVideoTools {
                     )
                 )
                 completedBytesBeforePart += partEstimatedBytes
-                partFile.delete()
             }
             val finalElapsed = (System.currentTimeMillis() - startWallMs).coerceAtLeast(1L)
             val totalWrittenActual = savedItems.sumOf { it.sizeBytes }
@@ -262,6 +410,7 @@ object FastVideoTools {
             savedItems
         } finally {
             runCatching { retriever.release() }
+            runCatching { thumbPfd?.close() }
             tmpDir.deleteRecursively()
         }
     }
@@ -271,25 +420,33 @@ object FastVideoTools {
         sourceUri: Uri,
         startUs: Long,
         endUs: Long,
-        outFile: File,
+        rotationHint: Int?,
+        outFile: File?,
+        outFd: java.io.FileDescriptor?,
         onPartProgress: (fraction: Float, writtenBytes: Long) -> Unit,
     ): Long {
-        val extractor = MediaExtractor()
+        val (extractor, inputPfd) = openExtractorWithFd(context, sourceUri)
         var muxer: MediaMuxer? = null
         var started = false
         var bytesWritten = 0L
         val segDurationUs = (endUs - startUs).coerceAtLeast(1L)
+        val minStartUs = startUs - 500_000L
         var lastEmitMs = 0L
 
         try {
-            extractor.setDataSource(context, sourceUri, null)
-            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = if (outFd != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                MediaMuxer(outFd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            } else {
+                MediaMuxer(requireNotNull(outFile).absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            }
 
-            val trackMap = mutableMapOf<Int, Int>()
+            val trackCount = extractor.trackCount
+            val trackMap = IntArray(trackCount) { -1 }
+            var selectedTrackCount = 0
             var maxBufSize = STREAM_COPY_BUFFER_BYTES
             var hasVideo = false
 
-            for (i in 0 until extractor.trackCount) {
+            for (i in 0 until trackCount) {
                 val fmt = extractor.getTrackFormat(i)
                 val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
                 if (mime.startsWith("video/") || mime.startsWith("audio/")) {
@@ -297,58 +454,66 @@ object FastVideoTools {
                     if (fmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                         maxBufSize = maxOf(maxBufSize, fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
                     }
-                    val muxTrack = muxer.addTrack(fmt)
-                    trackMap[i] = muxTrack
+                    trackMap[i] = muxer.addTrack(fmt)
                     extractor.selectTrack(i)
+                    selectedTrackCount++
                 }
             }
 
-            if (trackMap.isEmpty()) error("No valid audio/video tracks found in file.")
-            if (hasVideo) {
-                val retriever = MediaMetadataRetriever()
-                runCatching {
-                    retriever.setDataSource(context, sourceUri)
-                    val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
-                    if (rot != null) muxer.setOrientationHint(rot)
-                }.also { runCatching { retriever.release() } }
+            if (selectedTrackCount == 0) error("No valid audio/video tracks found in file.")
+            if (hasVideo && rotationHint != null && rotationHint != 0) {
+                muxer.setOrientationHint(rotationHint)
             }
 
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             muxer.start()
             started = true
 
-            val buffer = ByteBuffer.allocate(maxBufSize)
+            val buffer = ByteBuffer.allocateDirect(maxBufSize)
             val info = MediaCodec.BufferInfo()
-            val minPtsPerTrack = mutableMapOf<Int, Long>()
+            val minPtsPerTrack = LongArray(trackCount)
+            val hasMinPts = BooleanArray(trackCount)
+            var sampleCount = 0
+            val ctx = currentCoroutineContext()
 
             while (true) {
-                currentCoroutineContext().ensureActive()
+                if ((sampleCount and CANCEL_CHECK_MASK) == 0) {
+                    ctx.ensureActive()
+                }
                 val trackIndex = extractor.sampleTrackIndex
                 if (trackIndex < 0) break
 
                 val pts = extractor.sampleTime
                 if (pts > endUs) break
 
+                buffer.clear()
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
 
-                val outTrack = trackMap[trackIndex]
-                if (outTrack != null && pts >= startUs - 500_000L) {
-                    val basePts = minPtsPerTrack.getOrPut(trackIndex) { pts }
+                val outTrack = if (trackIndex < trackCount) trackMap[trackIndex] else -1
+                if (outTrack >= 0 && pts >= minStartUs) {
+                    if (!hasMinPts[trackIndex]) {
+                        hasMinPts[trackIndex] = true
+                        minPtsPerTrack[trackIndex] = pts
+                    }
+                    val relPts = pts - minPtsPerTrack[trackIndex]
                     info.offset = 0
                     info.size = size
-                    info.presentationTimeUs = (pts - basePts).coerceAtLeast(0L)
+                    info.presentationTimeUs = if (relPts >= 0L) relPts else 0L
                     info.flags = extractor.sampleFlags
                     muxer.writeSampleData(outTrack, buffer, info)
                     bytesWritten += size
 
-                    val now = System.currentTimeMillis()
-                    if (now - lastEmitMs >= 100L) {
-                        lastEmitMs = now
-                        val frac = ((pts - startUs).toFloat() / segDurationUs.toFloat()).coerceIn(0f, 1f)
-                        onPartProgress(frac, bytesWritten)
+                    if ((sampleCount and PROGRESS_CHECK_MASK) == 0) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmitMs >= 120L) {
+                            lastEmitMs = now
+                            val frac = ((pts - startUs).toFloat() / segDurationUs.toFloat()).coerceIn(0f, 1f)
+                            onPartProgress(frac, bytesWritten)
+                        }
                     }
                 }
+                sampleCount++
                 extractor.advance()
             }
             onPartProgress(1f, bytesWritten)
@@ -357,12 +522,14 @@ object FastVideoTools {
             if (started) runCatching { muxer?.stop() }
             runCatching { muxer?.release() }
             runCatching { extractor.release() }
+            runCatching { inputPfd?.close() }
         }
     }
 
     /**
      * Combine Clips: Fast lossless stream-copy concatenation via MediaExtractor + MediaMuxer
-     * (zero re-encoding, ~70–150 MB/s when clips share compatible codecs/dimensions/audio format).
+     * directly into MediaStore on API 26+ (zero re-encoding and zero duplicate copy when clips
+     * share compatible codecs/dimensions/audio format).
      * Automatically falls back to Media3 Transformer if clips have mismatched formats.
      */
     suspend fun combineVideos(
@@ -380,63 +547,171 @@ object FastVideoTools {
         val estimatedTotalBytes = clips.sumOf { it.fileSizeBytes.coerceAtLeast(0L) }.coerceAtLeast(1024L * 1024L)
         val startWallMs = System.currentTimeMillis()
 
-        val tmpOut = File(context.cacheDir, "combined_${System.currentTimeMillis()}.mp4")
+        var directPendingUri: Uri? = null
+        var directBytesWritten = 0L
         var usedStreamCopy = false
+        val tmpOut = File(context.cacheDir, "combined_${System.currentTimeMillis()}.mp4")
+
         try {
-            val canStreamCopy = try {
-                combineViaStreamCopy(
-                    context = context,
-                    clips = clips,
-                    outFile = tmpOut,
-                    totalDurationMs = totalDurationMs,
-                    estimatedTotalBytes = estimatedTotalBytes,
-                    startWallMs = startWallMs,
-                    onProgress = onProgress,
-                )
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                false
+            val streamCopyCompatible = areClipsStreamCopyCompatible(context, clips)
+
+            // Primary engine: Native C FFmpeg concat demuxer straight to MediaStore (zero re-encode, zero extra copy)
+            if (streamCopyCompatible) {
+                val ffPendingUri = runCatching { createPendingVideoEntry(context, cleanTitle) }.getOrNull()
+                if (ffPendingUri != null) {
+                    try {
+                        val ffBytes = FfmpegNativeTools.combineToUri(
+                            context = context,
+                            clips = clips,
+                            outputUri = ffPendingUri,
+                            totalDurationMs = totalDurationMs,
+                        ) { overallFrac, writtenBytes ->
+                            val elapsedMs = (System.currentTimeMillis() - startWallMs).coerceAtLeast(1L)
+                            val clampedBytes = writtenBytes.coerceAtMost(estimatedTotalBytes)
+                            val speed = ((clampedBytes.toDouble() / elapsedMs.toDouble()) * 1000.0).toLong()
+                            val remainingBytes = (estimatedTotalBytes - clampedBytes).coerceAtLeast(0L)
+                            val etaSec = if (speed > 0L) (remainingBytes / speed).coerceAtLeast(0L) else -1L
+                            val activeIdx = (overallFrac * clips.size).toInt().coerceIn(0, clips.lastIndex)
+                            onProgress(
+                                MediaTransferProgress(
+                                    percent = (overallFrac * 100f).toInt().coerceIn(0, 99),
+                                    writtenBytes = clampedBytes,
+                                    totalBytes = estimatedTotalBytes,
+                                    speedBytesPerSec = speed,
+                                    elapsedMs = elapsedMs,
+                                    etaSec = etaSec,
+                                    activeIndex = activeIdx + 1,
+                                    totalItems = clips.size,
+                                    activeLabel = "Clip ${activeIdx + 1} of ${clips.size}",
+                                    activeSubLabel = clips[activeIdx].displayName,
+                                    itemProgressFraction = overallFrac.coerceIn(0f, 1f),
+                                    phase = "combine",
+                                )
+                            )
+                        }
+                        if (ffBytes > 1024L) {
+                            finalizePendingVideoEntry(context, ffPendingUri)
+                            directPendingUri = ffPendingUri
+                            directBytesWritten = ffBytes
+                            usedStreamCopy = true
+                        } else {
+                            deletePendingVideoEntryQuietly(context, ffPendingUri)
+                        }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        deletePendingVideoEntryQuietly(context, ffPendingUri)
+                        throw ce
+                    } catch (_: Throwable) {
+                        deletePendingVideoEntryQuietly(context, ffPendingUri)
+                    }
+                }
             }
 
-            if (canStreamCopy && tmpOut.exists() && tmpOut.length() > 1024L) {
-                usedStreamCopy = true
+            // Fallback #1 (API 26+): Optimized direct-fd MediaExtractor + MediaMuxer stream-copy
+            if (!usedStreamCopy && streamCopyCompatible && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val pendingUri = runCatching { createPendingVideoEntry(context, cleanTitle) }.getOrNull()
+                if (pendingUri != null) {
+                    val outPfd = runCatching {
+                        context.contentResolver.openFileDescriptor(pendingUri, "rw")
+                    }.getOrNull()
+                    if (outPfd != null) {
+                        try {
+                            val bytes = outPfd.use { pfd ->
+                                combineViaStreamCopy(
+                                    context = context,
+                                    clips = clips,
+                                    outFile = null,
+                                    outFd = pfd.fileDescriptor,
+                                    totalDurationMs = totalDurationMs,
+                                    estimatedTotalBytes = estimatedTotalBytes,
+                                    startWallMs = startWallMs,
+                                    onProgress = onProgress,
+                                )
+                            }
+                            if (bytes > 1024L) {
+                                finalizePendingVideoEntry(context, pendingUri)
+                                directPendingUri = pendingUri
+                                directBytesWritten = bytes
+                                usedStreamCopy = true
+                            } else {
+                                deletePendingVideoEntryQuietly(context, pendingUri)
+                            }
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            deletePendingVideoEntryQuietly(context, pendingUri)
+                            throw ce
+                        } catch (_: Exception) {
+                            deletePendingVideoEntryQuietly(context, pendingUri)
+                        }
+                    } else {
+                        deletePendingVideoEntryQuietly(context, pendingUri)
+                    }
+                }
+            }
+
+            val savedUri: Uri
+            val finalSize: Long
+
+            if (usedStreamCopy && directPendingUri != null) {
+                savedUri = directPendingUri
+                finalSize = directBytesWritten
             } else {
-                // Fallback: clips have mismatched codecs/resolutions/audio parameters -> re-encode with Transformer
-                if (tmpOut.exists()) tmpOut.delete()
-                val items = clips.map { clip ->
-                    EditedMediaItem.Builder(MediaItem.fromUri(clip.uri)).build()
-                }
-                val sequence = EditedMediaItemSequence.withAudioAndVideoFrom(items)
-                val composition = Composition.Builder(sequence).build()
-                runTransformerExport(context, composition, tmpOut) { pct ->
-                    val elapsedMs = (System.currentTimeMillis() - startWallMs).coerceAtLeast(1L)
-                    val estWritten = (estimatedTotalBytes * (pct / 100.0)).toLong()
-                    val speed = ((estWritten.toDouble() / elapsedMs) * 1000.0).toLong()
-                    val etaSec = if (pct > 2 && speed > 0L) {
-                        ((estimatedTotalBytes - estWritten).coerceAtLeast(0L) / speed)
-                    } else -1L
-                    onProgress(
-                        MediaTransferProgress(
-                            percent = pct.coerceIn(0, 99),
-                            writtenBytes = estWritten,
-                            totalBytes = estimatedTotalBytes,
-                            speedBytesPerSec = speed,
-                            elapsedMs = elapsedMs,
-                            etaSec = etaSec,
-                            activeIndex = ((pct / 100f) * clips.size).toInt().coerceIn(0, clips.lastIndex) + 1,
-                            totalItems = clips.size,
-                            activeLabel = "Clip ${((pct / 100f) * clips.size).toInt().coerceIn(0, clips.lastIndex) + 1} of ${clips.size}",
-                            activeSubLabel = clips.first().displayName,
-                            itemProgressFraction = (pct / 100f).coerceIn(0f, 1f),
-                            phase = "combine",
-                        )
+                // Pre-O fallback or direct-fd unavailable: try stream-copy to cache file first (only if compatible)
+                val streamBytes = if (streamCopyCompatible) try {
+                    combineViaStreamCopy(
+                        context = context,
+                        clips = clips,
+                        outFile = tmpOut,
+                        outFd = null,
+                        totalDurationMs = totalDurationMs,
+                        estimatedTotalBytes = estimatedTotalBytes,
+                        startWallMs = startWallMs,
+                        onProgress = onProgress,
                     )
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    -1L
+                } else -1L
+
+                if (streamBytes > 1024L && tmpOut.exists() && tmpOut.length() > 1024L) {
+                    usedStreamCopy = true
+                } else {
+                    // Fallback: clips have mismatched codecs/resolutions/audio parameters -> re-encode with Transformer
+                    if (tmpOut.exists()) tmpOut.delete()
+                    val items = clips.map { clip ->
+                        EditedMediaItem.Builder(MediaItem.fromUri(clip.uri)).build()
+                    }
+                    val sequence = EditedMediaItemSequence.withAudioAndVideoFrom(items)
+                    val composition = Composition.Builder(sequence).build()
+                    runTransformerExport(context, composition, tmpOut) { pct ->
+                        val elapsedMs = (System.currentTimeMillis() - startWallMs).coerceAtLeast(1L)
+                        val estWritten = (estimatedTotalBytes * (pct / 100.0)).toLong()
+                        val speed = ((estWritten.toDouble() / elapsedMs) * 1000.0).toLong()
+                        val etaSec = if (pct > 2 && speed > 0L) {
+                            ((estimatedTotalBytes - estWritten).coerceAtLeast(0L) / speed)
+                        } else -1L
+                        onProgress(
+                            MediaTransferProgress(
+                                percent = pct.coerceIn(0, 99),
+                                writtenBytes = estWritten,
+                                totalBytes = estimatedTotalBytes,
+                                speedBytesPerSec = speed,
+                                elapsedMs = elapsedMs,
+                                etaSec = etaSec,
+                                activeIndex = ((pct / 100f) * clips.size).toInt().coerceIn(0, clips.lastIndex) + 1,
+                                totalItems = clips.size,
+                                activeLabel = "Clip ${((pct / 100f) * clips.size).toInt().coerceIn(0, clips.lastIndex) + 1} of ${clips.size}",
+                                activeSubLabel = clips.first().displayName,
+                                itemProgressFraction = (pct / 100f).coerceIn(0f, 1f),
+                                phase = "combine",
+                            )
+                        )
+                    }
                 }
+
+                finalSize = tmpOut.length().coerceAtLeast(0L)
+                savedUri = VideoMetadataHelper.saveVideoToGallery(context, tmpOut, cleanTitle)
             }
 
-            val finalSize = tmpOut.length().coerceAtLeast(0L)
-            val savedUri = VideoMetadataHelper.saveVideoToGallery(context, tmpOut, cleanTitle)
             val tookSeconds = ((System.currentTimeMillis() - startWallMs) / 1000L).coerceAtLeast(1L)
             val fileName = if (cleanTitle.endsWith(".mp4", ignoreCase = true)) cleanTitle else "$cleanTitle.mp4"
 
@@ -473,29 +748,23 @@ object FastVideoTools {
     }
 
     /**
-     * Concatenates compatible MP4 clips directly by copying encoded samples with monotonic per-track PTS offsets.
-     * Returns `false` cleanly (before corrupting anything) if any clip has an incompatible format.
+     * Quick header-only check verifying all clips share compatible video/audio codecs, dimensions,
+     * sample rate, and channel count before running zero-re-encode FFmpeg/MediaMuxer concatenation.
      */
-    private suspend fun combineViaStreamCopy(
+    private suspend fun areClipsStreamCopyCompatible(
         context: Context,
         clips: List<VideoProbeResult>,
-        outFile: File,
-        totalDurationMs: Long,
-        estimatedTotalBytes: Long,
-        startWallMs: Long,
-        onProgress: (MediaTransferProgress) -> Unit,
     ): Boolean {
-        // Step 1: Verify track compatibility across all clips before writing
         var refVideoFmt: MediaFormat? = null
         var refAudioFmt: MediaFormat? = null
-        var maxBufSize = STREAM_COPY_BUFFER_BYTES
-        var rotation = 0
-
         for (i in clips.indices) {
             currentCoroutineContext().ensureActive()
-            val ex = MediaExtractor()
+            val (ex, pfd) = try {
+                openExtractorWithFd(context, clips[i].uri)
+            } catch (_: Exception) {
+                return false
+            }
             try {
-                ex.setDataSource(context, clips[i].uri, null)
                 var vFmt: MediaFormat? = null
                 var aFmt: MediaFormat? = null
                 for (t in 0 until ex.trackCount) {
@@ -503,19 +772,11 @@ object FastVideoTools {
                     val mime = f.getString(MediaFormat.KEY_MIME).orEmpty()
                     if (mime.startsWith("video/") && vFmt == null) vFmt = f
                     else if (mime.startsWith("audio/") && aFmt == null) aFmt = f
-                    if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                        maxBufSize = maxOf(maxBufSize, f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
-                    }
                 }
                 if (vFmt == null) return false
                 if (i == 0) {
                     refVideoFmt = vFmt
                     refAudioFmt = aFmt
-                    val retriever = MediaMetadataRetriever()
-                    runCatching {
-                        retriever.setDataSource(context, clips[i].uri)
-                        rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                    }.also { runCatching { retriever.release() } }
                 } else {
                     if (!areFormatsStreamCopyCompatible(refVideoFmt!!, vFmt)) return false
                     if ((refAudioFmt == null) != (aFmt == null)) return false
@@ -525,69 +786,186 @@ object FastVideoTools {
                 }
             } finally {
                 runCatching { ex.release() }
+                runCatching { pfd?.close() }
             }
         }
+        return refVideoFmt != null
+    }
 
-        if (refVideoFmt == null) return false
+    /**
+     * Concatenates compatible MP4 clips directly by copying encoded samples with monotonic per-track PTS offsets.
+     * Returns total bytes written (> 0) on success, or `-1L` cleanly if any clip has an incompatible format.
+     */
+    private suspend fun combineViaStreamCopy(
+        context: Context,
+        clips: List<VideoProbeResult>,
+        outFile: File?,
+        outFd: java.io.FileDescriptor?,
+        totalDurationMs: Long,
+        estimatedTotalBytes: Long,
+        startWallMs: Long,
+        onProgress: (MediaTransferProgress) -> Unit,
+    ): Long {
+        val keepHandlesOpen = clips.size <= MAX_KEEP_OPEN_CLIPS
+        val openExtractors = ArrayList<MediaExtractor?>(clips.size)
+        val openPfds = ArrayList<ParcelFileDescriptor?>(clips.size)
+        val videoTracks = IntArray(clips.size) { -1 }
+        val audioTracks = IntArray(clips.size) { -1 }
 
-        // Step 2: Stream-copy all clips sequentially with monotonic PTS offsets
-        val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var muxer: MediaMuxer? = null
         var started = false
+
         try {
+            // Step 1: Verify track compatibility across all clips (opening each clip only once when <= 16 clips)
+            var refVideoFmt: MediaFormat? = null
+            var refAudioFmt: MediaFormat? = null
+            var maxBufSize = STREAM_COPY_BUFFER_BYTES
+            var rotation = 0
+
+            for (i in clips.indices) {
+                currentCoroutineContext().ensureActive()
+                val (ex, pfd) = openExtractorWithFd(context, clips[i].uri)
+                var kept = false
+                try {
+                    var vFmt: MediaFormat? = null
+                    var aFmt: MediaFormat? = null
+                    var vIdx = -1
+                    var aIdx = -1
+                    for (t in 0 until ex.trackCount) {
+                        val f = ex.getTrackFormat(t)
+                        val mime = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                        if (mime.startsWith("video/") && vFmt == null) {
+                            vFmt = f
+                            vIdx = t
+                        } else if (mime.startsWith("audio/") && aFmt == null) {
+                            aFmt = f
+                            aIdx = t
+                        }
+                        if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                            maxBufSize = maxOf(maxBufSize, f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
+                        }
+                    }
+                    if (vFmt == null) return -1L
+                    if (i == 0) {
+                        refVideoFmt = vFmt
+                        refAudioFmt = aFmt
+                        val retriever = MediaMetadataRetriever()
+                        runCatching {
+                            if (pfd != null) {
+                                retriever.setDataSource(pfd.fileDescriptor)
+                            } else {
+                                retriever.setDataSource(context, clips[i].uri)
+                            }
+                            rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                        }.also { runCatching { retriever.release() } }
+                    } else {
+                        if (!areFormatsStreamCopyCompatible(refVideoFmt!!, vFmt)) return -1L
+                        if ((refAudioFmt == null) != (aFmt == null)) return -1L
+                        if (refAudioFmt != null && aFmt != null && !areFormatsStreamCopyCompatible(refAudioFmt, aFmt)) {
+                            return -1L
+                        }
+                    }
+                    videoTracks[i] = vIdx
+                    audioTracks[i] = aIdx
+                    if (keepHandlesOpen) {
+                        openExtractors.add(ex)
+                        openPfds.add(pfd)
+                        kept = true
+                    }
+                } finally {
+                    if (!kept) {
+                        runCatching { ex.release() }
+                        runCatching { pfd?.close() }
+                    }
+                }
+            }
+
+            if (refVideoFmt == null) return -1L
+
+            // Step 2: Stream-copy all clips sequentially with monotonic PTS offsets
+            muxer = if (outFd != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                MediaMuxer(outFd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            } else {
+                MediaMuxer(requireNotNull(outFile).absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            }
+
             val outVideoTrack = muxer.addTrack(refVideoFmt)
             val outAudioTrack = refAudioFmt?.let { muxer.addTrack(it) } ?: -1
             if (rotation != 0) muxer.setOrientationHint(rotation)
             muxer.start()
             started = true
 
-            val buffer = ByteBuffer.allocate(maxBufSize)
+            val buffer = ByteBuffer.allocateDirect(maxBufSize)
             val info = MediaCodec.BufferInfo()
             var videoOffsetUs = 0L
             var audioOffsetUs = 0L
             var totalBytesWritten = 0L
             var completedDurationMs = 0L
             var lastEmitMs = 0L
+            val ctx = currentCoroutineContext()
 
-            clips.forEachIndexed { clipIdx, clip ->
-                currentCoroutineContext().ensureActive()
-                val ex = MediaExtractor()
+            for (clipIdx in clips.indices) {
+                ctx.ensureActive()
+                val clip = clips[clipIdx]
+                val reused = keepHandlesOpen && clipIdx < openExtractors.size && openExtractors[clipIdx] != null
+                val ex: MediaExtractor
+                val pfd: ParcelFileDescriptor?
+                if (reused) {
+                    ex = openExtractors[clipIdx]!!
+                    pfd = openPfds[clipIdx]
+                } else {
+                    val opened = openExtractorWithFd(context, clip.uri)
+                    ex = opened.first
+                    pfd = opened.second
+                }
+
                 var clipMaxVideoPts = 0L
                 var clipMaxAudioPts = 0L
                 var clipMinVideoPts = -1L
                 var clipMinAudioPts = -1L
                 val clipDurUs = (clip.durationMs * 1000L).coerceAtLeast(1L)
+                var sampleCount = 0
 
                 try {
-                    ex.setDataSource(context, clip.uri, null)
-                    var inVideoTrack = -1
-                    var inAudioTrack = -1
-                    for (t in 0 until ex.trackCount) {
-                        val mime = ex.getTrackFormat(t).getString(MediaFormat.KEY_MIME).orEmpty()
-                        if (mime.startsWith("video/") && inVideoTrack < 0) inVideoTrack = t
-                        else if (mime.startsWith("audio/") && inAudioTrack < 0 && outAudioTrack >= 0) inAudioTrack = t
+                    var inVideoTrack = videoTracks[clipIdx]
+                    var inAudioTrack = audioTracks[clipIdx]
+                    if (inVideoTrack < 0 || !reused) {
+                        inVideoTrack = -1
+                        inAudioTrack = -1
+                        for (t in 0 until ex.trackCount) {
+                            val mime = ex.getTrackFormat(t).getString(MediaFormat.KEY_MIME).orEmpty()
+                            if (mime.startsWith("video/") && inVideoTrack < 0) inVideoTrack = t
+                            else if (mime.startsWith("audio/") && inAudioTrack < 0 && outAudioTrack >= 0) inAudioTrack = t
+                        }
                     }
-                    if (inVideoTrack < 0) return false
+                    if (inVideoTrack < 0) return -1L
                     ex.selectTrack(inVideoTrack)
-                    if (inAudioTrack >= 0) ex.selectTrack(inAudioTrack)
+                    if (inAudioTrack >= 0 && outAudioTrack >= 0) ex.selectTrack(inAudioTrack)
 
                     while (true) {
-                        currentCoroutineContext().ensureActive()
+                        if ((sampleCount and CANCEL_CHECK_MASK) == 0) {
+                            ctx.ensureActive()
+                        }
                         val trackIdx = ex.sampleTrackIndex
                         if (trackIdx < 0) break
+
+                        buffer.clear()
                         val size = ex.readSampleData(buffer, 0)
                         if (size < 0) break
-                        val rawPts = ex.sampleTime.coerceAtLeast(0L)
+
+                        val rawPts = ex.sampleTime
+                        val safePts = if (rawPts >= 0L) rawPts else 0L
                         val isVideo = trackIdx == inVideoTrack
                         val outTrack = if (isVideo) outVideoTrack else outAudioTrack
                         if (outTrack >= 0) {
                             val relPts = if (isVideo) {
-                                if (clipMinVideoPts < 0L) clipMinVideoPts = rawPts
-                                val r = (rawPts - clipMinVideoPts).coerceAtLeast(0L)
+                                if (clipMinVideoPts < 0L) clipMinVideoPts = safePts
+                                val r = (safePts - clipMinVideoPts).coerceAtLeast(0L)
                                 if (r > clipMaxVideoPts) clipMaxVideoPts = r
                                 r
                             } else {
-                                if (clipMinAudioPts < 0L) clipMinAudioPts = rawPts
-                                val r = (rawPts - clipMinAudioPts).coerceAtLeast(0L)
+                                if (clipMinAudioPts < 0L) clipMinAudioPts = safePts
+                                val r = (safePts - clipMinAudioPts).coerceAtLeast(0L)
                                 if (r > clipMaxAudioPts) clipMaxAudioPts = r
                                 r
                             }
@@ -598,41 +976,49 @@ object FastVideoTools {
                             muxer.writeSampleData(outTrack, buffer, info)
                             totalBytesWritten += size
 
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmitMs >= 100L) {
-                                lastEmitMs = now
-                                val elapsedMs = (now - startWallMs).coerceAtLeast(1L)
-                                val clipFrac = (relPts.toFloat() / clipDurUs.toFloat()).coerceIn(0f, 1f)
-                                val overallFrac = if (totalDurationMs > 0L) {
-                                    ((completedDurationMs + (clipFrac * clip.durationMs)) / totalDurationMs.toFloat()).coerceIn(0f, 0.99f)
-                                } else {
-                                    (totalBytesWritten.toFloat() / estimatedTotalBytes.toFloat()).coerceIn(0f, 0.99f)
-                                }
-                                val speed = ((totalBytesWritten.toDouble() / elapsedMs) * 1000.0).toLong()
-                                val remainingBytes = (estimatedTotalBytes - totalBytesWritten).coerceAtLeast(0L)
-                                val etaSec = if (speed > 0L) (remainingBytes / speed).coerceAtLeast(0L) else -1L
-                                onProgress(
-                                    MediaTransferProgress(
-                                        percent = (overallFrac * 100f).toInt().coerceIn(0, 99),
-                                        writtenBytes = totalBytesWritten,
-                                        totalBytes = estimatedTotalBytes,
-                                        speedBytesPerSec = speed,
-                                        elapsedMs = elapsedMs,
-                                        etaSec = etaSec,
-                                        activeIndex = clipIdx + 1,
-                                        totalItems = clips.size,
-                                        activeLabel = "Clip ${clipIdx + 1} of ${clips.size}",
-                                        activeSubLabel = clip.displayName,
-                                        itemProgressFraction = clipFrac,
-                                        phase = "combine",
+                            if ((sampleCount and PROGRESS_CHECK_MASK) == 0) {
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs >= 120L) {
+                                    lastEmitMs = now
+                                    val elapsedMs = (now - startWallMs).coerceAtLeast(1L)
+                                    val clipFrac = (relPts.toFloat() / clipDurUs.toFloat()).coerceIn(0f, 1f)
+                                    val overallFrac = if (totalDurationMs > 0L) {
+                                        ((completedDurationMs + (clipFrac * clip.durationMs)) / totalDurationMs.toFloat()).coerceIn(0f, 0.99f)
+                                    } else {
+                                        (totalBytesWritten.toFloat() / estimatedTotalBytes.toFloat()).coerceIn(0f, 0.99f)
+                                    }
+                                    val speed = ((totalBytesWritten.toDouble() / elapsedMs) * 1000.0).toLong()
+                                    val remainingBytes = (estimatedTotalBytes - totalBytesWritten).coerceAtLeast(0L)
+                                    val etaSec = if (speed > 0L) (remainingBytes / speed).coerceAtLeast(0L) else -1L
+                                    onProgress(
+                                        MediaTransferProgress(
+                                            percent = (overallFrac * 100f).toInt().coerceIn(0, 99),
+                                            writtenBytes = totalBytesWritten,
+                                            totalBytes = estimatedTotalBytes,
+                                            speedBytesPerSec = speed,
+                                            elapsedMs = elapsedMs,
+                                            etaSec = etaSec,
+                                            activeIndex = clipIdx + 1,
+                                            totalItems = clips.size,
+                                            activeLabel = "Clip ${clipIdx + 1} of ${clips.size}",
+                                            activeSubLabel = clip.displayName,
+                                            itemProgressFraction = clipFrac,
+                                            phase = "combine",
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
+                        sampleCount++
                         ex.advance()
                     }
                 } finally {
                     runCatching { ex.release() }
+                    runCatching { pfd?.close() }
+                    if (reused) {
+                        openExtractors[clipIdx] = null
+                        openPfds[clipIdx] = null
+                    }
                 }
 
                 // Advance both tracks together by the max duration of this clip to prevent drift
@@ -641,10 +1027,16 @@ object FastVideoTools {
                 audioOffsetUs += advanceUs
                 completedDurationMs += clip.durationMs.coerceAtLeast(0L)
             }
-            return true
+            return totalBytesWritten
         } finally {
-            if (started) runCatching { muxer.stop() }
-            runCatching { muxer.release() }
+            if (started) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            for (ex in openExtractors) {
+                if (ex != null) runCatching { ex.release() }
+            }
+            for (pfd in openPfds) {
+                if (pfd != null) runCatching { pfd.close() }
+            }
         }
     }
 

@@ -50,11 +50,19 @@ class GeminiTranslationService {
         const val DEFAULT_RETELL_PART_SIZE = 240
         const val DEFAULT_TRANSLATE_PART_SIZE = 240
         const val SUB_BATCH_FALLBACK_SIZE = 120
+        const val AUTO_RETELL_BATCH_SIZE = 80
+        const val AUTO_TRANSLATE_BATCH_SIZE = 100
+        const val AUTO_SUB_BATCH_FALLBACK_SIZE = 40
         const val PREVIOUS_LINES_CONTEXT_COUNT = 5
 
         fun partSizeFor(style: TranslationStyle): Int = when (style) {
             TranslationStyle.RETELL -> DEFAULT_RETELL_PART_SIZE
             TranslationStyle.TRANSLATE -> DEFAULT_TRANSLATE_PART_SIZE
+        }
+
+        fun autoBatchSizeFor(style: TranslationStyle): Int = when (style) {
+            TranslationStyle.RETELL -> AUTO_RETELL_BATCH_SIZE
+            TranslationStyle.TRANSLATE -> AUTO_TRANSLATE_BATCH_SIZE
         }
 
         /**
@@ -210,7 +218,7 @@ class GeminiTranslationService {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -292,6 +300,7 @@ class GeminiTranslationService {
         style: TranslationStyle,
         previousTranslatedLines: List<Triple<Int, String, String>> = emptyList(),
         storyNotesJson: String? = null,
+        includeNotesSchema: Boolean = false,
     ): String {
         val count = segments.size
         val firstId = startIndexOffset
@@ -467,11 +476,20 @@ class GeminiTranslationService {
             appendLine()
 
             // OUTPUT SCHEMA
-            val langKey = if (isMyanmar) "burmese" else "thai"
             appendLine("OUTPUT (valid JSON only, no markdown fences, no commentary):")
-            appendLine(
-                """{"notes":{"summary":"...","characters":[{"name":"...","role":"...","speech":"..."}],"glossary":[{"source":"...","$langKey":"..."}]},"translations":[{"id":$firstId,"text":"..."}]}"""
-            )
+            if (includeNotesSchema) {
+                val langKey = if (isMyanmar) "burmese" else "thai"
+                appendLine(
+                    """{"notes":{"summary":"...","characters":[{"name":"...","role":"...","speech":"..."}],"glossary":[{"source":"...","$langKey":"..."}]},"translations":[{"id":$firstId,"text":"..."}]}"""
+                )
+            } else {
+                val secondId = firstId + 1
+                if (count >= 2) {
+                    appendLine("""{"translations":[{"id":$firstId,"text":"..."},{"id":$secondId,"text":"..."}]}""")
+                } else {
+                    appendLine("""{"translations":[{"id":$firstId,"text":"..."}]}""")
+                }
+            }
             appendLine()
 
             // LINES
@@ -480,7 +498,9 @@ class GeminiTranslationService {
                 val id = startIndexOffset + localIdx
                 val durationSec = ((seg.endMs - seg.startMs).coerceAtLeast(100L)) / 1000.0
                 val formattedDuration = String.format(Locale.US, "%.1fs", durationSec)
-                appendLine("ID: $id | Duration: $formattedDuration | Text: \"${escapeLineText(seg.sourceText)}\"")
+                val totalSec = seg.startMs.coerceAtLeast(0L) / 1000L
+                val formattedTime = String.format(Locale.US, "%02d:%02d", totalSec / 60L, totalSec % 60L)
+                appendLine("ID: $id | Duration: $formattedDuration | Time: $formattedTime | Text: \"${escapeLineText(seg.sourceText)}\"")
             }
         }
     }
@@ -535,6 +555,7 @@ class GeminiTranslationService {
             style = style,
             previousTranslatedLines = previousTranslatedLines,
             storyNotesJson = storyNotesJson,
+            includeNotesSchema = parts.size > 1,
         )
     }
 
@@ -565,55 +586,101 @@ class GeminiTranslationService {
             style = style,
             previousTranslatedLines = previousTranslatedLines,
             storyNotesJson = storyNotesJson,
+            includeNotesSchema = false,
         )
+        val temperature = if (style == TranslationStyle.RETELL) 0.55 else 0.3
 
         var lastError: Throwable? = null
+        val overloadedModels = mutableListOf<String>()
+
+        // Pass 1: try each candidate model once; immediately fail over on 503/429/high demand
         for (modelId in candidateModels) {
-            for (attempt in 0 until 2) {
+            currentCoroutineContext().ensureActive()
+            try {
+                onStatus(modelId)
+                val rawResponse = callGenerateContent(
+                    apiKey = cleanKey,
+                    modelId = modelId,
+                    prompt = promptText,
+                    temperature = temperature,
+                )
+                val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
+                if (parsed.translations.isNotEmpty()) {
+                    return@withContext parsed
+                }
+                lastError = IllegalStateException("Model $modelId returned empty translations.")
+            } catch (e: Exception) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                // Abort immediately on invalid API key (401 / API_KEY_INVALID)
+                if (msg.contains("API_KEY_INVALID", ignoreCase = true) ||
+                    msg.contains("API key not valid", ignoreCase = true) ||
+                    msg.contains("HTTP 401")
+                ) {
+                    throw e
+                }
+                val isTimeout = e is java.net.SocketTimeoutException ||
+                    msg.contains("timeout", ignoreCase = true)
+                // Fail fast when batch is larger than the fallback chunk size so caller drops to 40-line chunks immediately.
+                if (isTimeout && segments.size > AUTO_SUB_BATCH_FALLBACK_SIZE) {
+                    onStatus("Timeout (120s), retrying ${AUTO_SUB_BATCH_FALLBACK_SIZE}-line chunks...")
+                    throw e
+                }
+                val isOverloaded = msg.contains("HTTP 503") ||
+                    msg.contains("HTTP 429") ||
+                    msg.contains("HTTP 500") ||
+                    msg.contains("HTTP 504") ||
+                    msg.contains("high demand", ignoreCase = true) ||
+                    msg.contains("overloaded", ignoreCase = true)
+                if (isOverloaded) {
+                    overloadedModels.add(modelId)
+                    onStatus("$modelId busy, switching...")
+                } else {
+                    onStatus("$modelId failed, trying next...")
+                }
+            }
+        }
+
+        // Pass 2: if models were temporarily overloaded (503/429), wait 4s and retry top 3 lightweight models
+        val retryPool = listOf(
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+        ).filter { it in overloadedModels || it in candidateModels }
+            .ifEmpty { overloadedModels }
+            .distinct()
+            .take(3)
+
+        if (overloadedModels.isNotEmpty() && retryPool.isNotEmpty()) {
+            onStatus("All models busy — retrying in 4s...")
+            delay(4_000L)
+            for (modelId in retryPool) {
                 currentCoroutineContext().ensureActive()
                 try {
-                    val retryNote = if (attempt > 0) " (retry)" else ""
-                    onStatus("$modelId$retryNote")
-                    val rawResponse = callGenerateContent(cleanKey, modelId, promptText)
+                    onStatus("$modelId (retry)")
+                    val rawResponse = callGenerateContent(
+                        apiKey = cleanKey,
+                        modelId = modelId,
+                        prompt = promptText,
+                        temperature = temperature,
+                    )
                     val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
                     if (parsed.translations.isNotEmpty()) {
                         return@withContext parsed
                     }
-                    lastError = IllegalStateException("Model $modelId returned empty translations.")
-                    break
                 } catch (e: Exception) {
                     lastError = e
                     val msg = e.message.orEmpty()
-                    // Abort immediately on invalid API key (401 / API_KEY_INVALID)
                     if (msg.contains("API_KEY_INVALID", ignoreCase = true) ||
                         msg.contains("API key not valid", ignoreCase = true) ||
                         msg.contains("HTTP 401")
                     ) {
                         throw e
                     }
-                    val isTimeout = e is java.net.SocketTimeoutException ||
-                        msg.contains("timeout", ignoreCase = true)
-                    // On a large batch (> 120 lines), fail fast after a 60s timeout so the caller
-                    // immediately drops to 120-line sub-batches instead of waiting minutes.
-                    if (isTimeout && segments.size > SUB_BATCH_FALLBACK_SIZE) {
-                        onStatus("Timeout (60s), retrying 120-line chunks...")
-                        throw e
-                    }
-                    val isTransient = msg.contains("HTTP 503") ||
-                        msg.contains("HTTP 429") ||
-                        msg.contains("HTTP 500") ||
-                        msg.contains("HTTP 504") ||
-                        msg.contains("high demand", ignoreCase = true) ||
-                        isTimeout
-                    if (isTransient && attempt == 0) {
-                        onStatus("$modelId busy, switching...")
-                        delay(1_500L)
-                        continue
-                    }
-                    break
                 }
             }
         }
+
         throw lastError ?: IllegalStateException("Translation failed across available Gemini models.")
     }
 
@@ -623,9 +690,11 @@ class GeminiTranslationService {
     ): List<String> {
         val availableIds = availableModels.map { it.id }.filter { it != "auto" }
         val preferredOrder = listOf(
-            "gemini-2.5-flash",
             "gemini-2.5-flash-lite",
             "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-flash-lite-latest",
             "gemini-3-flash-preview",
         )
         val ordered = mutableListOf<String>()
@@ -633,21 +702,19 @@ class GeminiTranslationService {
             ordered.add(selectedModelId)
         }
         for (pref in preferredOrder) {
-            if (availableIds.contains(pref) && !ordered.contains(pref)) ordered.add(pref)
+            if (!ordered.contains(pref)) ordered.add(pref)
         }
         for (id in availableIds) {
             if (!ordered.contains(id) && !id.contains("pro")) ordered.add(id)
         }
-        for (fallback in listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")) {
-            if (!ordered.contains(fallback)) ordered.add(fallback)
-        }
-        return ordered.take(4)
+        return ordered.take(6)
     }
 
     private fun callGenerateContent(
         apiKey: String,
         modelId: String,
         prompt: String,
+        temperature: Double = 0.35,
         allowDisableThinking: Boolean = modelId.startsWith("gemini-2.5-flash"),
     ): String {
         val bodyJson = JSONObject().apply {
@@ -664,8 +731,8 @@ class GeminiTranslationService {
                 "generationConfig",
                 JSONObject().apply {
                     put("responseMimeType", "application/json")
-                    put("temperature", 0.35)
-                    // Disable slow thinking tokens on Gemini 2.5 Flash/Lite so 240-line batches finish within 60s
+                    put("temperature", temperature)
+                    // Disable slow thinking tokens on Gemini 2.5 Flash/Lite so batches finish rapidly
                     if (allowDisableThinking) {
                         put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                     }
@@ -684,7 +751,13 @@ class GeminiTranslationService {
                 if (allowDisableThinking && response.code == 400 &&
                     (raw.contains("thinking", ignoreCase = true))
                 ) {
-                    return callGenerateContent(apiKey, modelId, prompt, allowDisableThinking = false)
+                    return callGenerateContent(
+                        apiKey = apiKey,
+                        modelId = modelId,
+                        prompt = prompt,
+                        temperature = temperature,
+                        allowDisableThinking = false,
+                    )
                 }
                 val errMsg = runCatching {
                     JSONObject(raw).optJSONObject("error")?.optString("message")

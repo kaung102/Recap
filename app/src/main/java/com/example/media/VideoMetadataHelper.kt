@@ -197,7 +197,19 @@ object VideoMetadataHelper {
         try {
             resolver.openOutputStream(itemUri)?.use { out ->
                 FileInputStream(videoFile).use { input ->
-                    input.copyTo(out, bufferSize = 256 * 1024)
+                    if (out is FileOutputStream) {
+                        val inCh = input.channel
+                        val outCh = out.channel
+                        val total = inCh.size()
+                        var pos = 0L
+                        while (pos < total) {
+                            val transferred = inCh.transferTo(pos, (total - pos).coerceAtMost(8L * 1024L * 1024L), outCh)
+                            if (transferred <= 0L) break
+                            pos += transferred
+                        }
+                    } else {
+                        input.copyTo(out, bufferSize = 2 * 1024 * 1024)
+                    }
                 }
             } ?: error("Failed to open gallery output stream.")
 

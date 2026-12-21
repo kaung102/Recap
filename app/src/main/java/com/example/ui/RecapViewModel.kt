@@ -32,7 +32,7 @@ import com.example.data.local.TargetLanguage
 import com.example.data.local.TranslationMode
 import com.example.data.local.TranslationStyle
 import com.example.data.local.VOICE_ENGINE_EDGE
-import com.example.data.local.VOICE_ENGINE_MINIMAX
+import com.example.data.local.VOICE_ENGINE_SYSTEM
 import com.example.data.local.VOICE_ENGINE_VOXCPM2
 import com.example.data.remote.AssemblyAiService
 import com.example.data.remote.BilibiliService
@@ -70,12 +70,12 @@ import com.example.media.VideoFrameExtractor
 import com.example.media.VideoMetadataHelper
 import com.example.media.VideoProbeResult
 import com.example.service.RecapBackgroundService
+import com.example.tts.AndroidDeviceTtsClient
 import com.example.tts.AudioLoudnessNormalizer
+import com.example.tts.DeviceTtsVoiceInfo
 import com.example.tts.EdgeTtsClient
 import com.example.tts.EdgeTtsRequest
 import com.example.tts.EdgeTtsVoice
-import com.example.tts.MiniMaxModel
-import com.example.tts.MiniMaxVoiceClient
 import com.example.tts.NaraModelDownloader
 import com.example.tts.NaraOnnxTtsEngine
 import com.example.tts.SavedVoiceClone
@@ -167,7 +167,8 @@ data class VoiceOverUiState(
     val recordingSeconds: Int = 0,
     val isTestingVoxCpm: Boolean = false,
     val isTestingEdgeTts: Boolean = false,
-    val isCloningMiniMax: Boolean = false,
+    val deviceTtsVoices: List<DeviceTtsVoiceInfo> = emptyList(),
+    val isLoadingDeviceVoices: Boolean = false,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
 )
@@ -280,7 +281,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private val modelDownloader = NaraModelDownloader(appContext)
     private val ttsEngine = NaraOnnxTtsEngine(modelDownloader)
     private val edgeTtsClient = EdgeTtsClient()
-    private val miniMaxClient = MiniMaxVoiceClient()
+    private val deviceTtsClient = AndroidDeviceTtsClient(appContext)
     private val voxCpm2Client = VoxCpm2Client()
     private val sampleRecorder = VoiceSampleRecorder()
     private var sampleRecordJob: Job? = null
@@ -347,6 +348,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private var thumbnailPreviewJob: Job? = null
     private var episodeSplitJob: Job? = null
     private var combineClipsJob: Job? = null
+    private var voiceDownloadJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
 
     private fun updateTranscriptionState(
@@ -1015,7 +1017,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
                 val targetLang = TargetLanguage.valueOf(project.targetLanguage)
                 val style = TranslationStyle.valueOf(project.translationStyle)
-                val partSize = GeminiTranslationService.partSizeFor(style)
+                val partSize = GeminiTranslationService.autoBatchSizeFor(style)
 
                 // Exact per-line resume: skips every already-clean line even inside a half-finished part!
                 val missingBatches = GeminiTranslationService.findContiguousMissingBatches(
@@ -1147,7 +1149,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                             },
                         )
                         val matched = applyResult(batchIds, result)
-                        matched == 0 || (batchIds.size > GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE && matched < (batchIds.size * 0.8))
+                        matched == 0 || (batchIds.size > GeminiTranslationService.AUTO_SUB_BATCH_FALLBACK_SIZE && matched < (batchIds.size * 0.8))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -1158,11 +1160,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         ) {
                             throw e
                         }
-                        if (batchIds.size > GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE) true else throw e
+                        if (batchIds.size > GeminiTranslationService.AUTO_SUB_BATCH_FALLBACK_SIZE) true else throw e
                     }
 
                     if (failedOrIncomplete) {
-                        val subBatches = batchIds.chunked(GeminiTranslationService.SUB_BATCH_FALLBACK_SIZE)
+                        val subBatches = batchIds.chunked(GeminiTranslationService.AUTO_SUB_BATCH_FALLBACK_SIZE)
                         for ((subIdx, subIds) in subBatches.withIndex()) {
                             // Skip any sub-batch line that already came back cleanly!
                             val stillBad = subIds.filter { idx ->
@@ -1259,10 +1261,13 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     msg.contains("No address associated", ignoreCase = true)
                 val isTimeout = e is java.net.SocketTimeoutException ||
                     msg.contains("timeout", ignoreCase = true)
+                val isOverloaded = msg.contains("HTTP 503", ignoreCase = true) ||
+                    msg.contains("high demand", ignoreCase = true) ||
+                    msg.contains("overloaded", ignoreCase = true)
                 dao.getProject(projectId)?.let { p ->
                     dao.updateProject(
                         p.copy(
-                            step3Status = if (isOffline || isTimeout || latestSavedCount > 0) StepStatus.READY.name else StepStatus.ERROR.name,
+                            step3Status = if (isOffline || isTimeout || isOverloaded || latestSavedCount > 0) StepStatus.READY.name else StepStatus.ERROR.name,
                             updatedAt = System.currentTimeMillis(),
                         )
                     )
@@ -1273,7 +1278,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         progressText = if (latestSavedCount > 0) "Saved $latestSavedCount / $totalSegmentCount" else "",
                         errorMessage = when {
                             isOffline -> "လိုင်းပြတ်သွားပါတယ် — ပြန်ချိတ်ပြီး Resume နှိပ်ရင် $latestSavedCount / $totalSegmentCount နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။"
-                            isTimeout -> "Gemini တုံ့ပြန်ချိန် 60s ကျော်သွားပါတယ် — ပြန်နှိပ်ရင် $latestSavedCount / $totalSegmentCount နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။"
+                            isTimeout -> "Gemini တုံ့ပြန်ချိန် 120s ကျော်သွားပါတယ် — ပြန်နှိပ်ရင် $latestSavedCount / $totalSegmentCount နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။"
+                            isOverloaded -> "Gemini ဆာဗာ လူသုံးများနေပါတယ် (503) — Model အားလုံးကို အလိုအလျောက် ပြောင်းစမ်းပြီးပါပြီ။ စက္ကန့်အနည်းငယ်စောင့်ပြီး ပြန်နှိပ်ရင် $latestSavedCount / $totalSegmentCount နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။"
                             else -> msg.ifBlank { "Translation failed." }
                         },
                     )
@@ -1313,31 +1319,82 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadVoicePack(profile: VoiceProfile) {
-        viewModelScope.launch {
-            _voiceOverState.update { it.copy(errorMessage = null, infoMessage = null) }
+        if (voiceDownloadJob?.isActive == true) return
+        val taskKey = "download_voice_${profile.id}"
+        voiceDownloadJob = viewModelScope.launch {
+            _voiceOverState.update {
+                it.copy(
+                    downloadProgress = VoiceDownloadProgress(
+                        voiceId = profile.id,
+                        currentFile = "voice.json",
+                        fileIndex = 1,
+                        totalFiles = 3,
+                        downloadedBytes = 0L,
+                        totalBytes = profile.expectedFileBytes("voice.json"),
+                        overallDownloadedBytes = 0L,
+                        overallTotalBytes = profile.expectedSizeBytes,
+                    ),
+                    errorMessage = null,
+                    infoMessage = null,
+                )
+            }
+            RecapBackgroundService.updateTask(
+                appContext,
+                taskKey,
+                "${profile.displayName} • 0%",
+            )
             try {
                 modelDownloader.downloadVoice(profile) { progress ->
                     _voiceOverState.update { it.copy(downloadProgress = progress) }
+                    val pct = (progress.overallFraction * 100).toInt().coerceIn(0, 100)
+                    val doneMb = progress.overallDownloadedBytes / (1024f * 1024f)
+                    val totalMb = progress.overallTotalBytes.coerceAtLeast(1L) / (1024f * 1024f)
+                    RecapBackgroundService.updateTask(
+                        appContext,
+                        taskKey,
+                        String.format(
+                            java.util.Locale.US,
+                            "%s • %.1f / %.0f MB (%d%%)",
+                            profile.id,
+                            doneMb,
+                            totalMb,
+                            pct,
+                        ),
+                    )
                 }
                 refreshInstalledVoices()
                 _voiceOverState.update {
                     it.copy(
                         downloadProgress = null,
-                        infoMessage = "${profile.displayName} (${profile.id}) ONNX voice pack ready.",
+                        infoMessage = "${profile.displayName} ONNX အသံဖိုင် အသင့်ဖြစ်ပါပြီ။",
                     )
                 }
             } catch (e: CancellationException) {
-                _voiceOverState.update { it.copy(downloadProgress = null) }
+                _voiceOverState.update {
+                    it.copy(
+                        downloadProgress = null,
+                        infoMessage = "ဒေါင်းလုဒ် ရပ်တန့်လိုက်ပါပြီ — ပြန်နှိပ်ရင် ဆက်ဒေါင်းပေးပါမယ်။",
+                    )
+                }
                 throw e
             } catch (e: Exception) {
                 _voiceOverState.update {
                     it.copy(
                         downloadProgress = null,
-                        errorMessage = e.localizedMessage ?: "Voice download failed.",
+                        errorMessage = e.localizedMessage ?: "အသံဖိုင် ဒေါင်းလုဒ် မအောင်မြင်ပါ။",
                     )
                 }
+            } finally {
+                voiceDownloadJob = null
+                RecapBackgroundService.finishTask(appContext, taskKey)
             }
         }
+    }
+
+    fun cancelVoiceDownload() {
+        voiceDownloadJob?.cancel()
+        voiceDownloadJob = null
+        _voiceOverState.update { it.copy(downloadProgress = null) }
     }
 
     fun deleteVoicePack(voiceId: String) {
@@ -1843,139 +1900,50 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveMiniMaxConfig(apiKey: String, model: String, voiceId: String) {
+    fun refreshDeviceTtsVoices() {
         viewModelScope.launch {
-            settingsRepo.saveMiniMaxConfig(apiKey, model, voiceId)
-        }
-    }
-
-    fun importMiniMaxReferenceSample(projectId: Long, uri: Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val displayName = resolveUriDisplayName(uri).ifBlank { "minimax_sample.mp3" }
-                val ext = displayName.substringAfterLast('.', "mp3")
-                    .lowercase()
-                    .takeIf { it in setOf("mp3", "m4a", "wav") }
-                    ?: "mp3"
-                val samplesDir = File(appContext.filesDir, "voice_samples").apply { mkdirs() }
-                val dest = File(samplesDir, "minimax_ref.$ext")
-                samplesDir.listFiles()?.forEach { old ->
-                    if (old.name.startsWith("minimax_ref.") && old.absolutePath != dest.absolutePath) {
-                        old.delete()
-                    }
-                }
-                val input = appContext.contentResolver.openInputStream(uri)
-                    ?: error("Could not read selected audio file.")
-                input.use { src ->
-                    dest.outputStream().use { out ->
-                        src.copyTo(out)
-                    }
-                }
-                if (dest.length() < 1024L) {
-                    dest.delete()
-                    error("Selected audio file is empty or too short.")
-                }
-                if (dest.length() > 20L * 1024L * 1024L) {
-                    dest.delete()
-                    error("MiniMax audio sample must be 20 MB or smaller.")
-                }
-                settingsRepo.saveMiniMaxRefAudio(dest.absolutePath, displayName)
-                val durSec = VoxCpm2Client.readAudioDurationMs(dest) / 1000f
-                val durLabel = if (durSec > 0f) String.format(java.util.Locale.US, " (%.1fs)", durSec) else ""
-                updateVoiceOverProjectState(projectId) {
-                    it.copy(
-                        errorMessage = null,
-                        infoMessage = "MiniMax reference sample loaded: $displayName$durLabel",
-                    )
-                }
-            } catch (e: Exception) {
-                updateVoiceOverProjectState(projectId) {
-                    it.copy(errorMessage = e.localizedMessage ?: "Could not import MiniMax audio sample.")
-                }
+            _voiceOverState.update { it.copy(isLoadingDeviceVoices = true) }
+            val voices = deviceTtsClient.listAvailableVoices()
+            _voiceOverState.update {
+                it.copy(
+                    deviceTtsVoices = voices,
+                    isLoadingDeviceVoices = false,
+                )
             }
         }
     }
 
-    fun clearMiniMaxReferenceSample() {
-        viewModelScope.launch(Dispatchers.IO) {
-            stopAudioPlayback()
-            val current = settingsRepo.getCurrentSettings().minimaxRefAudioPath
-            if (current.isNotBlank()) {
-                runCatching { File(current).delete() }
-            }
-            settingsRepo.saveMiniMaxRefAudio("", "")
+    fun saveDeviceTtsVoice(voiceName: String) {
+        viewModelScope.launch {
+            settingsRepo.saveDeviceTtsVoice(voiceName)
         }
     }
 
-    fun cloneMiniMaxVoice(projectId: Long) {
+    fun previewDeviceTtsVoice(projectId: Long) {
         viewModelScope.launch {
             try {
                 val s = settingsRepo.getCurrentSettings()
-                if (s.minimaxApiKey.isBlank()) {
-                    error("MiniMax API Key ထည့်ပေးပါ။")
-                }
-                val refFile = s.minimaxRefAudioPath.takeIf { it.isNotBlank() }?.let { File(it) }
-                    ?.takeIf { it.exists() && it.length() > 1024L }
-                    ?: error("Reference audio sample (10s–5m MP3/M4A/WAV) အရင်ရွေးပေးပါ။")
-
-                _voiceOverState.update { it.copy(isCloningMiniMax = true) }
-                updateVoiceOverProjectState(projectId) { it.copy(errorMessage = null, infoMessage = null) }
-
-                val fileId = miniMaxClient.uploadVoiceSample(s.minimaxApiKey, refFile)
-                val label = s.minimaxRefAudioName.substringBeforeLast('.').ifBlank { "recapvoice" }
-                val newVoiceId = MiniMaxVoiceClient.buildSafeVoiceId(label)
-                val clonedId = miniMaxClient.cloneVoice(s.minimaxApiKey, fileId, newVoiceId)
-                settingsRepo.saveMiniMaxClonedVoiceId(clonedId)
-
-                _voiceOverState.update { it.copy(isCloningMiniMax = false) }
-                updateVoiceOverProjectState(projectId) {
-                    it.copy(
-                        errorMessage = null,
-                        infoMessage = "MiniMax voice cloned! voice_id: $clonedId",
-                    )
-                }
-            } catch (e: CancellationException) {
-                _voiceOverState.update { it.copy(isCloningMiniMax = false) }
-                throw e
-            } catch (e: Exception) {
-                _voiceOverState.update { it.copy(isCloningMiniMax = false) }
-                updateVoiceOverProjectState(projectId) {
-                    it.copy(errorMessage = e.localizedMessage ?: "MiniMax voice clone failed.")
-                }
-            }
-        }
-    }
-
-    fun previewMiniMaxVoice(projectId: Long) {
-        viewModelScope.launch {
-            try {
-                val s = settingsRepo.getCurrentSettings()
-                val model = MiniMaxModel.byId(s.minimaxModel)
-                val refFile = s.minimaxRefAudioPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
                 updateVoiceOverProjectState(projectId) {
                     it.copy(
                         isGenerating = true,
-                        generationProgressText = "Generating MiniMax preview (${model.label})...",
+                        generationProgressText = "ဖုန်း TTS အသံနမူနာ ထုတ်နေသည်...",
                         errorMessage = null,
                         infoMessage = null,
                     )
                 }
-                val sampleFile = File(appContext.cacheDir, "preview_minimax.wav")
+                val sampleFile = File(appContext.cacheDir, "preview_device_tts.wav")
                 val sampleText = "မင်္ဂလာပါ။ ကျွန်တော်တို့ ရုပ်ရှင်ဇာတ်လမ်းအကျဉ်းကို စတင်ကြည့်ရှုကြပါစို့။"
-                miniMaxClient.synthesizeToWav(
-                    apiKey = s.minimaxApiKey,
-                    model = model.id,
-                    voiceId = s.minimaxVoiceId,
+                deviceTtsClient.synthesizeToWav(
                     text = sampleText,
+                    preferredVoiceName = s.deviceTtsVoiceName,
                     outputWavFile = sampleFile,
                     normalizeLoudness = s.normalizeVoiceLoudness,
-                    sampleFileForAutoReclone = refFile,
                 )
                 updateVoiceOverProjectState(projectId) {
                     it.copy(
                         isGenerating = false,
                         generationProgressText = "",
-                        infoMessage = "MiniMax preview ready (${model.label}).",
+                        infoMessage = "ဖုန်း TTS အသံနမူနာ အသင့်ဖြစ်ပါပြီ။",
                     )
                 }
                 togglePlayAudio(sampleFile.absolutePath)
@@ -1987,7 +1955,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isGenerating = false,
                         generationProgressText = "",
-                        errorMessage = e.localizedMessage ?: "MiniMax preview failed.",
+                        errorMessage = e.localizedMessage ?: "ဖုန်း TTS အသံနမူနာ ထုတ်မရပါ။",
                     )
                 }
             }
@@ -2309,100 +2277,67 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
 
-                    VOICE_ENGINE_MINIMAX -> {
-                        val apiKey = currentSettings.minimaxApiKey.trim()
-                        val model = MiniMaxModel.byId(currentSettings.minimaxModel)
-                        val voiceId = currentSettings.minimaxVoiceId.trim()
-                        if (apiKey.isBlank()) error("MiniMax API Key ထည့်ပေးပါ။")
-                        if (voiceId.isBlank()) error("Cloned voice_id မရှိသေးပါ။ အရင် Clone လုပ်ပေးပါ။")
-                        val refFile = currentSettings.minimaxRefAudioPath.takeIf { it.isNotBlank() }
-                            ?.let { File(it) }?.takeIf { it.exists() }
-                        val miniMaxKey = "minimax:${model.id}:$voiceId"
+                    VOICE_ENGINE_SYSTEM -> {
+                        val voiceName = currentSettings.deviceTtsVoiceName.trim()
+                        val sysKey = "system:${voiceName.ifBlank { "default-my" }}"
                         val toProcess = segments.filter { seg ->
                             val text = seg.translatedText.ifBlank { seg.sourceText }.trim()
                             if (text.isBlank()) return@filter false
                             if (!skipExisting) return@filter true
-                            val existingValid = seg.voiceIdUsed == miniMaxKey &&
+                            val existingValid = seg.voiceIdUsed == sysKey &&
                                 seg.voiceAudioPath.isNotBlank() &&
                                 File(seg.voiceAudioPath).let { it.exists() && it.length() > 100L }
                             !existingValid
                         }
                         val alreadyDone = segments.size - toProcess.size
 
-                        RecapBackgroundService.updateTask(appContext, taskKey, "MiniMax: $shortName (${model.label})")
+                        RecapBackgroundService.updateTask(appContext, taskKey, "Phone TTS: $shortName")
                         dao.updateProject(project.copy(step4Status = StepStatus.IN_PROGRESS.name))
                         updateVoiceOverProjectState(projectId) {
                             it.copy(
                                 isGenerating = true,
                                 currentSegmentIndex = alreadyDone,
                                 totalSegments = segments.size,
-                                generationProgressText = "MiniMax (${model.label}) • Starting synthesis...",
+                                generationProgressText = "ဖုန်း TTS ဖြင့် အသံထုတ်နေသည်...",
                                 errorMessage = null,
                                 infoMessage = null,
                             )
                         }
 
-                        val semaphore = Semaphore(2)
-                        val completedCounter = AtomicInteger(alreadyDone)
-                        val generatedCounter = AtomicInteger(0)
-
-                        coroutineScope {
-                            toProcess.map { seg ->
-                                async(Dispatchers.IO) {
-                                    semaphore.withPermit {
-                                        currentCoroutineContext().ensureActive()
-                                        val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
-                                        val wavFile = File(voiceDir, "seg_${seg.id}_minimax.wav")
-                                        val durationMs = try {
-                                            miniMaxClient.synthesizeToWav(
-                                                apiKey = apiKey,
-                                                model = model.id,
-                                                voiceId = voiceId,
-                                                text = textToSpeak,
-                                                outputWavFile = wavFile,
-                                                normalizeLoudness = normalizeLoudness,
-                                                sampleFileForAutoReclone = refFile,
-                                            )
-                                        } catch (ce: CancellationException) {
-                                            throw ce
-                                        } catch (_: Exception) {
-                                            delay(600L)
-                                            currentCoroutineContext().ensureActive()
-                                            miniMaxClient.synthesizeToWav(
-                                                apiKey = apiKey,
-                                                model = model.id,
-                                                voiceId = voiceId,
-                                                text = textToSpeak,
-                                                outputWavFile = wavFile,
-                                                normalizeLoudness = normalizeLoudness,
-                                                sampleFileForAutoReclone = refFile,
-                                            )
-                                        }
-                                        dao.updateSegment(
-                                            seg.copy(
-                                                voiceAudioPath = wavFile.absolutePath,
-                                                voiceDurationMs = durationMs,
-                                                voiceIdUsed = miniMaxKey,
-                                            )
-                                        )
-                                        val doneNow = completedCounter.incrementAndGet()
-                                        generatedCounter.incrementAndGet()
-                                        RecapBackgroundService.updateTask(
-                                            appContext,
-                                            taskKey,
-                                            "MiniMax $shortName • $doneNow/${segments.size}",
-                                        )
-                                        updateVoiceOverProjectState(projectId) {
-                                            it.copy(
-                                                currentSegmentIndex = doneNow,
-                                                totalSegments = segments.size,
-                                                generationProgressText =
-                                                    "MiniMax (${model.label}) • $doneNow/${segments.size} (1.0x • leveled)...",
-                                            )
-                                        }
-                                    }
-                                }
-                            }.awaitAll()
+                        var completedCount = alreadyDone
+                        var generatedCount = 0
+                        for (seg in toProcess) {
+                            currentCoroutineContext().ensureActive()
+                            val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                            val wavFile = File(voiceDir, "seg_${seg.id}_system.wav")
+                            val durationMs = deviceTtsClient.synthesizeToWav(
+                                text = textToSpeak,
+                                preferredVoiceName = voiceName,
+                                outputWavFile = wavFile,
+                                normalizeLoudness = normalizeLoudness,
+                            )
+                            dao.updateSegment(
+                                seg.copy(
+                                    voiceAudioPath = wavFile.absolutePath,
+                                    voiceDurationMs = durationMs,
+                                    voiceIdUsed = sysKey,
+                                )
+                            )
+                            completedCount++
+                            generatedCount++
+                            val pct = ((completedCount * 100f) / segments.size.coerceAtLeast(1)).toInt()
+                            RecapBackgroundService.updateTask(
+                                appContext,
+                                taskKey,
+                                "Phone TTS $shortName • $completedCount/${segments.size} ($pct%)",
+                            )
+                            updateVoiceOverProjectState(projectId) {
+                                it.copy(
+                                    currentSegmentIndex = completedCount,
+                                    totalSegments = segments.size,
+                                    generationProgressText = "Phone TTS • $completedCount/${segments.size} ($pct%)...",
+                                )
+                            }
                         }
 
                         val latest = dao.getProject(projectId) ?: project
@@ -2413,12 +2348,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                                 updatedAt = System.currentTimeMillis(),
                             )
                         )
-                        val genCount = generatedCounter.get()
                         updateVoiceOverProjectState(projectId) {
                             it.copy(
                                 isGenerating = false,
-                                generationProgressText = "MiniMax ready ($genCount new, $alreadyDone skipped • 1.0x leveled)",
-                                infoMessage = "All voiceovers synthesized with MiniMax (${model.label}).",
+                                generationProgressText = "Phone TTS ready ($generatedCount new, $alreadyDone skipped)",
+                                infoMessage = "ဖုန်း TTS ဖြင့် အသံအားလုံး ထုတ်ပြီးပါပြီ။",
                             )
                         }
                         return@launch
@@ -3247,6 +3181,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     infoMessage = null,
                 )
             }
+            val bgTaskKey = "episode_split"
+            RecapBackgroundService.updateTask(appContext, bgTaskKey, "Part 1/${rangesMs.size} • 0%")
             try {
                 val saved = FastVideoTools.splitVideoIntoEpisodes(
                     context = appContext,
@@ -3256,6 +3192,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     rangesMs = rangesMs,
                 ) { prog ->
                     _episodeState.update { it.copy(transferProgress = prog) }
+                    RecapBackgroundService.updateTask(
+                        appContext,
+                        bgTaskKey,
+                        "${prog.activeLabel.ifBlank { "Splitting" }} • ${prog.percent}%",
+                    )
                 }
                 val tookSec = ((System.currentTimeMillis() - startedMs) / 1000L).coerceAtLeast(1L)
                 _episodeState.update {
@@ -3276,6 +3217,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = e.localizedMessage ?: "Failed splitting video.",
                     )
                 }
+            } finally {
+                RecapBackgroundService.finishTask(appContext, bgTaskKey)
             }
         }
     }
@@ -3388,6 +3331,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     infoMessage = null,
                 )
             }
+            val bgTaskKey = "combine_clips"
+            RecapBackgroundService.updateTask(appContext, bgTaskKey, "Combining ${clips.size} clips • 0%")
             try {
                 val output = FastVideoTools.combineVideos(
                     context = appContext,
@@ -3395,6 +3340,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     outputTitle = desiredName,
                 ) { prog ->
                     _combineState.update { it.copy(transferProgress = prog) }
+                    RecapBackgroundService.updateTask(
+                        appContext,
+                        bgTaskKey,
+                        "${prog.activeLabel.ifBlank { "Combining" }} • ${prog.percent}%",
+                    )
                 }
                 _combineState.update {
                     it.copy(
@@ -3413,6 +3363,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = e.localizedMessage ?: "Failed combining clips.",
                     )
                 }
+            } finally {
+                RecapBackgroundService.finishTask(appContext, bgTaskKey)
             }
         }
     }
@@ -4076,5 +4028,6 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         sampleRecorder.stop()
         stopAudioPlayback()
         ttsEngine.release()
+        deviceTtsClient.release()
     }
 }

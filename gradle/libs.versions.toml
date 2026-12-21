@@ -42,6 +42,8 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 media3 = "1.11.1"
 onnxruntime = "1.20.0"
+ffmpegKit = "6.1.1"
+smartExceptionJava = "0.2.1"
 
 
 [libraries]
@@ -102,6 +104,8 @@ androidx-media3-common = { group = "androidx.media3", name = "media3-common", ve
 androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
+ffmpeg-kit = { group = "com.moizhassan.ffmpeg", name = "ffmpeg-kit-16kb", version.ref = "ffmpegKit" }
+smart-exception-java = { group = "com.arthenica", name = "smart-exception-java", version.ref = "smartExceptionJava" }
 
 
 [plugins]

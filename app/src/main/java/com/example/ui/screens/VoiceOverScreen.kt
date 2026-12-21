@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -53,18 +55,18 @@ import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
 import com.example.data.local.TranslationStyle
 import com.example.data.local.VOICE_ENGINE_EDGE
-import com.example.data.local.VOICE_ENGINE_MINIMAX
 import com.example.data.local.VOICE_ENGINE_NARA
+import com.example.data.local.VOICE_ENGINE_SYSTEM
 import com.example.data.local.VOICE_ENGINE_VOXCPM2
 import com.example.media.VideoMetadataHelper
 import com.example.tts.SavedVoiceClone
 import com.example.tts.VoiceProfile
 import com.example.ui.VoiceOverUiState
 import com.example.ui.components.DarkStudioCard
+import com.example.ui.components.DeviceTtsSection
 import com.example.ui.components.EdgeTtsSection
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
-import com.example.ui.components.MiniMaxSection
 import com.example.ui.components.StatusPill
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
@@ -96,6 +98,8 @@ fun VoiceOverScreen(
     onChangeVoiceEngine: (String) -> Unit,
     onSelectVoice: (String) -> Unit,
     onDownloadVoice: (VoiceProfile) -> Unit,
+    onCancelDownloadVoice: () -> Unit = {},
+    onDeleteVoice: (String) -> Unit = {},
     onPreviewVoice: (String) -> Unit,
     onSpeedChange: (Float) -> Unit,
     onImportSampleUri: (Uri) -> Unit,
@@ -116,11 +120,9 @@ fun VoiceOverScreen(
     onSaveEdgeConfig: (String, Int) -> Unit,
     onTestEdgeTts: () -> Unit,
     onPreviewEdgeTts: () -> Unit,
-    onSaveMiniMaxConfig: (String, String, String) -> Unit,
-    onImportMiniMaxSampleUri: (Uri) -> Unit,
-    onClearMiniMaxSample: () -> Unit,
-    onCloneMiniMaxVoice: () -> Unit,
-    onPreviewMiniMaxVoice: () -> Unit,
+    onRefreshDeviceVoices: () -> Unit = {},
+    onSelectDeviceVoice: (String) -> Unit = {},
+    onPreviewDeviceVoice: () -> Unit = {},
     onSaveVoiceClone: (String) -> Unit,
     onApplySavedClone: (SavedVoiceClone) -> Unit,
     onDeleteSavedClone: (SavedVoiceClone) -> Unit,
@@ -133,7 +135,7 @@ fun VoiceOverScreen(
     val generatedCount = segments.count { it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() }
     val isVoxCpm2 = settings.isVoxCpm2Selected
     val isEdgeTts = settings.isEdgeTtsSelected
-    val isMiniMax = settings.isMiniMaxSelected
+    val isSystemTts = settings.isSystemTtsSelected
 
     Scaffold(
         containerColor = ObsidianBg,
@@ -169,8 +171,8 @@ fun VoiceOverScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = tr(
-                                "စက်ထဲက Nara Mini (Kokoro ONNX)၊ Edge TTS၊ VoxCPM2 သို့မဟုတ် MiniMax Voice Clone ကို ရွေးပါ။",
-                                "Choose on-device Nara Mini (Kokoro ONNX), Edge TTS, VoxCPM2, or MiniMax Voice Clone.",
+                                "စက်ထဲက Nara Mini (Kokoro ONNX)၊ အခမဲ့ Phone TTS (0 MB)၊ Edge TTS သို့မဟုတ် VoxCPM2 ကို ရွေးပါ။",
+                                "Choose on-device Nara Mini (Kokoro ONNX), free built-in Phone TTS (0 MB), Edge TTS, or VoxCPM2.",
                             ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
@@ -178,12 +180,12 @@ fun VoiceOverScreen(
                         Spacer(Modifier.height(12.dp))
                         val engineOptions = listOf(
                             VOICE_ENGINE_NARA to "Nara Mini",
+                            VOICE_ENGINE_SYSTEM to tr("Phone TTS", "Phone TTS"),
                             VOICE_ENGINE_EDGE to "Edge TTS",
                             VOICE_ENGINE_VOXCPM2 to "VoxCPM2",
-                            VOICE_ENGINE_MINIMAX to "MiniMax",
                         )
                         val activeEngine = when {
-                            isMiniMax -> VOICE_ENGINE_MINIMAX
+                            isSystemTts -> VOICE_ENGINE_SYSTEM
                             isEdgeTts -> VOICE_ENGINE_EDGE
                             isVoxCpm2 -> VOICE_ENGINE_VOXCPM2
                             else -> VOICE_ENGINE_NARA
@@ -223,21 +225,18 @@ fun VoiceOverScreen(
                     }
                 }
 
-                if (isMiniMax) {
+                if (isSystemTts) {
                     item {
-                        MiniMaxSection(
+                        DeviceTtsSection(
                             settings = settings,
                             uiState = uiState,
                             hasSegments = segments.isNotEmpty(),
                             generatedCount = generatedCount,
-                            onSaveConfig = onSaveMiniMaxConfig,
-                            onImportSampleUri = onImportMiniMaxSampleUri,
-                            onClearSample = onClearMiniMaxSample,
-                            onTogglePlaySample = onTogglePlaySegment,
-                            onCloneVoice = onCloneMiniMaxVoice,
-                            onPreviewVoice = onPreviewMiniMaxVoice,
+                            onRefreshVoices = onRefreshDeviceVoices,
+                            onSelectVoice = onSelectDeviceVoice,
                             onToggleSkipExisting = onToggleSkipExisting,
                             onToggleNormalizeLoudness = onToggleNormalizeLoudness,
+                            onPreviewVoice = onPreviewDeviceVoice,
                             onGenerateAll = onGenerateAll,
                             onCancelGenerate = onCancelGenerate,
                         )
@@ -405,15 +404,27 @@ fun VoiceOverScreen(
                                 }
 
                                 if (isInstalled) {
-                                    IconButton(
-                                        onClick = { onPreviewVoice(voice.id) },
-                                        modifier = Modifier.testTag("preview_voice_${voice.id}"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "Preview ${voice.displayName}",
-                                            tint = EmberRed,
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { onPreviewVoice(voice.id) },
+                                            modifier = Modifier.testTag("preview_voice_${voice.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Preview ${voice.displayName}",
+                                                tint = EmberRed,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteVoice(voice.id) },
+                                            modifier = Modifier.testTag("delete_voice_${voice.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Delete ${voice.displayName}",
+                                                tint = TextMuted,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -421,27 +432,56 @@ fun VoiceOverScreen(
                             Spacer(Modifier.height(10.dp))
 
                             if (activeDownload != null) {
-                                val pct = (activeDownload.overallFraction * 100).toInt()
-                                Text(
-                                    text = tr(
-                                        "${activeDownload.currentFile} ဒေါင်းလုဒ်ဆွဲနေသည် (${activeDownload.fileIndex}/${activeDownload.totalFiles}) • $pct%",
-                                        "Downloading ${activeDownload.currentFile} (${activeDownload.fileIndex}/${activeDownload.totalFiles}) • $pct%",
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TextSecondary,
-                                )
-                                Spacer(Modifier.height(6.dp))
+                                val pct = (activeDownload.overallFraction * 100).toInt().coerceIn(0, 100)
+                                val doneMb = activeDownload.overallDownloadedBytes / (1024f * 1024f)
+                                val totalMb = activeDownload.overallTotalBytes.coerceAtLeast(1L) / (1024f * 1024f)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                tr("%.1f / %.0f MB • %d%% ဒေါင်းနေသည်", "%.1f / %.0f MB • %d%% downloading"),
+                                                doneMb,
+                                                totalMb,
+                                                pct,
+                                            ),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = EmberRed,
+                                        )
+                                        Text(
+                                            text = "${activeDownload.currentFile} (${activeDownload.fileIndex}/${activeDownload.totalFiles})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextMuted,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = onCancelDownloadVoice,
+                                        modifier = Modifier.testTag("cancel_download_voice_${voice.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = tr("ဒေါင်းလုဒ် ရပ်ရန်", "Cancel download"),
+                                            tint = TextSecondary,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
                                 LinearProgressIndicator(
                                     progress = { activeDownload.overallFraction },
                                     color = EmberRed,
                                     trackColor = CardSurfaceElevated,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(6.dp)
+                                        .height(8.dp)
                                         .clip(RoundedCornerShape(4.dp)),
                                 )
                             } else if (isInstalled) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
@@ -453,34 +493,48 @@ fun VoiceOverScreen(
                                     )
                                 }
                             } else {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = CardSurfaceElevated,
-                                    border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.5f)),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable(enabled = uiState.downloadProgress == null) {
-                                            onDownloadVoice(voice)
-                                        }
-                                        .testTag("download_voice_${voice.id}"),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = CardSurfaceElevated,
+                                        border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.5f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(enabled = uiState.downloadProgress == null) {
+                                                onDownloadVoice(voice)
+                                            }
+                                            .testTag("download_voice_${voice.id}"),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Download,
-                                            contentDescription = null,
-                                            tint = EmberRed,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = tr("ONNX အသံဖိုင် ဒေါင်းရန် (${voice.id})", "Download ONNX Voice (${voice.id})"),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = TextPrimary,
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = null,
+                                                tint = EmberRed,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            val estMb = (voice.expectedSizeBytes / (1024L * 1024L)).toInt()
+                                            Text(
+                                                text = tr(
+                                                    "ဒေါင်းရန် (~${estMb} MB)",
+                                                    "Download (~${estMb} MB)",
+                                                ),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = TextPrimary,
+                                            )
+                                        }
                                     }
+                                    Text(
+                                        text = tr("အင်တာနက်မလို · 181 MB", "Offline · ~181 MB"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextMuted,
+                                    )
                                 }
                             }
                         }

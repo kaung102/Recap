@@ -18,8 +18,8 @@ object MyanmarErrorFormatter {
 
         val lower = msg.lowercase()
         return when {
-            lower.contains("insufficient balance") || lower.contains("(1008)") ->
-                "MiniMax အကောင့်ထဲမှာ balance/credit ကုန်နေပါတယ် (1008)။ Credit ပြန်ဖြည့်ပြီး ပြန်စမ်းပါ။"
+            lower.contains("http 503") || lower.contains("high demand") || lower.contains("overloaded") || lower.contains("unavailable") ->
+                "Gemini ဆာဗာ လူသုံးများနေပါတယ် (503)။ Model တွေအကုန်လုံး ခဏအလုပ်ရှုပ်နေတာပါ — စက္ကန့်အနည်းငယ်စောင့်ပြီး ပြန်နှိပ်ပေးပါ (သို့မဟုတ် Auto Mode / gemini-2.5-flash-lite ရွေးပေးပါ)။"
             lower.contains("invalid api key") || lower.contains("(1004)") || lower.contains("unauthorized") || lower.contains("(401)") ->
                 "API Key မှားနေပါတယ် (401/1004)။ Settings ထဲမှာ API Key ကို ပြန်စစ်ပေးပါ။"
             lower.contains("rate limit") || lower.contains("quota") || lower.contains("(429)") || lower.contains("resource_exhausted") ->
@@ -47,8 +47,6 @@ object MyanmarErrorFormatter {
                 "အသံဖိုင် Upload တင်ရာတွင် မအောင်မြင်ပါ။ အင်တာနက်လိုင်း စစ်ဆေးပြီး ပြန်စမ်းပါ။ ($msg)"
             lower.contains("transcription") && lower.contains("failed") ->
                 "စာသားဖော်ရာတွင် အမှားဖြစ်သွားပါတယ်။ ($msg)"
-            lower.contains("minimax") ->
-                "MiniMax အသံထုတ်ရာတွင် အမှားဖြစ်သွားပါတယ်။ ($msg)"
             lower.contains("assemblyai") ->
                 "AssemblyAI ချိတ်ဆက်မှု အမှားဖြစ်သွားပါတယ်။ ($msg)"
             lower.contains("gemini") ->

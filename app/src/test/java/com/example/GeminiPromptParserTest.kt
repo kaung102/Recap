@@ -50,8 +50,9 @@ class GeminiPromptParserTest {
         assertTrue(prompt.contains("စီအီးအို"))
         assertTrue(prompt.contains("၀-၉"))
         assertTrue(prompt.contains("3.0 syllables per second"))
-        assertTrue(prompt.contains("ID: 0 | Duration: 6.6s | Text: \"你好少爷\""))
-        assertTrue(prompt.contains("ID: 1 | Duration: 0.5s | Text: \"快走\""))
+        assertTrue(prompt.contains("ID: 0 | Duration: 6.6s | Time: 00:00 | Text: \"你好少爷\""))
+        assertTrue(prompt.contains("ID: 1 | Duration: 0.5s | Time: 00:06 | Text: \"快走\""))
+        assertTrue(prompt.contains("""{"translations":[{"id":0,"text":"..."},{"id":1,"text":"..."}]}"""))
         assertFalse(prompt.contains("CONTINUE THE STORY"))
     }
 

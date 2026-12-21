@@ -125,6 +125,8 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.onnxruntime.android)
+  implementation(libs.ffmpeg.kit)
+  implementation(libs.smart.exception.java)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)
