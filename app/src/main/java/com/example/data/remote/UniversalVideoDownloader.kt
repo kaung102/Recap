@@ -79,43 +79,169 @@ class UniversalVideoDownloader(
         "https://iv.datura.network",
     )
 
-    suspend fun fetchVideoInfo(rawInput: String): BilibiliVideoInfo = withContext(Dispatchers.IO) {
-        val platform = detectPlatform(rawInput)
-        if (platform == VideoPlatform.BILIBILI) {
-            return@withContext bilibiliService.fetchVideoInfo(rawInput).copy(
-                platformLabel = VideoPlatform.BILIBILI.label,
-            )
+    suspend fun testCustomServer(
+        rawServerUrl: String,
+        token: String = "",
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeServerUrl(rawServerUrl)
+                ?: error("Server URL ထည့်ပေးပါ (ဥပမာ https://my-dl.onrender.com သို့ http://127.0.0.1:8080)")
+            val req = Request.Builder()
+                .url("$base/health")
+                .header("User-Agent", userAgent)
+                .apply {
+                    val t = token.trim()
+                    if (t.isNotBlank()) header("X-API-Key", t)
+                }
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Server HTTP ${resp.code}")
+                val json = JSONObject(resp.body?.string().orEmpty())
+                if (!json.optBoolean("ok", false)) error("Unexpected health response from server.")
+                val ver = json.optString("ytdlp_version").ifBlank { "unknown" }
+                val ff = if (json.optBoolean("ffmpeg", false)) "ffmpeg OK" else "no ffmpeg"
+                val auth = if (json.optBoolean("auth_required", false)) " • token on" else ""
+                "Connected (yt-dlp $ver • $ff$auth)"
+            }
         }
+    }
 
+    suspend fun fetchVideoInfo(
+        rawInput: String,
+        customServerUrl: String = "",
+        customServerToken: String = "",
+        context: Context? = null,
+    ): BilibiliVideoInfo = withContext(Dispatchers.IO) {
         val url = extractUrl(rawInput)
             ?: error("Please paste a valid video link (YouTube / TikTok / Bilibili / FB / IG / MP4).")
 
-        when (platform) {
-            VideoPlatform.DIRECT_MP4 -> {
-                val fileName = guessTitleFromUrl(url)
-                BilibiliVideoInfo(
-                    bvid = "direct_${url.hashCode().toUInt()}",
-                    title = fileName,
-                    coverUrl = "",
-                    durationSec = 0,
-                    pages = listOf(
-                        BilibiliPage(
-                            cid = 1L,
-                            pageNumber = 1,
-                            title = "Full Video (Direct MP4)",
-                            durationSec = 0,
-                            selected = true,
-                            directUrl = url,
-                        )
-                    ),
-                    sourceUrl = url,
-                    platformLabel = VideoPlatform.DIRECT_MP4.label,
-                )
-            }
+        // 1) Optional override: user's custom self-hosted yt-dlp server if configured
+        val normalizedBase = normalizeServerUrl(customServerUrl)
+        if (normalizedBase != null) {
+            val customInfo = runCatching {
+                fetchFromCustomServer(normalizedBase, customServerToken.trim(), url)
+            }.getOrNull()
+            if (customInfo != null) return@withContext customInfo
+        }
 
+        val platform = detectPlatform(rawInput)
+        if (platform == VideoPlatform.DIRECT_MP4) {
+            val fileName = guessTitleFromUrl(url)
+            return@withContext BilibiliVideoInfo(
+                bvid = "direct_${url.hashCode().toUInt()}",
+                title = fileName,
+                coverUrl = "",
+                durationSec = 0,
+                pages = listOf(
+                    BilibiliPage(
+                        cid = 1L,
+                        pageNumber = 1,
+                        title = "Full Video (Direct MP4)",
+                        durationSec = 0,
+                        selected = true,
+                        directUrl = url,
+                    )
+                ),
+                sourceUrl = url,
+                platformLabel = VideoPlatform.DIRECT_MP4.label,
+            )
+        }
+
+        // 2) Bilibili native multi-page API first (supports multi-part episode selection)
+        if (platform == VideoPlatform.BILIBILI) {
+            val biliInfo = runCatching {
+                bilibiliService.fetchVideoInfo(rawInput).copy(
+                    platformLabel = VideoPlatform.BILIBILI.label,
+                )
+            }.getOrNull()
+            if (biliInfo != null) return@withContext biliInfo
+        }
+
+        // 3) Default engine: Built-in on-device yt-dlp + ffmpeg (ZERO server setup required!)
+        if (context != null) {
+            val embeddedInfo = runCatching {
+                EmbeddedYtDlpEngine.fetchVideoInfo(context, url, platform)
+            }.getOrNull()
+            if (embeddedInfo != null) return@withContext embeddedInfo
+        }
+
+        // 4) Fallback: public web extractors (TikWM / Piped / Invidious / Cobalt)
+        when (platform) {
             VideoPlatform.TIKTOK -> fetchTikTokInfo(url)
             VideoPlatform.YOUTUBE -> fetchYouTubeInfo(url)
             else -> fetchGenericCobaltInfo(url, platform)
+        }
+    }
+
+    private fun fetchFromCustomServer(
+        baseUrl: String,
+        token: String,
+        targetUrl: String,
+    ): BilibiliVideoInfo {
+        val body = JSONObject().put("url", targetUrl).toString()
+            .toRequestBody("application/json".toMediaType())
+        val req = Request.Builder()
+            .url("$baseUrl/info")
+            .header("User-Agent", userAgent)
+            .header("Accept", "application/json")
+            .apply { if (token.isNotBlank()) header("X-API-Key", token) }
+            .post(body)
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty()
+                val detail = runCatching { JSONObject(errBody).optString("detail") }.getOrNull().orEmpty()
+                error("Server HTTP ${resp.code}: ${detail.ifBlank { errBody.take(120) }}")
+            }
+            val obj = JSONObject(resp.body?.string().orEmpty())
+            val id = obj.optString("id").ifBlank { targetUrl.hashCode().toUInt().toString() }
+            val title = obj.optString("title").ifBlank { guessTitleFromUrl(targetUrl) }
+            val cover = obj.optString("coverUrl")
+            val duration = obj.optInt("durationSec", 0)
+            val label = obj.optString("platformLabel").ifBlank { "Web Video" }
+            val arr = obj.optJSONArray("pages") ?: JSONArray()
+            val pages = buildList {
+                for (i in 0 until arr.length()) {
+                    val p = arr.optJSONObject(i) ?: continue
+                    val pUrl = p.optString("sourceUrl").ifBlank { targetUrl }
+                    val enc = URLEncoder.encode(pUrl, "UTF-8")
+                    add(
+                        BilibiliPage(
+                            cid = p.optLong("cid", (i + 1).toLong()),
+                            pageNumber = p.optInt("pageNumber", i + 1),
+                            title = p.optString("title").ifBlank { "Part ${i + 1}" },
+                            durationSec = p.optInt("durationSec", duration),
+                            selected = true,
+                            directUrl = "$baseUrl/download?url=$enc&quality=720",
+                            fallbackDirectUrl = "$baseUrl/download?url=$enc&quality=360",
+                        )
+                    )
+                }
+            }.ifEmpty {
+                val enc = URLEncoder.encode(targetUrl, "UTF-8")
+                listOf(
+                    BilibiliPage(
+                        cid = 1L,
+                        pageNumber = 1,
+                        title = "Full Video",
+                        durationSec = duration,
+                        selected = true,
+                        directUrl = "$baseUrl/download?url=$enc&quality=720",
+                        fallbackDirectUrl = "$baseUrl/download?url=$enc&quality=360",
+                    )
+                )
+            }
+            return BilibiliVideoInfo(
+                bvid = "srv_$id",
+                title = title,
+                coverUrl = cover,
+                durationSec = duration,
+                pages = pages,
+                sourceUrl = targetUrl,
+                platformLabel = "$label • My Server",
+            )
         }
     }
 
@@ -124,9 +250,30 @@ class UniversalVideoDownloader(
         info: BilibiliVideoInfo,
         page: BilibiliPage,
         qn: Int, // 64 = HD 720p, 16 = SD 360p
+        customServerToken: String = "",
         onProgress: (Int) -> Unit,
     ): Uri = withContext(Dispatchers.IO) {
-        if (info.platformLabel == VideoPlatform.BILIBILI.label || info.bvid.startsWith("BV")) {
+        val safeTitleForFile = "${info.title}_P${page.pageNumber}"
+            .replace(Regex("[^a-zA-Z0-9_\\-\\u1000-\\u109F\\u4e00-\\u9fa5]"), "_")
+            .trim('_')
+            .take(48)
+            .ifBlank { "${info.platformLabel}_${System.currentTimeMillis() % 10000}" }
+
+        // Route built-in on-device yt-dlp items directly to EmbeddedYtDlpEngine
+        val isEmbeddedYtDlp = info.bvid.startsWith("ytdlp_") || page.directUrl?.startsWith("ytdlp://") == true
+        if (isEmbeddedYtDlp) {
+            val targetUrl = page.directUrl?.removePrefix("ytdlp://")?.takeIf { it.startsWith("http") } ?: info.sourceUrl
+            return@withContext EmbeddedYtDlpEngine.downloadToGallery(
+                context = context,
+                sourceUrl = targetUrl,
+                displayTitle = safeTitleForFile,
+                qn = qn,
+                onProgress = onProgress,
+            )
+        }
+
+        val isFromCustomServer = info.bvid.startsWith("srv_") || info.platformLabel.contains("My Server")
+        if (!isFromCustomServer && (info.platformLabel == VideoPlatform.BILIBILI.label || info.bvid.startsWith("BV"))) {
             return@withContext bilibiliService.downloadPageToGallery(context, info, page, qn, onProgress)
         }
 
@@ -178,6 +325,7 @@ class UniversalVideoDownloader(
                 VideoPlatform.FACEBOOK -> "https://www.facebook.com/"
                 else -> info.sourceUrl
             },
+            apiKeyHeader = if (isFromCustomServer) customServerToken.trim() else "",
             onProgress = onProgress,
         )
     }
@@ -477,6 +625,7 @@ class UniversalVideoDownloader(
         candidateUrls: List<String>,
         displayTitle: String,
         referer: String,
+        apiKeyHeader: String = "",
         onProgress: (Int) -> Unit,
     ): Uri {
         val tmpFile = File(context.cacheDir, "uni_dl_${System.currentTimeMillis()}.mp4")
@@ -493,6 +642,7 @@ class UniversalVideoDownloader(
                         .header("User-Agent", userAgent)
                         .header("Referer", referer)
                         .header("Accept", "*/*")
+                        .apply { if (apiKeyHeader.isNotBlank()) header("X-API-Key", apiKeyHeader) }
                         .get()
                         .build()
 
@@ -586,6 +736,18 @@ class UniversalVideoDownloader(
     }
 
     companion object {
+        fun normalizeServerUrl(raw: String): String? {
+            val cleaned = raw.trim().trimEnd('/')
+            if (cleaned.isBlank()) return null
+            return if (cleaned.startsWith("http://", ignoreCase = true) ||
+                cleaned.startsWith("https://", ignoreCase = true)
+            ) {
+                cleaned
+            } else {
+                "https://$cleaned"
+            }
+        }
+
         fun detectPlatform(rawInput: String): VideoPlatform {
             val lower = rawInput.trim().lowercase()
             return when {

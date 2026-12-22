@@ -216,6 +216,12 @@ data class BilibiliUiState(
     val isDownloading: Boolean = false,
     val downloadProgress: Int = 0,
     val downloadStatusText: String = "",
+    val serverTesting: Boolean = false,
+    val serverTestMessage: String? = null,
+    val serverTestSuccess: Boolean? = null,
+    val builtInEngineStatus: String? = null,
+    val isUpdatingEngine: Boolean = false,
+    val engineUpdateMessage: String? = null,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
 )
@@ -3314,7 +3320,13 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                val info = videoDownloader.fetchVideoInfo(url)
+                val s = settingsRepo.getCurrentSettings()
+                val info = videoDownloader.fetchVideoInfo(
+                    rawInput = url,
+                    customServerUrl = s.downloaderServerUrl,
+                    customServerToken = s.downloaderServerToken,
+                    context = appContext,
+                )
                 _bilibiliState.update { state ->
                     val updatedHistory = (listOf(info) + state.history.filterNot { it.bvid == info.bvid }).take(10)
                     state.copy(
@@ -3374,12 +3386,14 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
+                val s = settingsRepo.getCurrentSettings()
                 pages.forEachIndexed { idx, page ->
                     videoDownloader.downloadPageToGallery(
                         context = appContext,
                         info = info,
                         page = page,
                         qn = current.selectedQn,
+                        customServerToken = s.downloaderServerToken,
                     ) { pct ->
                         _bilibiliState.update {
                             it.copy(
@@ -3422,6 +3436,93 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearBilibiliMessages() {
         _bilibiliState.update { it.copy(errorMessage = null, infoMessage = null) }
+    }
+
+    fun saveAndTestDownloaderServer(rawUrl: String, rawToken: String) {
+        viewModelScope.launch {
+            val normalized = com.example.data.remote.UniversalVideoDownloader.normalizeServerUrl(rawUrl)
+            if (normalized == null) {
+                _bilibiliState.update {
+                    it.copy(
+                        serverTesting = false,
+                        serverTestSuccess = false,
+                        serverTestMessage = "Server URL ထည့်ပေးပါ (ဥပမာ https://my-dl.onrender.com)",
+                    )
+                }
+                return@launch
+            }
+            val cleanToken = rawToken.trim()
+            settingsRepo.saveDownloaderServer(normalized, cleanToken)
+            _bilibiliState.update {
+                it.copy(
+                    serverTesting = true,
+                    serverTestSuccess = null,
+                    serverTestMessage = "Testing $normalized...",
+                )
+            }
+            val result = videoDownloader.testCustomServer(normalized, cleanToken)
+            _bilibiliState.update {
+                if (result.isSuccess) {
+                    it.copy(
+                        serverTesting = false,
+                        serverTestSuccess = true,
+                        serverTestMessage = result.getOrNull() ?: "Connected",
+                    )
+                } else {
+                    it.copy(
+                        serverTesting = false,
+                        serverTestSuccess = false,
+                        serverTestMessage = result.exceptionOrNull()?.localizedMessage ?: "Connection failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearDownloaderServer() {
+        viewModelScope.launch {
+            settingsRepo.saveDownloaderServer("", "")
+            _bilibiliState.update {
+                it.copy(
+                    serverTesting = false,
+                    serverTestSuccess = null,
+                    serverTestMessage = "Cleared — using built-in yt-dlp engine.",
+                )
+            }
+        }
+    }
+
+    fun checkBuiltInYtDlpStatus() {
+        if (!_bilibiliState.value.builtInEngineStatus.isNullOrBlank()) return
+        viewModelScope.launch {
+            val label = com.example.data.remote.EmbeddedYtDlpEngine.getVersionLabel(appContext)
+            _bilibiliState.update {
+                it.copy(builtInEngineStatus = label ?: "Ready (auto-init on download)")
+            }
+        }
+    }
+
+    fun updateBuiltInYtDlp() {
+        if (_bilibiliState.value.isUpdatingEngine) return
+        viewModelScope.launch {
+            _bilibiliState.update {
+                it.copy(
+                    isUpdatingEngine = true,
+                    engineUpdateMessage = "Updating built-in yt-dlp...",
+                )
+            }
+            val result = com.example.data.remote.EmbeddedYtDlpEngine.updateBinary(appContext)
+            val refreshedVer = com.example.data.remote.EmbeddedYtDlpEngine.getVersionLabel(appContext)
+            _bilibiliState.update {
+                it.copy(
+                    isUpdatingEngine = false,
+                    builtInEngineStatus = refreshedVer ?: it.builtInEngineStatus,
+                    engineUpdateMessage = result.getOrElse { e ->
+                        e.localizedMessage ?: "Update failed — check internet connection."
+                    },
+                )
+            }
+        }
     }
 
     // ==================== Episode Maker ====================

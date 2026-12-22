@@ -84,6 +84,8 @@ data class ApiKeySettings(
     val renderBgmName: String = "",
     val renderBgmVolume: Float = 0.18f,
     val renderStudioConfigJson: String = "",
+    val downloaderServerUrl: String = "",
+    val downloaderServerToken: String = "",
 ) {
     val geminiApiKeys: List<String>
         get() = GeminiKeyPool.parseKeys(
@@ -156,6 +158,8 @@ class SettingsRepository(private val context: Context) {
         val RENDER_BGM_NAME = stringPreferencesKey("render_bgm_name")
         val RENDER_BGM_VOLUME = floatPreferencesKey("render_bgm_volume")
         val RENDER_STUDIO_CONFIG_JSON = stringPreferencesKey("render_studio_config_json")
+        val DOWNLOADER_SERVER_URL = stringPreferencesKey("downloader_server_url")
+        val DOWNLOADER_SERVER_TOKEN = stringPreferencesKey("downloader_server_token")
         val TRANSLATION_STORY_NOTES_MAP_JSON = stringPreferencesKey("translation_story_notes_map_json")
     }
 
@@ -232,6 +236,8 @@ class SettingsRepository(private val context: Context) {
             renderBgmName = prefs[Keys.RENDER_BGM_NAME].orEmpty(),
             renderBgmVolume = (prefs[Keys.RENDER_BGM_VOLUME] ?: 0.18f).coerceIn(0f, 0.6f),
             renderStudioConfigJson = prefs[Keys.RENDER_STUDIO_CONFIG_JSON].orEmpty(),
+            downloaderServerUrl = prefs[Keys.DOWNLOADER_SERVER_URL].orEmpty().trim().trimEnd('/'),
+            downloaderServerToken = prefs[Keys.DOWNLOADER_SERVER_TOKEN].orEmpty().trim(),
         )
     }
 
@@ -479,6 +485,13 @@ class SettingsRepository(private val context: Context) {
             }.getOrElse { org.json.JSONObject() }
             map.put(projectId.toString(), notesJson)
             prefs[Keys.TRANSLATION_STORY_NOTES_MAP_JSON] = map.toString()
+        }
+    }
+
+    suspend fun saveDownloaderServer(serverUrl: String, token: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DOWNLOADER_SERVER_URL] = serverUrl.trim().trimEnd('/')
+            prefs[Keys.DOWNLOADER_SERVER_TOKEN] = token.trim()
         }
     }
 

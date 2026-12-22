@@ -66,6 +66,11 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -129,6 +134,8 @@ dependencies {
   implementation(libs.onnxruntime.android)
   implementation(libs.ffmpeg.kit)
   implementation(libs.smart.exception.java)
+  implementation(libs.youtubedl.library)
+  implementation(libs.youtubedl.ffmpeg)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)

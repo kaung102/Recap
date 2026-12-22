@@ -189,6 +189,12 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
             composable(Routes.BILIBILI) {
                 BilibiliDownloaderScreen(
                     uiState = bilibiliState,
+                    serverUrl = settings.downloaderServerUrl,
+                    serverToken = settings.downloaderServerToken,
+                    onSaveAndTestServer = { url, token -> viewModel.saveAndTestDownloaderServer(url, token) },
+                    onClearServer = { viewModel.clearDownloaderServer() },
+                    onCheckBuiltInEngine = { viewModel.checkBuiltInYtDlpStatus() },
+                    onUpdateBuiltInEngine = { viewModel.updateBuiltInYtDlp() },
                     onBack = { navController.popBackStack() },
                     onFetchLink = { url -> viewModel.fetchBilibiliVideo(url) },
                     onTogglePage = { cid -> viewModel.toggleBilibiliPage(cid) },

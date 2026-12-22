@@ -88,4 +88,13 @@ class UpgradesUnitTest {
         assertTrue(combineArgs.contains("copy"))
         assertFalse(combineArgs.contains("+faststart"))
     }
+
+    @Test
+    fun normalizeServerUrl_handlesSchemesAndSlashes() {
+        assertEquals(null, UniversalVideoDownloader.normalizeServerUrl(""))
+        assertEquals(null, UniversalVideoDownloader.normalizeServerUrl("   "))
+        assertEquals("https://my-dl.onrender.com", UniversalVideoDownloader.normalizeServerUrl("my-dl.onrender.com/"))
+        assertEquals("https://my-dl.onrender.com", UniversalVideoDownloader.normalizeServerUrl("  https://my-dl.onrender.com///  "))
+        assertEquals("http://127.0.0.1:8080", UniversalVideoDownloader.normalizeServerUrl("http://127.0.0.1:8080/"))
+    }
 }

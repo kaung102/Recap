@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: recap-studio-downloader
+    env: docker
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: API_TOKEN
+        sync: false
