@@ -71,6 +71,8 @@ import androidx.compose.foundation.layout.heightIn
 import com.example.data.local.APP_LANG_ENGLISH
 import com.example.data.local.APP_LANG_MYANMAR
 import com.example.data.local.ApiKeySettings
+import com.example.data.remote.GeminiKeyPool
+import com.example.data.remote.GeminiKeyStatus
 import com.example.media.VideoMetadataHelper
 import com.example.tts.VoiceProfile
 import com.example.ui.KeyTestState
@@ -101,7 +103,9 @@ fun SettingsScreen(
     voiceOverState: VoiceOverUiState,
     onBack: () -> Unit,
     onChangeAppLanguage: (String) -> Unit,
-    onSaveKeys: (assemblyKey: String, geminiKey: String) -> Unit,
+    onSaveKeys: (assemblyKey: String, geminiKeysRaw: String) -> Unit,
+    onAddGeminiKeys: (String) -> Unit = {},
+    onRemoveGeminiKey: (String) -> Unit = {},
     onTestAssemblyKey: (String) -> Unit,
     onTestGeminiKey: (String) -> Unit,
     onDownloadVoice: (VoiceProfile) -> Unit,
@@ -112,18 +116,14 @@ fun SettingsScreen(
     onToggleNormalizeLoudness: (Boolean) -> Unit,
 ) {
     var assemblyInput by remember { mutableStateOf(settings.assemblyAiApiKey) }
-    var geminiInput by remember { mutableStateOf(settings.geminiApiKey) }
+    var geminiInput by remember { mutableStateOf("") }
     var showAssembly by remember { mutableStateOf(false) }
-    var showGemini by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
     var finalSpeed by remember { mutableFloatStateOf(settings.renderVoiceSpeed) }
 
-    LaunchedEffect(settings.assemblyAiApiKey, settings.geminiApiKey, settings.renderVoiceSpeed) {
+    LaunchedEffect(settings.assemblyAiApiKey, settings.renderVoiceSpeed) {
         if (assemblyInput.isEmpty() && settings.assemblyAiApiKey.isNotEmpty()) {
             assemblyInput = settings.assemblyAiApiKey
-        }
-        if (geminiInput.isEmpty() && settings.geminiApiKey.isNotEmpty()) {
-            geminiInput = settings.geminiApiKey
         }
         finalSpeed = settings.renderVoiceSpeed
     }
@@ -294,34 +294,55 @@ fun SettingsScreen(
 
                         Spacer(Modifier.height(18.dp))
 
-                        // Gemini Key
+                        // Gemini Multi-Key Pool (up to 20 keys with automatic failover)
+                        val savedKeys = settings.geminiApiKeys
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "STEP 3 • GEMINI_API_KEY POOL",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = CardSurfaceElevated,
+                                border = BorderStroke(1.dp, if (savedKeys.isNotEmpty()) SuccessGreenBorder else SubtleBorder),
+                            ) {
+                                Text(
+                                    text = "${savedKeys.size} / ${GeminiKeyPool.MAX_KEYS} keys",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (savedKeys.isNotEmpty()) SuccessGreen else TextMuted,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "STEP 3 • GEMINI_API_KEY",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary,
+                            text = tr(
+                                "Key အများဆုံး ၂၀ ထိ ထည့်ထားနိုင်ပါတယ်။ Key တစ်ခု limit ကုန်သွားတာနဲ့ နောက် Key ကို အလိုအလျောက် ပြောင်းသုံးပေးပါတယ်။",
+                                "Add up to 20 keys (paste one or multiple lines/commas). Automatically rotates when any key hits daily quota.",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
                         )
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = geminiInput,
                             onValueChange = {
                                 geminiInput = it
                                 savedBanner = false
                             },
-                            placeholder = { Text("Paste Gemini API key (AIza...)", color = TextMuted) },
-                            singleLine = true,
-                            visualTransformation = if (showGemini) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { showGemini = !showGemini },
-                                    modifier = Modifier.testTag("toggle_gemini_visibility"),
-                                ) {
-                                    Icon(
-                                        imageVector = if (showGemini) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                        contentDescription = "Toggle Gemini key visibility",
-                                        tint = TextSecondary,
-                                    )
-                                }
+                            placeholder = {
+                                Text(
+                                    tr("AIza... Key ၁ ခု သို့မဟုတ် အများကြီး ကူးထည့်ပါ (တစ်ကြောင်းချင်း)", "Paste 1 or up to 20 AIza... keys (newline or comma separated)"),
+                                    color = TextMuted,
+                                )
                             },
+                            minLines = 2,
+                            maxLines = 5,
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = ObsidianBg,
@@ -339,21 +360,47 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = EmberRed.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = geminiInput.isNotBlank() && savedKeys.size < GeminiKeyPool.MAX_KEYS) {
+                                        onAddGeminiKeys(geminiInput)
+                                        geminiInput = ""
+                                        savedBanner = true
+                                    }
+                                    .testTag("add_gemini_keys_button"),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = tr("Key ထည့်မည်", "Add Key(s)"),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = TextPrimary,
+                                    )
+                                }
+                            }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = CardSurfaceElevated,
                                 border = BorderStroke(1.dp, SubtleBorder),
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = !keyTestState.geminiTesting) {
+                                    .clickable(enabled = !keyTestState.geminiTesting && (savedKeys.isNotEmpty() || geminiInput.isNotBlank())) {
                                         onTestGeminiKey(geminiInput)
                                     }
                                     .testTag("test_gemini_key_button"),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (keyTestState.geminiTesting) {
@@ -365,19 +412,86 @@ fun SettingsScreen(
                                         Spacer(Modifier.width(6.dp))
                                     }
                                     Text(
-                                        text = tr("Gemini Key စစ်ရန်", "Test Gemini Key"),
+                                        text = tr("အားလုံး စစ်မည်", "Test All Keys"),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = TextPrimary,
                                     )
                                 }
                             }
-                            keyTestState.geminiResult?.let { msg ->
-                                Text(
-                                    text = msg,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (keyTestState.geminiSuccess == true) SuccessGreen else ErrorCrimson,
-                                    modifier = Modifier.padding(start = 10.dp),
-                                )
+                        }
+                        keyTestState.geminiResult?.let { msg ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (keyTestState.geminiSuccess == true) SuccessGreen else ErrorCrimson,
+                            )
+                        }
+
+                        if (savedKeys.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                savedKeys.forEachIndexed { idx, key ->
+                                    val status = keyTestState.geminiKeyStatuses[key]
+                                        ?: GeminiKeyPool.statusFor(key)
+                                    val badgeText = when (status) {
+                                        GeminiKeyStatus.READY -> tr("အဆင်သင့်", "Ready")
+                                        GeminiKeyStatus.RATE_LIMITED -> tr("Limit ပြည့်", "Limit")
+                                        GeminiKeyStatus.INVALID -> tr("မမှန်", "Invalid")
+                                    }
+                                    val badgeColor = when (status) {
+                                        GeminiKeyStatus.READY -> SuccessGreen
+                                        GeminiKeyStatus.RATE_LIMITED -> EmberRed
+                                        GeminiKeyStatus.INVALID -> ErrorCrimson
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ObsidianBg,
+                                        border = BorderStroke(1.dp, SubtleBorder),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "#${idx + 1}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = TextMuted,
+                                                modifier = Modifier.width(28.dp),
+                                            )
+                                            Text(
+                                                text = GeminiKeyPool.maskKey(key),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = TextPrimary,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = badgeColor.copy(alpha = 0.16f),
+                                            ) {
+                                                Text(
+                                                    text = badgeText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = badgeColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onRemoveGeminiKey(key) },
+                                                modifier = Modifier.testTag("delete_gemini_key_$idx"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Remove Gemini key ${idx + 1}",
+                                                    tint = TextSecondary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -387,7 +501,11 @@ fun SettingsScreen(
                             text = tr("API Keys သိမ်းရန်", "Save API Keys"),
                             icon = Icons.Rounded.Save,
                             onClick = {
-                                onSaveKeys(assemblyInput, geminiInput)
+                                val mergedRaw = GeminiKeyPool.encodeKeys(
+                                    GeminiKeyPool.mergeKeys(settings.geminiApiKeys, geminiInput)
+                                )
+                                onSaveKeys(assemblyInput, mergedRaw)
+                                geminiInput = ""
                                 savedBanner = true
                             },
                             testTag = "save_api_keys_button",

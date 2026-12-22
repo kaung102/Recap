@@ -510,9 +510,12 @@ fun RenderPreviewPlayer(
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = (frameH * 0.06f).coerceAtLeast(6.dp), start = 10.dp, end = 10.dp),
                         ) {
-                            val previewChunks = remember(previewSubtitleText, config.subtitleShortChunks) {
+                            val (previewTop, previewBottom) = remember(previewSubtitleText) {
+                                com.example.media.DualSubtitleHelper.split(previewSubtitleText)
+                            }
+                            val previewChunks = remember(previewBottom, config.subtitleShortChunks) {
                                 com.example.media.SubtitleChunker.buildTimedChunks(
-                                    text = previewSubtitleText,
+                                    text = previewBottom.ifBlank { previewSubtitleText },
                                     totalDurationUs = 4_000_000L,
                                     shortChunks = config.subtitleShortChunks,
                                 )
@@ -526,19 +529,33 @@ fun RenderPreviewPlayer(
                                     previewChunks.first().text
                                 }
                             } else {
-                                previewSubtitleText
+                                previewBottom.ifBlank { previewSubtitleText }
                             }
-                            Text(
-                                text = displaySub,
-                                fontSize = if (config.subtitleShortChunks) subFontSp else (subFontSp.value * 0.9f).coerceAtLeast(8f).sp,
-                                color = Color(config.subtitleColorArgb),
-                                textAlign = TextAlign.Center,
-                                maxLines = if (config.subtitleShortChunks) 2 else 6,
+                            androidx.compose.foundation.layout.Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(if (subtitleShowBackdrop) Color.Black.copy(alpha = 0.72f) else Color.Transparent)
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
+                            ) {
+                                if (previewTop != null) {
+                                    Text(
+                                        text = previewTop,
+                                        fontSize = (subFontSp.value * 0.70f).coerceAtLeast(7f).sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFF8ECBA),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                    )
+                                }
+                                Text(
+                                    text = displaySub,
+                                    fontSize = if (config.subtitleShortChunks) subFontSp else (subFontSp.value * 0.9f).coerceAtLeast(8f).sp,
+                                    color = Color(config.subtitleColorArgb),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = if (config.subtitleShortChunks) 2 else 6,
+                                )
+                            }
                         }
                     }
 

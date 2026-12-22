@@ -54,6 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.BilibiliPage
 import com.example.data.remote.BilibiliVideoInfo
+import com.example.data.remote.UniversalVideoDownloader
+import com.example.data.remote.VideoPlatform
 import com.example.media.VideoMetadataHelper
 import com.example.ui.BilibiliUiState
 import com.example.ui.components.DarkStudioCard
@@ -89,6 +91,9 @@ fun BilibiliDownloaderScreen(
     onClearMessages: () -> Unit,
 ) {
     var urlInput by remember { mutableStateOf(uiState.lastInputUrl) }
+    val detectedPlatform = remember(urlInput) {
+        if (urlInput.isBlank()) null else UniversalVideoDownloader.detectPlatform(urlInput)
+    }
     val selectedCount = uiState.currentInfo?.pages?.count { it.selected } ?: 0
 
     Scaffold(
@@ -96,7 +101,7 @@ fun BilibiliDownloaderScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "Bilibili Downloader",
+                title = "Video Downloader (All Links)",
                 onBack = onBack,
             )
         },
@@ -114,54 +119,75 @@ fun BilibiliDownloaderScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // Link input + Fetch button
+                // Supported platforms row + detected platform pill
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = urlInput,
-                            onValueChange = { urlInput = it },
-                            placeholder = { Text("Paste Bilibili link (b23.tv / BV...)", color = TextMuted) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = CardSurface,
-                                unfocusedContainerColor = CardSurface,
-                                focusedBorderColor = EmberRed,
-                                unfocusedBorderColor = SubtleBorder,
-                                focusedTextColor = TextPrimary,
-                                unfocusedTextColor = TextPrimary,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("bilibili_url_input"),
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "YouTube · TikTok · Bilibili · Instagram · Facebook · X · Direct MP4",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
                         )
-                        Box(
-                            modifier = Modifier
-                                .height(54.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Brush.horizontalGradient(listOf(EmberRed, EmberDeep)))
-                                .clickable(enabled = !uiState.isFetching && urlInput.isNotBlank()) {
-                                    onFetchLink(urlInput)
-                                }
-                                .padding(horizontal = 18.dp)
-                                .testTag("bilibili_fetch_button"),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (uiState.isFetching) {
-                                CircularProgressIndicator(
-                                    color = TextPrimary,
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
+                            OutlinedTextField(
+                                value = urlInput,
+                                onValueChange = { urlInput = it },
+                                placeholder = { Text("Paste YouTube / TikTok / Bilibili / FB / IG / MP4 link", color = TextMuted) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = CardSurface,
+                                    unfocusedContainerColor = CardSurface,
+                                    focusedBorderColor = EmberRed,
+                                    unfocusedBorderColor = SubtleBorder,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("bilibili_url_input"),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Brush.horizontalGradient(listOf(EmberRed, EmberDeep)))
+                                    .clickable(enabled = !uiState.isFetching && urlInput.isNotBlank()) {
+                                        onFetchLink(urlInput)
+                                    }
+                                    .padding(horizontal = 18.dp)
+                                    .testTag("bilibili_fetch_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (uiState.isFetching) {
+                                    CircularProgressIndicator(
+                                        color = TextPrimary,
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Fetch",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = TextPrimary,
+                                    )
+                                }
+                            }
+                        }
+                        if (detectedPlatform != null) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = CardSurfaceElevated,
+                                border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.5f)),
+                            ) {
                                 Text(
-                                    text = "Fetch",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = "Detected: ${detectedPlatform.label}",
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
                             }
                         }
@@ -216,7 +242,7 @@ fun BilibiliDownloaderScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "${VideoMetadataHelper.formatDuration(item.durationSec * 1000L)} • ${item.pages.size} parts",
+                                        text = "${item.platformLabel} • ${VideoMetadataHelper.formatDuration(item.durationSec * 1000L)} • ${item.pages.size} parts",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = TextSecondary,
                                     )
@@ -262,7 +288,7 @@ fun BilibiliDownloaderScreen(
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
-                                        text = "${VideoMetadataHelper.formatDuration(info.durationSec * 1000L)} • ${info.pages.size} parts • ${info.bvid}",
+                                        text = "${info.platformLabel} • ${VideoMetadataHelper.formatDuration(info.durationSec * 1000L)} • ${info.pages.size} part(s)",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = TextSecondary,
                                     )

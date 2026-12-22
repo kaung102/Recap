@@ -89,13 +89,14 @@ data class CombineOutputResult(
     val tookSeconds: Long,
     val thumbnail: Bitmap?,
     val usedStreamCopy: Boolean,
+    val engineLabel: String = if (usedStreamCopy) "FFmpeg Native C" else "Media3 Re-encode",
 )
 
 @OptIn(UnstableApi::class)
 object FastVideoTools {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private const val STREAM_COPY_BUFFER_BYTES = 2 * 1024 * 1024 // 2 MB direct buffer for high throughput
+    private const val STREAM_COPY_BUFFER_BYTES = 4 * 1024 * 1024 // 4 MB direct buffer for high throughput
     private const val PROGRESS_CHECK_MASK = 255 // Check wall clock every 256 samples
     private const val CANCEL_CHECK_MASK = 511 // Check coroutine cancellation every 512 samples
     private const val MAX_KEEP_OPEN_CLIPS = 16
@@ -207,20 +208,34 @@ object FastVideoTools {
         val startWallMs = System.currentTimeMillis()
         var completedBytesBeforePart = 0L
 
-        val retriever = MediaMetadataRetriever()
-        val thumbPfd = runCatching { context.contentResolver.openFileDescriptor(sourceUri, "r") }.getOrNull()
-        val canReadThumbs = runCatching {
-            if (thumbPfd != null) {
-                retriever.setDataSource(thumbPfd.fileDescriptor)
+        var retriever: MediaMetadataRetriever? = null
+        var thumbPfd: ParcelFileDescriptor? = null
+        var canReadThumbs: Boolean? = null
+        var sourceRotation: Int? = null
+        fun ensureRetriever(): Boolean {
+            canReadThumbs?.let { return it }
+            val r = MediaMetadataRetriever()
+            val pfd = runCatching { context.contentResolver.openFileDescriptor(sourceUri, "r") }.getOrNull()
+            val ok = runCatching {
+                if (pfd != null) {
+                    r.setDataSource(pfd.fileDescriptor)
+                } else {
+                    r.setDataSource(context, sourceUri)
+                }
+            }.isSuccess
+            if (ok) {
+                retriever = r
+                thumbPfd = pfd
+                sourceRotation = runCatching {
+                    r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
+                }.getOrNull()
             } else {
-                retriever.setDataSource(context, sourceUri)
+                runCatching { r.release() }
+                runCatching { pfd?.close() }
             }
-        }.isSuccess
-        val sourceRotation = if (canReadThumbs) {
-            runCatching {
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
-            }.getOrNull()
-        } else null
+            canReadThumbs = ok
+            return ok
+        }
 
         try {
             rangesMs.forEachIndexed { idx, (startMs, endMs) ->
@@ -291,6 +306,7 @@ object FastVideoTools {
 
                 // Fallback #1 (API 26+): Optimized direct-fd MediaExtractor + MediaMuxer stream-copy
                 if (!wroteDirectly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ensureRetriever()
                     val pendingUri = runCatching { createPendingVideoEntry(context, partTitle) }.getOrNull()
                     if (pendingUri != null) {
                         val outPfd = runCatching {
@@ -369,13 +385,6 @@ object FastVideoTools {
                     partFile.delete()
                 }
 
-                val thumb = if (canReadThumbs) {
-                    runCatching {
-                        val sampleUs = (startMs + minOf(3000L, partDurationMs / 3L)) * 1000L
-                        retriever.getFrameAtTime(sampleUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    }.getOrNull()
-                } else null
-
                 savedItems.add(
                     EpisodeOutputItem(
                         partNumber = idx + 1,
@@ -384,13 +393,25 @@ object FastVideoTools {
                         startMs = startMs,
                         endMs = endMs,
                         sizeBytes = finalSize,
-                        thumbnail = thumb,
+                        thumbnail = null,
                     )
                 )
                 completedBytesBeforePart += partEstimatedBytes
             }
+            // Grab thumbnails only after all parts finish writing so flash I/O stays 100% dedicated to copying
+            val finalItems = if (savedItems.size <= 16 && ensureRetriever()) {
+                val r = retriever
+                savedItems.map { item ->
+                    val partDur = (item.endMs - item.startMs).coerceAtLeast(1L)
+                    val thumb = runCatching {
+                        val sampleUs = (item.startMs + minOf(3000L, partDur / 3L)) * 1000L
+                        r?.getFrameAtTime(sampleUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }.getOrNull()
+                    item.copy(thumbnail = thumb)
+                }
+            } else savedItems
             val finalElapsed = (System.currentTimeMillis() - startWallMs).coerceAtLeast(1L)
-            val totalWrittenActual = savedItems.sumOf { it.sizeBytes }
+            val totalWrittenActual = finalItems.sumOf { it.sizeBytes }
             onProgress(
                 MediaTransferProgress(
                     percent = 100,
@@ -407,9 +428,9 @@ object FastVideoTools {
                     phase = "save",
                 )
             )
-            savedItems
+            finalItems
         } finally {
-            runCatching { retriever.release() }
+            runCatching { retriever?.release() }
             runCatching { thumbPfd?.close() }
             tmpDir.deleteRecursively()
         }
@@ -550,6 +571,7 @@ object FastVideoTools {
         var directPendingUri: Uri? = null
         var directBytesWritten = 0L
         var usedStreamCopy = false
+        var engineLabel = "Media3 Re-encode"
         val tmpOut = File(context.cacheDir, "combined_${System.currentTimeMillis()}.mp4")
 
         try {
@@ -582,7 +604,7 @@ object FastVideoTools {
                                     etaSec = etaSec,
                                     activeIndex = activeIdx + 1,
                                     totalItems = clips.size,
-                                    activeLabel = "Clip ${activeIdx + 1} of ${clips.size}",
+                                    activeLabel = "Clip ${activeIdx + 1} of ${clips.size} • FFmpeg C",
                                     activeSubLabel = clips[activeIdx].displayName,
                                     itemProgressFraction = overallFrac.coerceIn(0f, 1f),
                                     phase = "combine",
@@ -594,6 +616,7 @@ object FastVideoTools {
                             directPendingUri = ffPendingUri
                             directBytesWritten = ffBytes
                             usedStreamCopy = true
+                            engineLabel = "FFmpeg Native C"
                         } else {
                             deletePendingVideoEntryQuietly(context, ffPendingUri)
                         }
@@ -632,6 +655,7 @@ object FastVideoTools {
                                 directPendingUri = pendingUri
                                 directBytesWritten = bytes
                                 usedStreamCopy = true
+                                engineLabel = "Stream Copy"
                             } else {
                                 deletePendingVideoEntryQuietly(context, pendingUri)
                             }
@@ -741,6 +765,7 @@ object FastVideoTools {
                 tookSeconds = tookSeconds,
                 thumbnail = clips.firstOrNull()?.previewThumbnail,
                 usedStreamCopy = usedStreamCopy,
+                engineLabel = engineLabel,
             )
         } finally {
             tmpOut.delete()
@@ -1319,5 +1344,104 @@ object FastVideoTools {
         canvas.restore()
 
         return bitmap
+    }
+
+    /**
+     * Hook Trailer Mode: cuts each `(startMs, endMs)` clip from [sourceUri] into a temporary
+     * MP4 using fast stream-copy `remuxSegment`, then concatenates them straight into
+     * `Movies/RecapStudio` via [combineVideos] (native C FFmpeg / MediaMuxer stream-copy).
+     */
+    suspend fun buildHookTrailer(
+        context: Context,
+        sourceUri: Uri,
+        outputTitle: String,
+        rangesMs: List<Pair<Long, Long>>,
+        onProgress: (MediaTransferProgress) -> Unit,
+    ): CombineOutputResult = withContext(Dispatchers.IO) {
+        if (rangesMs.isEmpty()) error("Select at least 1 hook clip.")
+        val tmpDir = File(context.cacheDir, "hook_trailer_${System.currentTimeMillis()}").apply { mkdirs() }
+        val cutClips = mutableListOf<VideoProbeResult>()
+        val startWallMs = System.currentTimeMillis()
+        try {
+            rangesMs.forEachIndexed { idx, (startMs, endMs) ->
+                currentCoroutineContext().ensureActive()
+                val safeStart = startMs.coerceAtLeast(0L)
+                val safeEnd = endMs.coerceAtLeast(safeStart + 1000L)
+                val partFile = File(tmpDir, "hook_${idx.toString().padStart(2, '0')}.mp4")
+                val bytes = remuxSegment(
+                    context = context,
+                    sourceUri = sourceUri,
+                    startUs = safeStart * 1000L,
+                    endUs = safeEnd * 1000L,
+                    rotationHint = null,
+                    outFile = partFile,
+                    outFd = null,
+                    onPartProgress = { partFrac, _ ->
+                        val overallPct = (((idx + partFrac) / rangesMs.size.toFloat()) * 65f).toInt().coerceIn(0, 65)
+                        onProgress(
+                            MediaTransferProgress(
+                                percent = overallPct,
+                                elapsedMs = System.currentTimeMillis() - startWallMs,
+                                activeIndex = idx + 1,
+                                totalItems = rangesMs.size,
+                                activeLabel = "Cutting clip ${idx + 1}/${rangesMs.size}",
+                                itemProgressFraction = partFrac,
+                                phase = "cut",
+                            )
+                        )
+                    },
+                )
+                if (bytes > 512L && partFile.exists() && partFile.length() > 512L) {
+                    val durMs = (safeEnd - safeStart).coerceAtLeast(1000L)
+                    cutClips.add(
+                        VideoProbeResult(
+                            uri = Uri.fromFile(partFile),
+                            displayName = partFile.name,
+                            extension = "mp4",
+                            durationMs = durMs,
+                            width = 0,
+                            height = 0,
+                            fileSizeBytes = partFile.length(),
+                            hasAudio = true,
+                            previewThumbnail = null,
+                        )
+                    )
+                }
+            }
+            if (cutClips.isEmpty()) {
+                error("Could not extract any hook clips from the selected video.")
+            }
+            if (cutClips.size == 1) {
+                val singleFile = File(cutClips.first().uri.path ?: error("Invalid clip path"))
+                val cleanTitle = outputTitle
+                    .replace(Regex("[^a-zA-Z0-9_\\-\\u1000-\\u109F ]"), "_")
+                    .trim()
+                    .ifBlank { "Hook_Trailer_${System.currentTimeMillis() % 10000}" }
+                val savedUri = VideoMetadataHelper.saveVideoToGallery(context, singleFile, cleanTitle)
+                val fileName = if (cleanTitle.endsWith(".mp4", ignoreCase = true)) cleanTitle else "$cleanTitle.mp4"
+                return@withContext CombineOutputResult(
+                    uri = savedUri,
+                    fileName = fileName,
+                    clipCount = 1,
+                    totalDurationMs = cutClips.first().durationMs,
+                    sizeBytes = singleFile.length(),
+                    tookSeconds = ((System.currentTimeMillis() - startWallMs) / 1000L).coerceAtLeast(1L),
+                    thumbnail = null,
+                    usedStreamCopy = true,
+                )
+            }
+            val result = combineVideos(
+                context = context,
+                clips = cutClips,
+                outputTitle = outputTitle,
+                onProgress = { p ->
+                    val scaledPct = 65 + ((p.percent / 100f) * 35f).toInt().coerceIn(0, 35)
+                    onProgress(p.copy(percent = scaledPct))
+                },
+            )
+            result
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 }

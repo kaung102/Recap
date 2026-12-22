@@ -143,10 +143,18 @@ fun RenderScreen(
     }
     val rawVoiceMs = readyVoiceClips.sumOf { it.voiceDurationMs }
     val totalVoiceMs = (rawVoiceMs.toFloat() / settings.renderVoiceSpeed.coerceIn(0.75f, 1.45f)).toLong()
-    val previewSubtitleText = remember(segments) {
-        segments.firstOrNull { it.translatedText.isNotBlank() }?.translatedText
-            ?: segments.firstOrNull { it.sourceText.isNotBlank() }?.sourceText
-            ?: SAMPLE_MYANMAR_SUBTITLE
+    val previewSubtitleText = remember(segments, studioConfig.englishAboveBurmese) {
+        val sampleSeg = segments.firstOrNull { it.translatedText.isNotBlank() }
+            ?: segments.firstOrNull { it.sourceText.isNotBlank() }
+        if (sampleSeg != null) {
+            com.example.media.DualSubtitleHelper.format(
+                sourceText = sampleSeg.sourceText,
+                translatedText = sampleSeg.translatedText,
+                englishAboveBurmese = studioConfig.englishAboveBurmese,
+            )
+        } else {
+            SAMPLE_MYANMAR_SUBTITLE
+        }
     }
 
     val estDims = remember(project.width, project.height, studioConfig.aspectRatioId, settings.preferHevc) {

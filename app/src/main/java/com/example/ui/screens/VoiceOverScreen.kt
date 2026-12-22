@@ -55,6 +55,7 @@ import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
 import com.example.data.local.TranslationStyle
 import com.example.data.local.VOICE_ENGINE_EDGE
+import com.example.data.local.VOICE_ENGINE_GEMINI
 import com.example.data.local.VOICE_ENGINE_NARA
 import com.example.data.local.VOICE_ENGINE_SYSTEM
 import com.example.data.local.VOICE_ENGINE_VOXCPM2
@@ -67,6 +68,7 @@ import com.example.ui.components.DeviceTtsSection
 import com.example.ui.components.EdgeTtsSection
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
+import com.example.ui.components.GeminiTtsSection
 import com.example.ui.components.StatusPill
 import com.example.ui.components.SuccessStatusPill
 import com.example.ui.components.TopStudioBar
@@ -120,6 +122,9 @@ fun VoiceOverScreen(
     onSaveEdgeConfig: (String, Int) -> Unit,
     onTestEdgeTts: () -> Unit,
     onPreviewEdgeTts: () -> Unit,
+    onSelectGeminiVoice: (String) -> Unit = {},
+    onTestGeminiTts: () -> Unit = {},
+    onPreviewGeminiTts: () -> Unit = {},
     onRefreshDeviceVoices: () -> Unit = {},
     onSelectDeviceVoice: (String) -> Unit = {},
     onPreviewDeviceVoice: () -> Unit = {},
@@ -135,6 +140,7 @@ fun VoiceOverScreen(
     val generatedCount = segments.count { it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() }
     val isVoxCpm2 = settings.isVoxCpm2Selected
     val isEdgeTts = settings.isEdgeTtsSelected
+    val isGeminiTts = settings.isGeminiTtsSelected
     val isSystemTts = settings.isSystemTtsSelected
 
     Scaffold(
@@ -171,8 +177,8 @@ fun VoiceOverScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = tr(
-                                "စက်ထဲက Nara Mini (Kokoro ONNX)၊ အခမဲ့ Phone TTS (0 MB)၊ Edge TTS သို့မဟုတ် VoxCPM2 ကို ရွေးပါ။",
-                                "Choose on-device Nara Mini (Kokoro ONNX), free built-in Phone TTS (0 MB), Edge TTS, or VoxCPM2.",
+                                "စက်ထဲက Nara Mini (Kokoro ONNX)၊ အခမဲ့ Phone TTS (0 MB)၊ Edge TTS၊ Google Gemini TTS သို့မဟုတ် VoxCPM2 ကို ရွေးပါ။",
+                                "Choose Nara Mini (ONNX), free Phone TTS (0 MB), Edge TTS, Google Gemini TTS, or VoxCPM2.",
                             ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
@@ -182,11 +188,13 @@ fun VoiceOverScreen(
                             VOICE_ENGINE_NARA to "Nara Mini",
                             VOICE_ENGINE_SYSTEM to tr("Phone TTS", "Phone TTS"),
                             VOICE_ENGINE_EDGE to "Edge TTS",
+                            VOICE_ENGINE_GEMINI to "Gemini TTS",
                             VOICE_ENGINE_VOXCPM2 to "VoxCPM2",
                         )
                         val activeEngine = when {
                             isSystemTts -> VOICE_ENGINE_SYSTEM
                             isEdgeTts -> VOICE_ENGINE_EDGE
+                            isGeminiTts -> VOICE_ENGINE_GEMINI
                             isVoxCpm2 -> VOICE_ENGINE_VOXCPM2
                             else -> VOICE_ENGINE_NARA
                         }
@@ -253,6 +261,22 @@ fun VoiceOverScreen(
                             onToggleNormalizeLoudness = onToggleNormalizeLoudness,
                             onTestConnection = onTestEdgeTts,
                             onPreviewVoice = onPreviewEdgeTts,
+                            onGenerateAll = onGenerateAll,
+                            onCancelGenerate = onCancelGenerate,
+                        )
+                    }
+                } else if (isGeminiTts) {
+                    item {
+                        GeminiTtsSection(
+                            settings = settings,
+                            uiState = uiState,
+                            hasSegments = segments.isNotEmpty(),
+                            generatedCount = generatedCount,
+                            onSelectVoice = onSelectGeminiVoice,
+                            onToggleSkipExisting = onToggleSkipExisting,
+                            onToggleNormalizeLoudness = onToggleNormalizeLoudness,
+                            onTestConnection = onTestGeminiTts,
+                            onPreviewVoice = onPreviewGeminiTts,
                             onGenerateAll = onGenerateAll,
                             onCancelGenerate = onCancelGenerate,
                         )

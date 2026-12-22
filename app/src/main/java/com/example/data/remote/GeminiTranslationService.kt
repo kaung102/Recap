@@ -228,25 +228,37 @@ class GeminiTranslationService {
             displayName = "Auto (အကောင်းဆုံး model ကို အလိုလို ရွေးမယ်)",
             subtitle = "Automatically chooses best available Gemini model with failover",
         ),
+        GeminiModelOption(id = "gemini-3.5-flash-lite", displayName = "gemini-3.5-flash-lite"),
+        GeminiModelOption(id = "gemini-3-flash-preview", displayName = "gemini-3-flash-preview"),
         GeminiModelOption(id = "gemini-2.5-flash", displayName = "gemini-2.5-flash"),
         GeminiModelOption(id = "gemini-2.5-flash-lite", displayName = "gemini-2.5-flash-lite"),
-        GeminiModelOption(id = "gemini-2.0-flash", displayName = "gemini-2.0-flash"),
         GeminiModelOption(id = "gemini-2.5-pro", displayName = "gemini-2.5-pro", tierLabel = "Pro"),
-        GeminiModelOption(id = "gemini-3-flash-preview", displayName = "gemini-3-flash-preview"),
     )
 
+    fun isRetiredModelId(modelId: String): Boolean {
+        val lower = modelId.lowercase()
+        return lower.contains("gemini-2.0") ||
+            lower.contains("gemini-1.5") ||
+            lower.contains("gemini-1.0")
+    }
+
     suspend fun verifyAndFetchModels(apiKey: String): Result<List<GeminiModelOption>> =
+        verifyAndFetchModels(GeminiKeyPool.parseKeys(apiKey))
+
+    suspend fun verifyAndFetchModels(apiKeys: List<String>): Result<List<GeminiModelOption>> =
         withContext(Dispatchers.IO) {
-            val clean = apiKey.trim()
-            if (clean.isBlank()) {
+            val orderedKeys = GeminiKeyPool.orderedCandidates(apiKeys)
+            if (orderedKeys.isEmpty()) {
                 return@withContext Result.failure(IllegalArgumentException("Gemini API key is empty."))
             }
 
-            runCatching {
-                val request = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models?key=$clean")
-                    .get()
-                    .build()
+            var lastError: Throwable? = null
+            for (clean in orderedKeys) {
+                val attempt = runCatching {
+                    val request = Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models?key=$clean")
+                        .get()
+                        .build()
 
                 client.newCall(request).execute().use { response ->
                     val raw = response.body?.string().orEmpty()
@@ -271,6 +283,7 @@ class GeminiTranslationService {
                             methods?.optString(it) == "generateContent"
                         }
                         if (supportsGenerate && name.contains("gemini", ignoreCase = true) &&
+                            !isRetiredModelId(name) &&
                             !name.contains("embedding", ignoreCase = true) &&
                             !name.contains("tts", ignoreCase = true) &&
                             !name.contains("image", ignoreCase = true) &&
@@ -286,9 +299,22 @@ class GeminiTranslationService {
                             )
                         }
                     }
+                    GeminiKeyPool.markSuccess(clean)
                     if (fetched.size <= 1) defaultModels else fetched
                 }
+                }
+                if (attempt.isSuccess) return@withContext attempt
+                val err = attempt.exceptionOrNull()
+                lastError = err
+                if (err != null) {
+                    val msg = err.message.orEmpty()
+                    GeminiKeyPool.recordError(clean, msg)
+                    if (!GeminiKeyPool.shouldFailoverToNextKey(msg)) {
+                        break
+                    }
+                }
             }
+            Result.failure(lastError ?: IllegalStateException("Gemini API key verification failed."))
         }
 
     fun buildPartPrompt(
@@ -572,9 +598,37 @@ class GeminiTranslationService {
         previousTranslatedLines: List<Triple<Int, String, String>> = emptyList(),
         storyNotesJson: String? = null,
         onStatus: (String) -> Unit = {},
+    ): TranslationBatchResult = translateBatch(
+        apiKeys = GeminiKeyPool.parseKeys(apiKey),
+        segments = segments,
+        startIndexOffset = startIndexOffset,
+        targetLanguage = targetLanguage,
+        style = style,
+        selectedModelId = selectedModelId,
+        availableModels = availableModels,
+        partNumber = partNumber,
+        totalParts = totalParts,
+        previousTranslatedLines = previousTranslatedLines,
+        storyNotesJson = storyNotesJson,
+        onStatus = onStatus,
+    )
+
+    suspend fun translateBatch(
+        apiKeys: List<String>,
+        segments: List<SegmentEntity>,
+        startIndexOffset: Int,
+        targetLanguage: TargetLanguage,
+        style: TranslationStyle,
+        selectedModelId: String,
+        availableModels: List<GeminiModelOption>,
+        partNumber: Int = 1,
+        totalParts: Int = 1,
+        previousTranslatedLines: List<Triple<Int, String, String>> = emptyList(),
+        storyNotesJson: String? = null,
+        onStatus: (String) -> Unit = {},
     ): TranslationBatchResult = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isBlank()) error("Please enter your GEMINI_API_KEY in Settings first.")
+        val candidateKeys = GeminiKeyPool.orderedCandidates(apiKeys)
+        if (candidateKeys.isEmpty()) error("Please enter your GEMINI_API_KEY in Settings first.")
 
         val candidateModels = resolveCandidateModels(selectedModelId, availableModels)
         val promptText = buildPartPrompt(
@@ -592,72 +646,19 @@ class GeminiTranslationService {
 
         var lastError: Throwable? = null
         val overloadedModels = mutableListOf<String>()
+        val unavailableModels = mutableSetOf<String>()
 
-        // Pass 1: try each candidate model once; immediately fail over on 503/429/high demand
-        for (modelId in candidateModels) {
-            currentCoroutineContext().ensureActive()
-            try {
-                onStatus(modelId)
-                val rawResponse = callGenerateContent(
-                    apiKey = cleanKey,
-                    modelId = modelId,
-                    prompt = promptText,
-                    temperature = temperature,
-                )
-                val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
-                if (parsed.translations.isNotEmpty()) {
-                    return@withContext parsed
-                }
-                lastError = IllegalStateException("Model $modelId returned empty translations.")
-            } catch (e: Exception) {
-                lastError = e
-                val msg = e.message.orEmpty()
-                // Abort immediately on invalid API key (401 / API_KEY_INVALID)
-                if (msg.contains("API_KEY_INVALID", ignoreCase = true) ||
-                    msg.contains("API key not valid", ignoreCase = true) ||
-                    msg.contains("HTTP 401")
-                ) {
-                    throw e
-                }
-                val isTimeout = e is java.net.SocketTimeoutException ||
-                    msg.contains("timeout", ignoreCase = true)
-                // Fail fast when batch is larger than the fallback chunk size so caller drops to 40-line chunks immediately.
-                if (isTimeout && segments.size > AUTO_SUB_BATCH_FALLBACK_SIZE) {
-                    onStatus("Timeout (120s), retrying ${AUTO_SUB_BATCH_FALLBACK_SIZE}-line chunks...")
-                    throw e
-                }
-                val isOverloaded = msg.contains("HTTP 503") ||
-                    msg.contains("HTTP 429") ||
-                    msg.contains("HTTP 500") ||
-                    msg.contains("HTTP 504") ||
-                    msg.contains("high demand", ignoreCase = true) ||
-                    msg.contains("overloaded", ignoreCase = true)
-                if (isOverloaded) {
-                    overloadedModels.add(modelId)
-                    onStatus("$modelId busy, switching...")
-                } else {
-                    onStatus("$modelId failed, trying next...")
-                }
-            }
-        }
+        // Outer loop rotates across all configured Gemini API keys (up to 20).
+        // Whenever a key hits daily quota / rate limit (429) or invalid (401), fail over immediately!
+        for ((keyIndex, cleanKey) in candidateKeys.withIndex()) {
+            val keyBadge = if (candidateKeys.size > 1) " [Key ${keyIndex + 1}/${candidateKeys.size}]" else ""
+            var keyExhaustedOrInvalid = false
 
-        // Pass 2: if models were temporarily overloaded (503/429), wait 4s and retry top 3 lightweight models
-        val retryPool = listOf(
-            "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
-        ).filter { it in overloadedModels || it in candidateModels }
-            .ifEmpty { overloadedModels }
-            .distinct()
-            .take(3)
-
-        if (overloadedModels.isNotEmpty() && retryPool.isNotEmpty()) {
-            onStatus("All models busy — retrying in 4s...")
-            delay(4_000L)
-            for (modelId in retryPool) {
+            for (modelId in candidateModels) {
+                if (modelId in unavailableModels) continue
                 currentCoroutineContext().ensureActive()
                 try {
-                    onStatus("$modelId (retry)")
+                    onStatus("$modelId$keyBadge")
                     val rawResponse = callGenerateContent(
                         apiKey = cleanKey,
                         modelId = modelId,
@@ -666,39 +667,130 @@ class GeminiTranslationService {
                     )
                     val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
                     if (parsed.translations.isNotEmpty()) {
+                        GeminiKeyPool.markSuccess(cleanKey)
+                        return@withContext parsed
+                    }
+                    lastError = IllegalStateException("Model $modelId returned empty translations.")
+                } catch (e: Exception) {
+                    lastError = e
+                    val msg = e.message.orEmpty()
+                    val isInvalidKey = GeminiKeyPool.isInvalidKeyError(
+                        Regex("""HTTP\s+(\d{3})""").find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0,
+                        msg,
+                    )
+                    val isQuota = GeminiKeyPool.isQuotaOrRateLimitError(
+                        Regex("""HTTP\s+(\d{3})""").find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0,
+                        msg,
+                    )
+                    if (isInvalidKey) {
+                        GeminiKeyPool.markInvalid(cleanKey)
+                        if (keyIndex < candidateKeys.lastIndex) {
+                            onStatus("Key ${keyIndex + 1} invalid — switching to Key ${keyIndex + 2}...")
+                            keyExhaustedOrInvalid = true
+                            break
+                        }
+                        throw e
+                    }
+                    if (isQuota) {
+                        GeminiKeyPool.markRateLimited(cleanKey, msg)
+                        if (keyIndex < candidateKeys.lastIndex) {
+                            onStatus("Key ${keyIndex + 1} limit hit — switching to Key ${keyIndex + 2}...")
+                            keyExhaustedOrInvalid = true
+                            break
+                        }
+                    }
+                    val isTimeout = e is java.net.SocketTimeoutException ||
+                        msg.contains("timeout", ignoreCase = true)
+                    if (isTimeout && segments.size > AUTO_SUB_BATCH_FALLBACK_SIZE) {
+                        onStatus("Timeout (120s), retrying ${AUTO_SUB_BATCH_FALLBACK_SIZE}-line chunks...")
+                        throw e
+                    }
+                    val isNotFoundOrRetired = msg.contains("HTTP 404") ||
+                        msg.contains("no longer available", ignoreCase = true) ||
+                        msg.contains("is not found", ignoreCase = true)
+                    val isOverloaded = msg.contains("HTTP 503") ||
+                        msg.contains("HTTP 429") ||
+                        msg.contains("HTTP 500") ||
+                        msg.contains("HTTP 504") ||
+                        msg.contains("high demand", ignoreCase = true) ||
+                        msg.contains("overloaded", ignoreCase = true)
+                    if (isNotFoundOrRetired) {
+                        unavailableModels.add(modelId)
+                        onStatus("$modelId unavailable (404), skipping...")
+                    } else if (isOverloaded) {
+                        if (!overloadedModels.contains(modelId)) overloadedModels.add(modelId)
+                        onStatus("$modelId busy$keyBadge, switching...")
+                    } else {
+                        onStatus("$modelId failed$keyBadge, trying next...")
+                    }
+                }
+            }
+            if (keyExhaustedOrInvalid) continue
+            // If we tried all models on this key without quota/invalid, don't stall endlessly on 20 keys for pure network down
+            val lastMsg = lastError?.message.orEmpty()
+            if (lastMsg.contains("Unable to resolve host", ignoreCase = true) ||
+                lastMsg.contains("Failed to connect", ignoreCase = true)
+            ) {
+                break
+            }
+        }
+
+        // Pass 2: if models were temporarily overloaded (503/429), wait 4s and retry with top healthy key
+        val retryKey = GeminiKeyPool.orderedCandidates(apiKeys).firstOrNull()
+        val retryPool = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite",
+            "gemini-3-flash-preview",
+        ).filter { (it in overloadedModels || it in candidateModels) && it !in unavailableModels }
+            .ifEmpty { overloadedModels.filter { it !in unavailableModels } }
+            .distinct()
+            .take(3)
+
+        if (retryKey != null && overloadedModels.isNotEmpty() && retryPool.isNotEmpty()) {
+            onStatus("All models busy — retrying in 4s...")
+            delay(4_000L)
+            for (modelId in retryPool) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    onStatus("$modelId (retry)")
+                    val rawResponse = callGenerateContent(
+                        apiKey = retryKey,
+                        modelId = modelId,
+                        prompt = promptText,
+                        temperature = temperature,
+                    )
+                    val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
+                    if (parsed.translations.isNotEmpty()) {
+                        GeminiKeyPool.markSuccess(retryKey)
                         return@withContext parsed
                     }
                 } catch (e: Exception) {
                     lastError = e
-                    val msg = e.message.orEmpty()
-                    if (msg.contains("API_KEY_INVALID", ignoreCase = true) ||
-                        msg.contains("API key not valid", ignoreCase = true) ||
-                        msg.contains("HTTP 401")
-                    ) {
-                        throw e
-                    }
+                    GeminiKeyPool.recordError(retryKey, e.message.orEmpty())
                 }
             }
         }
 
-        throw lastError ?: IllegalStateException("Translation failed across available Gemini models.")
+        throw lastError ?: IllegalStateException("Translation failed across available Gemini keys/models.")
     }
 
-    private fun resolveCandidateModels(
+    internal fun resolveCandidateModels(
         selectedModelId: String,
         availableModels: List<GeminiModelOption>,
     ): List<String> {
-        val availableIds = availableModels.map { it.id }.filter { it != "auto" }
+        val availableIds = availableModels
+            .map { it.id }
+            .filter { it != "auto" && !isRetiredModelId(it) }
         val preferredOrder = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-3.8-flash",
             "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
             "gemini-2.5-flash",
             "gemini-flash-lite-latest",
-            "gemini-3-flash-preview",
         )
         val ordered = mutableListOf<String>()
-        if (selectedModelId != "auto" && selectedModelId.isNotBlank()) {
+        if (selectedModelId != "auto" && selectedModelId.isNotBlank() && !isRetiredModelId(selectedModelId)) {
             ordered.add(selectedModelId)
         }
         for (pref in preferredOrder) {

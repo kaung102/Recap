@@ -61,7 +61,11 @@ class RenderRepository(private val context: Context) {
             segments
         }
         val initialTimeline = if (settings.isSubtitleMode) {
-            timelineBuilder.buildSubtitleTimeline(project = project, segments = initialSegments)
+            timelineBuilder.buildSubtitleTimeline(
+                project = project,
+                segments = initialSegments,
+                englishAboveBurmese = settings.burnIn.englishAboveBurmese,
+            )
         } else {
             timelineBuilder.buildSyncedTimeline(
                 project = project,
@@ -70,6 +74,7 @@ class RenderRepository(private val context: Context) {
                 voiceSpeed = settings.safeVoiceSpeed,
                 keepOriginalVideo = settings.keepOriginalVideo,
                 pauseBetweenLinesMs = settings.safePauseBetweenLinesMs,
+                englishAboveBurmese = settings.burnIn.englishAboveBurmese,
             )
         }
         if (initialTimeline.isEmpty()) {
@@ -248,8 +253,9 @@ class RenderRepository(private val context: Context) {
                 } else {
                     slotDurUs
                 }
+                val (topLine, bottomLine) = DualSubtitleHelper.split(text)
                 val chunks = SubtitleChunker.buildTimedChunks(
-                    text = text,
+                    text = bottomLine.ifBlank { text },
                     totalDurationUs = spokenUs,
                     shortChunks = shortChunks,
                 )
@@ -258,6 +264,7 @@ class RenderRepository(private val context: Context) {
                     append(formatSrtTime((slot.timelineStartUs + c.startUs) / 1000L))
                     append(" --> ")
                     appendLine(formatSrtTime((slot.timelineStartUs + c.endUs) / 1000L))
+                    if (topLine != null) appendLine(topLine)
                     appendLine(c.text)
                     appendLine()
                 }

@@ -52,10 +52,11 @@ object ThumbnailPosterRenderer {
         position: ThumbnailTextPosition = ThumbnailTextPosition.TOP_LEFT,
         fontId: String = MyanmarSubtitleFont.NOTO_SANS.id,
         style: ThumbnailPosterStyle = ThumbnailPosterStyle.EPIC_DONGHUA,
+        cropBottomFraction: Float = 0.06f,
     ): Bitmap {
         val output = Bitmap.createBitmap(OUT_W, OUT_H, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
-        drawCenterCropped(canvas, source)
+        drawCenterCropped(canvas, source, cropBottomFraction)
 
         val myanmarTypeface = runCatching {
             MyanmarSubtitleFont.byId(fontId).resolveTypeface(context)
@@ -87,8 +88,12 @@ object ThumbnailPosterRenderer {
         return output
     }
 
-    private fun drawCenterCropped(canvas: Canvas, source: Bitmap) {
-        val srcRatio = source.width.toFloat() / source.height.coerceAtLeast(1).toFloat()
+    private fun drawCenterCropped(canvas: Canvas, source: Bitmap, cropBottomFraction: Float = 0f) {
+        val safeCropBottom = cropBottomFraction.coerceIn(0f, 0.14f)
+        val effSrcH = (source.height * (1f - safeCropBottom)).toInt().coerceAtLeast(1)
+        val srcRect = android.graphics.Rect(0, 0, source.width, effSrcH)
+
+        val srcRatio = source.width.toFloat() / effSrcH.toFloat()
         val dstRatio = OUT_W.toFloat() / OUT_H.toFloat()
         val dstRect = RectF(0f, 0f, OUT_W.toFloat(), OUT_H.toFloat())
         if (srcRatio > dstRatio) {
@@ -100,7 +105,7 @@ object ThumbnailPosterRenderer {
             val top = (OUT_H - scaledH) / 2f
             dstRect.set(0f, top, OUT_W.toFloat(), top + scaledH)
         }
-        canvas.drawBitmap(source, null, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        canvas.drawBitmap(source, srcRect, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
     }
 
     private fun drawEpicDonghuaPoster(
@@ -115,37 +120,19 @@ object ThumbnailPosterRenderer {
         myanmarTypeface: Typeface,
     ) {
         if (showScrim) {
-            // Directional cinematic vignette so red brush headline & gold bottom banner pop
-            val sideScrim = Paint().apply {
-                shader = LinearGradient(
-                    0f,
-                    0f,
-                    OUT_W * 0.72f,
-                    0f,
-                    intArrayOf(
-                        Color.argb(120, 0, 0, 0),
-                        Color.argb(55, 0, 0, 0),
-                        Color.TRANSPARENT,
-                    ),
-                    floatArrayOf(0f, 0.5f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            if (position == ThumbnailTextPosition.TOP_LEFT || position == ThumbnailTextPosition.BOTTOM_LEFT) {
-                canvas.drawRect(0f, 0f, OUT_W.toFloat(), OUT_H.toFloat(), sideScrim)
-            }
+            // Very light edge-only readability lift so bright sunlit sky & colors stay vivid!
             val bottomScrim = Paint().apply {
                 shader = LinearGradient(
                     0f,
-                    OUT_H * 0.55f,
+                    OUT_H * 0.72f,
                     0f,
                     OUT_H.toFloat(),
-                    intArrayOf(Color.TRANSPARENT, Color.argb(195, 4, 5, 10)),
+                    intArrayOf(Color.TRANSPARENT, Color.argb(120, 0, 0, 0)),
                     floatArrayOf(0f, 1f),
                     Shader.TileMode.CLAMP,
                 )
             }
-            canvas.drawRect(0f, OUT_H * 0.55f, OUT_W.toFloat(), OUT_H.toFloat(), bottomScrim)
+            canvas.drawRect(0f, OUT_H * 0.72f, OUT_W.toFloat(), OUT_H.toFloat(), bottomScrim)
         }
 
         // 1. Optional Top-Left Channel Branding Badge (only drawn if user sets channel name)
@@ -160,29 +147,22 @@ object ThumbnailPosterRenderer {
             drawTiltedSeasonBrushBadge(canvas, cleanBadge)
         }
 
-        // 3. Main Two-Tone Burmese Headline on Jagged Red Brush Strokes
+        // 3. Huge Centered Full-Width Golden-Yellow Headline on Jagged Crimson Brush Stroke (AZM Style)
         val cleanHeadline = headline.trim()
         if (cleanHeadline.isNotEmpty()) {
-            val lines = splitIntoHeadlineLines(cleanHeadline)
-            val fontSize = when (sizeTier) {
-                0 -> 64f
-                1 -> 78f
-                else -> 90f
-            }.let { base ->
-                val maxLen = lines.maxOfOrNull { it.length } ?: 0
-                when {
-                    maxLen > 24 -> base * 0.72f
-                    maxLen > 18 -> base * 0.84f
-                    else -> base
-                }
+            val lines = if (cleanHeadline.length <= 26) {
+                listOf(cleanHeadline)
+            } else {
+                splitIntoHeadlineLines(cleanHeadline)
             }
-            val brushStrokeWidth = when (sizeTier) {
-                0 -> 13f
-                1 -> 16f
-                else -> 18f
+            val baseFontSize = when (sizeTier) {
+                0 -> 72f
+                1 -> 88f
+                else -> 100f
             }
+            val maxHeadlineWidth = OUT_W * 0.90f
+
             val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = fontSize
                 typeface = myanmarTypeface
                 isFakeBoldText = true
                 style = Paint.Style.FILL
@@ -190,56 +170,57 @@ object ThumbnailPosterRenderer {
             }
             val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.BLACK
-                textSize = fontSize
                 typeface = myanmarTypeface
                 isFakeBoldText = true
                 style = Paint.Style.STROKE
-                strokeWidth = brushStrokeWidth
                 strokeJoin = Paint.Join.ROUND
                 strokeCap = Paint.Cap.ROUND
             }
 
-            val lineHeight = fontSize * 1.46f
+            // Pick a crisp unified font size so every line fits comfortably within 90% width
+            var fontSize = baseFontSize
+            fillPaint.textSize = fontSize
+            val widestRaw = lines.maxOfOrNull { fillPaint.measureText(it) } ?: 1f
+            if (widestRaw > maxHeadlineWidth) {
+                fontSize = (fontSize * (maxHeadlineWidth / widestRaw)).coerceAtLeast(42f)
+            }
+            fillPaint.textSize = fontSize
+            strokePaint.textSize = fontSize
+            strokePaint.strokeWidth = (fontSize * 0.21f).coerceIn(10f, 19f)
+
+            val lineHeight = fontSize * 1.38f
             val totalHeight = lines.size * lineHeight
             val hasBottomBanner = bottomHookText.trim().isNotEmpty()
-            val safeBottom = if (hasBottomBanner) OUT_H - 178f else OUT_H - 48f
+            val safeBottom = if (hasBottomBanner) OUT_H - 168f else OUT_H - 48f
 
             val startY = when (position) {
-                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.TOP_RIGHT -> 196f
-                ThumbnailTextPosition.CENTER -> ((safeBottom - totalHeight) / 2f).coerceAtLeast(110f)
+                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.TOP_RIGHT -> 96f
+                ThumbnailTextPosition.CENTER -> ((safeBottom - totalHeight) / 2f).coerceAtLeast(88f)
                 ThumbnailTextPosition.BOTTOM_LEFT, ThumbnailTextPosition.BOTTOM_CENTER ->
-                    (safeBottom - totalHeight).coerceAtLeast(110f)
+                    (safeBottom - totalHeight).coerceAtLeast(88f)
             }
 
             lines.forEachIndexed { idx, line ->
-                val measuredW = fillPaint.measureText(line).coerceAtMost(OUT_W * 0.76f)
-                val lineCenterX = when (position) {
-                    ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.BOTTOM_LEFT ->
-                        (48f + measuredW / 2f).coerceAtLeast(160f)
-                    ThumbnailTextPosition.TOP_RIGHT ->
-                        (OUT_W - 48f - measuredW / 2f).coerceAtMost(OUT_W - 160f)
-                    ThumbnailTextPosition.CENTER, ThumbnailTextPosition.BOTTOM_CENTER ->
-                        OUT_W / 2f
-                }
+                val measuredW = fillPaint.measureText(line)
+                val lineCenterX = OUT_W / 2f
                 val topY = startY + idx * lineHeight
                 val fm = fillPaint.fontMetrics
                 val baselineY = topY + (lineHeight - (fm.descent - fm.ascent)) / 2f - fm.ascent
 
                 val brushRect = RectF(
-                    (lineCenterX - measuredW / 2f - 44f).coerceAtLeast(14f),
-                    topY + lineHeight * 0.08f,
-                    (lineCenterX + measuredW / 2f + 44f).coerceAtMost(OUT_W - 14f),
-                    topY + lineHeight * 0.94f,
+                    (lineCenterX - measuredW / 2f - 64f).coerceAtLeast(18f),
+                    topY + lineHeight * 0.04f,
+                    (lineCenterX + measuredW / 2f + 64f).coerceAtMost(OUT_W - 18f),
+                    topY + lineHeight * 0.96f,
                 )
                 drawRedPaintBrushSlash(
                     canvas = canvas,
                     rect = brushRect,
                     seed = idx * 19 + 7,
-                    tiltDeg = if (idx % 2 == 0) -1.2f else -0.6f,
+                    tiltDeg = if (idx % 2 == 0) -0.9f else -0.4f,
                 )
 
-                val xDraw = lineCenterX - fillPaint.measureText(line) / 2f
-                // Line 1 vibrant yellow, subsequent lines crisp white (matching reference poster)
+                val xDraw = lineCenterX - measuredW / 2f
                 fillPaint.color = if (idx == 0) Color.parseColor("#FFFFE814") else Color.WHITE
 
                 canvas.drawText(line, xDraw, baselineY, strokePaint)
@@ -247,10 +228,10 @@ object ThumbnailPosterRenderer {
             }
         }
 
-        // 4. Bottom Ornate Gold-Framed Black Story Hook Banner
+        // 4. Bottom 2-Tier Punchy Hook (Line 1: Red Brush + White/Gold, Line 2: Auto-Scaled Full-Width Cyan)
         val cleanHook = bottomHookText.trim()
         if (cleanHook.isNotEmpty()) {
-            drawOrnateGoldBottomBanner(canvas, cleanHook, myanmarTypeface)
+            drawVibrantTwoTierBottomHook(canvas, cleanHook, myanmarTypeface)
         }
     }
 
@@ -434,125 +415,109 @@ object ThumbnailPosterRenderer {
         return p
     }
 
-    private fun drawOrnateGoldBottomBanner(
+    private fun drawVibrantTwoTierBottomHook(
         canvas: Canvas,
         hookText: String,
         myanmarTypeface: Typeface,
     ) {
-        val bannerRect = RectF(108f, OUT_H - 154f, OUT_W - 108f, OUT_H - 22f)
-        val chamfer = 40f
+        val rawLines = splitIntoHeadlineLines(hookText).take(2)
+        if (rawLines.isEmpty()) return
 
-        val outerPath = Path().apply {
-            moveTo(bannerRect.left + chamfer, bannerRect.top)
-            lineTo(bannerRect.right - chamfer, bannerRect.top)
-            lineTo(bannerRect.right, bannerRect.centerY())
-            lineTo(bannerRect.right - chamfer, bannerRect.bottom)
-            lineTo(bannerRect.left + chamfer, bannerRect.bottom)
-            lineTo(bannerRect.left, bannerRect.centerY())
-            close()
-        }
+        val maxSafeWidth = OUT_W * 0.92f
+        val centerX = OUT_W / 2f
 
-        // Shadow under banner
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            shader = LinearGradient(
-                0f,
-                bannerRect.top,
-                0f,
-                bannerRect.bottom,
-                intArrayOf(
-                    Color.argb(242, 16, 15, 22),
-                    Color.argb(248, 5, 5, 9),
-                ),
-                null,
-                Shader.TileMode.CLAMP,
-            )
-            setShadowLayer(18f, 0f, 6f, Color.argb(235, 0, 0, 0))
-        }
-        canvas.drawPath(outerPath, bgPaint)
-
-        // Metallic gold outer border
-        val goldShader = LinearGradient(
-            bannerRect.left,
-            bannerRect.top,
-            bannerRect.right,
-            bannerRect.bottom,
-            intArrayOf(
-                Color.parseColor("#FFFCE283"),
-                Color.parseColor("#FFE0A42A"),
-                Color.parseColor("#FFF8D568"),
-                Color.parseColor("#FFB87710"),
-            ),
-            floatArrayOf(0f, 0.35f, 0.7f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        val outerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 6f
-            shader = goldShader
-            strokeJoin = Paint.Join.ROUND
-        }
-        canvas.drawPath(outerPath, outerBorderPaint)
-
-        // Inner thin gold pinstripe
-        val inset = 9f
-        val innerPath = Path().apply {
-            moveTo(bannerRect.left + chamfer + inset, bannerRect.top + inset)
-            lineTo(bannerRect.right - chamfer - inset, bannerRect.top + inset)
-            lineTo(bannerRect.right - inset - 4f, bannerRect.centerY())
-            lineTo(bannerRect.right - chamfer - inset, bannerRect.bottom - inset)
-            lineTo(bannerRect.left + chamfer + inset, bannerRect.bottom - inset)
-            lineTo(bannerRect.left + inset + 4f, bannerRect.centerY())
-            close()
-        }
-        val innerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-            color = Color.argb(190, 245, 204, 96)
-        }
-        canvas.drawPath(innerPath, innerBorderPaint)
-
-        // Ornate golden cloud-scroll flourishes on bottom-left and bottom-right corners
-        drawGoldCornerScroll(canvas, bannerRect.left - 8f, bannerRect.bottom - 6f, mirrorX = false, goldShader)
-        drawGoldCornerScroll(canvas, bannerRect.right + 8f, bannerRect.bottom - 6f, mirrorX = true, goldShader)
-
-        // Top subtle diamond accent on center top edge
-        val diamond = Path().apply {
-            val cx = bannerRect.centerX()
-            val cy = bannerRect.top
-            moveTo(cx, cy - 8f)
-            lineTo(cx + 18f, cy)
-            lineTo(cx, cy + 8f)
-            lineTo(cx - 18f, cy)
-            close()
-        }
-        canvas.drawPath(diamond, Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = goldShader })
-
-        // Render 1–2 lines of stylized hook text (line 1 white + yellow Latin keywords, line 2 cyan)
-        val lines = splitIntoHeadlineLines(hookText)
-        val maxTextW = (bannerRect.width() - 120f).toInt()
-        val fontSize = if (lines.size == 1) 40f else 34f
-
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = fontSize
+        val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = myanmarTypeface
             isFakeBoldText = true
-            setShadowLayer(6f, 0f, 3f, Color.BLACK)
+            style = Paint.Style.FILL
+            setShadowLayer(10f, 0f, 4f, Color.argb(235, 0, 0, 0))
+        }
+        val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            typeface = myanmarTypeface
+            isFakeBoldText = true
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
         }
 
-        val styled = buildStyledHookSpannable(lines)
-        val layout = StaticLayout.Builder
-            .obtain(styled, 0, styled.length, textPaint, maxTextW)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(6f, 1.08f)
-            .setMaxLines(2)
-            .build()
+        fun autoFitSize(text: String, preferred: Float, minSize: Float): Float {
+            fillPaint.textSize = preferred
+            val w = fillPaint.measureText(text).coerceAtLeast(1f)
+            return if (w > maxSafeWidth) {
+                (preferred * (maxSafeWidth / w)).coerceAtLeast(minSize)
+            } else {
+                preferred
+            }
+        }
 
-        val textTop = bannerRect.centerY() - layout.height / 2f
-        canvas.save()
-        canvas.translate(bannerRect.left + 60f, textTop)
-        layout.draw(canvas)
-        canvas.restore()
+        if (rawLines.size == 1) {
+            val line = rawLines[0]
+            val sz = autoFitSize(line, 50f, 26f)
+            fillPaint.textSize = sz
+            strokePaint.textSize = sz
+            strokePaint.strokeWidth = (sz * 0.24f).coerceIn(8f, 15f)
+            val measuredW = fillPaint.measureText(line)
+            val fm = fillPaint.fontMetrics
+            val boxBottom = OUT_H - 24f
+            val boxTop = boxBottom - sz * 1.44f
+            val brushRect = RectF(
+                (centerX - measuredW / 2f - 48f).coerceAtLeast(16f),
+                boxTop,
+                (centerX + measuredW / 2f + 48f).coerceAtMost(OUT_W - 16f),
+                boxBottom,
+            )
+            drawRedPaintBrushSlash(canvas, brushRect, seed = 41, tiltDeg = -0.5f)
+            val baselineY = boxTop + (brushRect.height() - (fm.descent - fm.ascent)) / 2f - fm.ascent
+            val xDraw = centerX - measuredW / 2f
+            fillPaint.color = Color.parseColor("#FFFFE814")
+            canvas.drawText(line, xDraw, baselineY, strokePaint)
+            canvas.drawText(line, xDraw, baselineY, fillPaint)
+            return
+        }
+
+        // Line 2 (bottom): bold cyan full-width text with heavy black outline (NO box, never clips!)
+        val line2 = rawLines[1]
+        val sz2 = autoFitSize(line2, 46f, 22f)
+        fillPaint.textSize = sz2
+        strokePaint.textSize = sz2
+        strokePaint.strokeWidth = (sz2 * 0.25f).coerceIn(8f, 14f)
+        val w2 = fillPaint.measureText(line2)
+        val fm2 = fillPaint.fontMetrics
+        val baseline2 = (OUT_H - 20f) - fm2.descent
+
+        // Line 1 (above line 2): centered crimson brush stroke with bright white-gold text
+        val line1 = rawLines[0]
+        val sz1 = autoFitSize(line1, 52f, 24f)
+        val topBrushBottom = (baseline2 + fm2.ascent - 6f).coerceAtMost(OUT_H - 76f)
+        val topBrushTop = topBrushBottom - sz1 * 1.38f
+
+        fillPaint.textSize = sz1
+        strokePaint.textSize = sz1
+        strokePaint.strokeWidth = (sz1 * 0.24f).coerceIn(8f, 15f)
+        val w1 = fillPaint.measureText(line1)
+        val fm1 = fillPaint.fontMetrics
+        val brushRect = RectF(
+            (centerX - w1 / 2f - 52f).coerceAtLeast(18f),
+            topBrushTop,
+            (centerX + w1 / 2f + 52f).coerceAtMost(OUT_W - 18f),
+            topBrushBottom,
+        )
+        drawRedPaintBrushSlash(canvas, brushRect, seed = 29, tiltDeg = -0.6f)
+        val baseline1 = topBrushTop + (brushRect.height() - (fm1.descent - fm1.ascent)) / 2f - fm1.ascent
+        val x1 = centerX - w1 / 2f
+        fillPaint.color = Color.WHITE
+        canvas.drawText(line1, x1, baseline1, strokePaint)
+        canvas.drawText(line1, x1, baseline1, fillPaint)
+
+        // Draw Line 2 (vibrant cyan)
+        fillPaint.textSize = sz2
+        strokePaint.textSize = sz2
+        strokePaint.strokeWidth = (sz2 * 0.25f).coerceIn(8f, 14f)
+        val x2 = centerX - w2 / 2f
+        fillPaint.color = Color.parseColor("#FF00F0FF")
+        canvas.drawText(line2, x2, baseline2, strokePaint)
+        canvas.drawText(line2, x2, baseline2, fillPaint)
     }
 
     private fun drawGoldCornerScroll(

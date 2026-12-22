@@ -32,6 +32,7 @@ import com.example.ui.screens.CombineClipsScreen
 import com.example.ui.screens.EpisodeMakerScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeHubScreen
+import com.example.ui.screens.HookMakerScreen
 import com.example.ui.screens.ImportVideoScreen
 import com.example.ui.screens.ProjectPipelineScreen
 import com.example.ui.screens.RenderScreen
@@ -49,6 +50,7 @@ private object Routes {
     const val BILIBILI = "bilibili"
     const val EPISODE_MAKER = "episode_maker"
     const val COMBINE_CLIPS = "combine_clips"
+    const val HOOK_MAKER = "hook_maker"
     const val THUMBNAIL_MAKER = "thumbnail_maker"
     const val SUBTITLE_MODE = "subtitle_mode"
     const val IMPORT = "import"
@@ -98,6 +100,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
     val bilibiliState by viewModel.bilibiliState.collectAsStateWithLifecycle()
     val episodeState by viewModel.episodeState.collectAsStateWithLifecycle()
     val combineState by viewModel.combineState.collectAsStateWithLifecycle()
+    val hookState by viewModel.hookState.collectAsStateWithLifecycle()
     val thumbnailState by viewModel.thumbnailState.collectAsStateWithLifecycle()
     val subtitleModeState by viewModel.subtitleModeState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -139,6 +142,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                         viewModel.resetImportState(isSubtitleMode = true)
                         navController.navigate(Routes.IMPORT)
                     },
+                    onOpenHookMaker = { navController.navigate(Routes.HOOK_MAKER) },
                     onOpenHistory = { navController.navigate(Routes.HISTORY) },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 )
@@ -223,6 +227,25 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onCancelCombine = { viewModel.cancelCombineClips() },
                     onCombineMore = { viewModel.resetCombineClips() },
                     onClearMessages = { viewModel.clearCombineMessages() },
+                )
+            }
+
+            composable(Routes.HOOK_MAKER) {
+                HookMakerScreen(
+                    uiState = hookState,
+                    projects = projects,
+                    onBack = { navController.popBackStack() },
+                    onSelectProject = { proj -> viewModel.selectHookProject(proj) },
+                    onPickVideo = { uri -> viewModel.pickHookVideo(uri) },
+                    onPickSrt = { uri -> viewModel.pickHookSrt(uri) },
+                    onSelectTargetMinutes = { mins -> viewModel.selectHookTargetMinutes(mins) },
+                    onAnalyzeHooks = { viewModel.analyzeHookMoments() },
+                    onToggleClip = { id -> viewModel.toggleHookClip(id) },
+                    onMoveClip = { from, to -> viewModel.moveHookClip(from, to) },
+                    onExportTrailer = { viewModel.exportHookTrailer() },
+                    onCancelExport = { viewModel.cancelHookExport() },
+                    onReset = { viewModel.resetHookMaker() },
+                    onClearMessages = { viewModel.clearHookMessages() },
                 )
             }
 
@@ -325,6 +348,8 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 onSaveKeys = { assemblyKey, geminiKey ->
                     viewModel.saveApiKeys(assemblyKey, geminiKey)
                 },
+                onAddGeminiKeys = { raw -> viewModel.addGeminiApiKeys(raw) },
+                onRemoveGeminiKey = { key -> viewModel.removeGeminiApiKey(key) },
                 onTestAssemblyKey = { key -> viewModel.testAssemblyAiKey(key) },
                 onTestGeminiKey = { key -> viewModel.testGeminiKey(key) },
                 onDownloadVoice = { voice -> viewModel.downloadVoicePack(voice) },
@@ -451,6 +476,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     recordingSeconds = voiceOverState.recordingSeconds,
                     isTestingVoxCpm = voiceOverState.isTestingVoxCpm,
                     isTestingEdgeTts = voiceOverState.isTestingEdgeTts,
+                    isTestingGeminiTts = voiceOverState.isTestingGeminiTts,
                     deviceTtsVoices = voiceOverState.deviceTtsVoices,
                     isLoadingDeviceVoices = voiceOverState.isLoadingDeviceVoices,
                     errorMessage = perProjectVoice.errorMessage ?: voiceOverState.errorMessage,
@@ -493,6 +519,9 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onSaveEdgeConfig = { voiceId, pitchHz -> viewModel.saveEdgeTtsConfig(voiceId, pitchHz) },
                     onTestEdgeTts = { viewModel.testEdgeTtsConnection(projectId) },
                     onPreviewEdgeTts = { viewModel.previewEdgeTtsVoice(projectId) },
+                    onSelectGeminiVoice = { name -> viewModel.saveGeminiTtsVoice(name) },
+                    onTestGeminiTts = { viewModel.testGeminiTtsConnection(projectId) },
+                    onPreviewGeminiTts = { viewModel.previewGeminiTtsVoice(projectId) },
                     onRefreshDeviceVoices = { viewModel.refreshDeviceTtsVoices() },
                     onSelectDeviceVoice = { name -> viewModel.saveDeviceTtsVoice(name) },
                     onPreviewDeviceVoice = { viewModel.previewDeviceTtsVoice(projectId) },

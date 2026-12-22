@@ -1,0 +1,635 @@
+package com.example.data.remote
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+enum class VideoPlatform(val label: String, val badgeColorHex: Long) {
+    BILIBILI("Bilibili", 0xFFFB7299),
+    YOUTUBE("YouTube", 0xFFFF0033),
+    TIKTOK("TikTok", 0xFF25F4EE),
+    INSTAGRAM("Instagram", 0xFFE1306C),
+    FACEBOOK("Facebook", 0xFF1877F2),
+    X_TWITTER("X / Twitter", 0xFF9CA3AF),
+    DOUYIN("Douyin", 0xFFFE2C55),
+    DIRECT_MP4("Direct Video", 0xFF22C55E),
+    UNIVERSAL("Web Video", 0xFFEF4444),
+}
+
+/**
+ * Unified video downloader supporting Bilibili (multi-page), YouTube, TikTok, Instagram,
+ * Facebook, X/Twitter, Douyin, Vimeo, Reddit, and direct `.mp4` / media URLs.
+ *
+ * Uses real extraction endpoints only:
+ * - Bilibili: [BilibiliService] (full multi-page + buvid guest cookies + CDN fallbacks)
+ * - TikTok: TikWM public JSON API (`hdplay` / `play` no-watermark MP4) with Cobalt fallback
+ * - YouTube: Piped progressive MP4 API + Invidious API + Cobalt multi-instance fallback
+ * - Instagram / Facebook / X / Douyin / others: Cobalt multi-instance API
+ * - Direct video URLs: streaming HTTP download straight to `Movies/RecapStudio`
+ */
+class UniversalVideoDownloader(
+    private val bilibiliService: BilibiliService = BilibiliService(),
+) {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val userAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    private val cobaltInstances = listOf(
+        "https://api.cobalt.tools/",
+        "https://cobalt-backend.canine.tools/",
+        "https://cobalt-api.kwiatekmiki.com/",
+    )
+
+    private val pipedInstances = listOf(
+        "https://pipedapi.kavin.rocks",
+        "https://pipedapi.adminforge.de",
+        "https://api.piped.private.coffee",
+        "https://pipedapi.r4fo.com",
+    )
+
+    private val invidiousInstances = listOf(
+        "https://inv.nadeko.net",
+        "https://invidious.nerdvpn.de",
+        "https://iv.datura.network",
+    )
+
+    suspend fun fetchVideoInfo(rawInput: String): BilibiliVideoInfo = withContext(Dispatchers.IO) {
+        val platform = detectPlatform(rawInput)
+        if (platform == VideoPlatform.BILIBILI) {
+            return@withContext bilibiliService.fetchVideoInfo(rawInput).copy(
+                platformLabel = VideoPlatform.BILIBILI.label,
+            )
+        }
+
+        val url = extractUrl(rawInput)
+            ?: error("Please paste a valid video link (YouTube / TikTok / Bilibili / FB / IG / MP4).")
+
+        when (platform) {
+            VideoPlatform.DIRECT_MP4 -> {
+                val fileName = guessTitleFromUrl(url)
+                BilibiliVideoInfo(
+                    bvid = "direct_${url.hashCode().toUInt()}",
+                    title = fileName,
+                    coverUrl = "",
+                    durationSec = 0,
+                    pages = listOf(
+                        BilibiliPage(
+                            cid = 1L,
+                            pageNumber = 1,
+                            title = "Full Video (Direct MP4)",
+                            durationSec = 0,
+                            selected = true,
+                            directUrl = url,
+                        )
+                    ),
+                    sourceUrl = url,
+                    platformLabel = VideoPlatform.DIRECT_MP4.label,
+                )
+            }
+
+            VideoPlatform.TIKTOK -> fetchTikTokInfo(url)
+            VideoPlatform.YOUTUBE -> fetchYouTubeInfo(url)
+            else -> fetchGenericCobaltInfo(url, platform)
+        }
+    }
+
+    suspend fun downloadPageToGallery(
+        context: Context,
+        info: BilibiliVideoInfo,
+        page: BilibiliPage,
+        qn: Int, // 64 = HD 720p, 16 = SD 360p
+        onProgress: (Int) -> Unit,
+    ): Uri = withContext(Dispatchers.IO) {
+        if (info.platformLabel == VideoPlatform.BILIBILI.label || info.bvid.startsWith("BV")) {
+            return@withContext bilibiliService.downloadPageToGallery(context, info, page, qn, onProgress)
+        }
+
+        // Resolve fresh stream URL(s)
+        val candidates = linkedSetOf<String>()
+        if (qn == 16 && !page.fallbackDirectUrl.isNullOrBlank()) {
+            candidates.add(page.fallbackDirectUrl)
+        }
+        if (!page.directUrl.isNullOrBlank()) {
+            candidates.add(page.directUrl)
+        }
+        if (!page.fallbackDirectUrl.isNullOrBlank()) {
+            candidates.add(page.fallbackDirectUrl)
+        }
+
+        // If no direct URL saved (e.g., generic Cobalt entry) or we want fresh signed URL on download
+        val platform = detectPlatform(info.sourceUrl)
+        if (candidates.isEmpty()) {
+            val qualityStr = if (qn == 64) "720" else "360"
+            resolveCobaltStreamUrl(info.sourceUrl, qualityStr)?.let { candidates.add(it) }
+            if (platform == VideoPlatform.YOUTUBE) {
+                extractYouTubeVideoId(info.sourceUrl)?.let { ytId ->
+                    fetchYouTubeStreamsFromPipedOrInvidious(ytId, preferHd = qn == 64)?.let { res ->
+                        res.first?.let { candidates.add(it) }
+                        res.second?.let { candidates.add(it) }
+                    }
+                }
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            error("No downloadable video stream found for this ${info.platformLabel} link.")
+        }
+
+        val safeTitle = "${info.title}_P${page.pageNumber}"
+            .replace(Regex("[^a-zA-Z0-9_\\-\\u1000-\\u109F\\u4e00-\\u9fa5]"), "_")
+            .trim('_')
+            .take(48)
+            .ifBlank { "${info.platformLabel}_${System.currentTimeMillis() % 10000}" }
+
+        downloadDirectUrlToGallery(
+            context = context,
+            candidateUrls = candidates.toList(),
+            displayTitle = safeTitle,
+            referer = when (platform) {
+                VideoPlatform.TIKTOK -> "https://www.tiktok.com/"
+                VideoPlatform.YOUTUBE -> "https://www.youtube.com/"
+                VideoPlatform.INSTAGRAM -> "https://www.instagram.com/"
+                VideoPlatform.FACEBOOK -> "https://www.facebook.com/"
+                else -> info.sourceUrl
+            },
+            onProgress = onProgress,
+        )
+    }
+
+    private fun fetchTikTokInfo(url: String): BilibiliVideoInfo {
+        // Primary: TikWM public no-watermark API
+        val encoded = URLEncoder.encode(url, "UTF-8")
+        val tikWmErr = runCatching {
+            val req = Request.Builder()
+                .url("https://www.tikwm.com/api/?url=$encoded&hd=1")
+                .header("User-Agent", userAgent)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("TikWM HTTP ${resp.code}")
+                val json = JSONObject(resp.body?.string().orEmpty())
+                if (json.optInt("code", -1) != 0) {
+                    error(json.optString("msg", "TikTok video unavailable"))
+                }
+                val data = json.getJSONObject("data")
+                val id = data.optString("id").ifBlank { url.hashCode().toUInt().toString() }
+                val title = data.optString("title").trim().ifBlank { "TikTok_$id" }.take(80)
+                val duration = data.optInt("duration", 0)
+                val cover = data.optString("cover").replace("http://", "https://")
+                val hdUrl = data.optString("hdplay").takeIf { it.startsWith("http") }
+                val sdUrl = data.optString("play").takeIf { it.startsWith("http") }
+                val primary = hdUrl ?: sdUrl ?: error("No MP4 stream returned by TikTok API.")
+                return BilibiliVideoInfo(
+                    bvid = "tt_$id",
+                    title = title,
+                    coverUrl = cover,
+                    durationSec = duration,
+                    pages = listOf(
+                        BilibiliPage(
+                            cid = id.toLongOrNull() ?: 1L,
+                            pageNumber = 1,
+                            title = if (hdUrl != null) "No-Watermark HD MP4" else "No-Watermark MP4",
+                            durationSec = duration,
+                            selected = true,
+                            directUrl = primary,
+                            fallbackDirectUrl = sdUrl,
+                        )
+                    ),
+                    sourceUrl = url,
+                    platformLabel = VideoPlatform.TIKTOK.label,
+                )
+            }
+        }.exceptionOrNull()
+
+        // Fallback: Cobalt API
+        val cobaltUrl = resolveCobaltStreamUrl(url, "720")
+        if (!cobaltUrl.isNullOrBlank()) {
+            return BilibiliVideoInfo(
+                bvid = "tt_${url.hashCode().toUInt()}",
+                title = guessTitleFromUrl(url).ifBlank { "TikTok Video" },
+                coverUrl = "",
+                durationSec = 0,
+                pages = listOf(
+                    BilibiliPage(
+                        cid = 1L,
+                        pageNumber = 1,
+                        title = "TikTok MP4 (No Watermark)",
+                        durationSec = 0,
+                        selected = true,
+                        directUrl = cobaltUrl,
+                    )
+                ),
+                sourceUrl = url,
+                platformLabel = VideoPlatform.TIKTOK.label,
+            )
+        }
+
+        error("TikTok download failed: ${tikWmErr?.localizedMessage ?: "Service temporarily unavailable."}")
+    }
+
+    private fun fetchYouTubeInfo(url: String): BilibiliVideoInfo {
+        val videoId = extractYouTubeVideoId(url)
+            ?: return fetchGenericCobaltInfo(url, VideoPlatform.YOUTUBE)
+
+        var title = "YouTube_$videoId"
+        var durationSec = 0
+        var coverUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        var hdStream: String? = null
+        var sdStream: String? = null
+
+        // Try Piped API instances for metadata + progressive MP4 streams
+        for (base in pipedInstances) {
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url("$base/streams/$videoId")
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val obj = JSONObject(resp.body?.string().orEmpty())
+                    obj.optString("title").takeIf { it.isNotBlank() }?.let { title = it }
+                    durationSec = obj.optInt("duration", 0)
+                    obj.optString("thumbnailUrl").takeIf { it.startsWith("http") }?.let { coverUrl = it }
+
+                    val streams = obj.optJSONArray("videoStreams") ?: JSONArray()
+                    val progressive = mutableListOf<Pair<Int, String>>()
+                    for (i in 0 until streams.length()) {
+                        val s = streams.optJSONObject(i) ?: continue
+                        if (s.optBoolean("videoOnly", true)) continue
+                        val sUrl = s.optString("url")
+                        val mime = s.optString("mimeType")
+                        if (!sUrl.startsWith("http") || (!mime.contains("mp4") && !s.optString("format").equals("MPEG_4", true))) {
+                            continue
+                        }
+                        val h = s.optInt("height", 0).takeIf { it > 0 }
+                            ?: Regex("(\\d{3,4})p").find(s.optString("quality"))?.groupValues?.getOrNull(1)?.toIntOrNull()
+                            ?: 0
+                        progressive.add(h to sUrl)
+                    }
+                    if (progressive.isNotEmpty()) {
+                        val sorted = progressive.sortedByDescending { it.first }
+                        hdStream = sorted.firstOrNull { it.first in 480..1080 }?.second ?: sorted.first().second
+                        sdStream = sorted.firstOrNull { it.first in 240..480 }?.second ?: sorted.last().second
+                        true
+                    } else false
+                }
+            }.getOrDefault(false)
+            if (ok) break
+        }
+
+        // Fallback: Invidious progressive MP4 formatStreams
+        if (hdStream == null) {
+            for (base in invidiousInstances) {
+                val ok = runCatching {
+                    val req = Request.Builder()
+                        .url("$base/api/v1/videos/$videoId")
+                        .header("User-Agent", userAgent)
+                        .header("Accept", "application/json")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use false
+                        val obj = JSONObject(resp.body?.string().orEmpty())
+                        obj.optString("title").takeIf { it.isNotBlank() }?.let { title = it }
+                        durationSec = obj.optInt("lengthSeconds", durationSec)
+                        val fmts = obj.optJSONArray("formatStreams") ?: JSONArray()
+                        val progressive = mutableListOf<Pair<Int, String>>()
+                        for (i in 0 until fmts.length()) {
+                            val f = fmts.optJSONObject(i) ?: continue
+                            val type = f.optString("type")
+                            val fUrl = f.optString("url")
+                            if (fUrl.startsWith("http") && type.contains("video/mp4", true)) {
+                                val h = Regex("(\\d{3,4})p").find(f.optString("qualityLabel"))?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 360
+                                progressive.add(h to fUrl)
+                            }
+                        }
+                        if (progressive.isNotEmpty()) {
+                            val sorted = progressive.sortedByDescending { it.first }
+                            hdStream = sorted.first().second
+                            sdStream = sorted.last().second
+                            true
+                        } else false
+                    }
+                }.getOrDefault(false)
+                if (ok) break
+            }
+        }
+
+        // Fallback: Cobalt API
+        if (hdStream == null) {
+            hdStream = resolveCobaltStreamUrl(url, "720")
+            if (sdStream == null && hdStream != null) {
+                sdStream = resolveCobaltStreamUrl(url, "360") ?: hdStream
+            }
+        }
+
+        if (hdStream == null) {
+            error("YouTube stream unavailable right now (region/VPN or rate limit). Please try again or switch VPN.")
+        }
+
+        return BilibiliVideoInfo(
+            bvid = "yt_$videoId",
+            title = title,
+            coverUrl = coverUrl,
+            durationSec = durationSec,
+            pages = listOf(
+                BilibiliPage(
+                    cid = videoId.hashCode().toLong(),
+                    pageNumber = 1,
+                    title = "YouTube MP4 Video",
+                    durationSec = durationSec,
+                    selected = true,
+                    directUrl = hdStream,
+                    fallbackDirectUrl = sdStream,
+                )
+            ),
+            sourceUrl = url,
+            platformLabel = VideoPlatform.YOUTUBE.label,
+        )
+    }
+
+    private fun fetchYouTubeStreamsFromPipedOrInvidious(videoId: String, preferHd: Boolean): Pair<String?, String?>? {
+        for (base in pipedInstances) {
+            val res = runCatching {
+                val req = Request.Builder()
+                    .url("$base/streams/$videoId")
+                    .header("User-Agent", userAgent)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val streams = JSONObject(resp.body?.string().orEmpty()).optJSONArray("videoStreams") ?: return@use null
+                    val list = mutableListOf<Pair<Int, String>>()
+                    for (i in 0 until streams.length()) {
+                        val s = streams.optJSONObject(i) ?: continue
+                        if (s.optBoolean("videoOnly", true)) continue
+                        val sUrl = s.optString("url")
+                        if (!sUrl.startsWith("http")) continue
+                        val h = s.optInt("height", 360)
+                        list.add(h to sUrl)
+                    }
+                    if (list.isEmpty()) null else {
+                        val sorted = list.sortedByDescending { it.first }
+                        if (preferHd) sorted.first().second to sorted.last().second
+                        else sorted.last().second to sorted.first().second
+                    }
+                }
+            }.getOrNull()
+            if (res != null) return res
+        }
+        return null
+    }
+
+    private fun fetchGenericCobaltInfo(url: String, platform: VideoPlatform): BilibiliVideoInfo {
+        val hdStream = resolveCobaltStreamUrl(url, "720")
+            ?: error("Could not extract downloadable video from this ${platform.label} link. Try checking VPN or using a direct MP4 link.")
+        val guessed = guessTitleFromUrl(url).ifBlank { "${platform.label} Video" }
+        return BilibiliVideoInfo(
+            bvid = "${platform.name.lowercase()}_${url.hashCode().toUInt()}",
+            title = guessed,
+            coverUrl = "",
+            durationSec = 0,
+            pages = listOf(
+                BilibiliPage(
+                    cid = 1L,
+                    pageNumber = 1,
+                    title = "${platform.label} MP4",
+                    durationSec = 0,
+                    selected = true,
+                    directUrl = hdStream,
+                )
+            ),
+            sourceUrl = url,
+            platformLabel = platform.label,
+        )
+    }
+
+    private fun resolveCobaltStreamUrl(targetUrl: String, videoQuality: String): String? {
+        val payload = JSONObject().apply {
+            put("url", targetUrl)
+            put("videoQuality", videoQuality)
+            put("downloadMode", "auto")
+            put("youtubeVideoCodec", "h264")
+        }.toString()
+        val mediaType = "application/json".toMediaType()
+
+        for (endpoint in cobaltInstances) {
+            val found = runCatching {
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", userAgent)
+                    .post(payload.toRequestBody(mediaType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val obj = JSONObject(resp.body?.string().orEmpty())
+                    val status = obj.optString("status")
+                    if (status == "redirect" || status == "tunnel") {
+                        obj.optString("url").takeIf { it.startsWith("http") }
+                    } else if (status == "picker") {
+                        val picker = obj.optJSONArray("picker")
+                        if (picker != null && picker.length() > 0) {
+                            picker.optJSONObject(0)?.optString("url")?.takeIf { it.startsWith("http") }
+                        } else null
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+            if (!found.isNullOrBlank()) return found
+        }
+        return null
+    }
+
+    private suspend fun downloadDirectUrlToGallery(
+        context: Context,
+        candidateUrls: List<String>,
+        displayTitle: String,
+        referer: String,
+        onProgress: (Int) -> Unit,
+    ): Uri {
+        val tmpFile = File(context.cacheDir, "uni_dl_${System.currentTimeMillis()}.mp4")
+        if (tmpFile.exists()) tmpFile.delete()
+
+        try {
+            var downloaded = false
+            var lastError = ""
+            for (streamUrl in candidateUrls) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    val req = Request.Builder()
+                        .url(streamUrl)
+                        .header("User-Agent", userAgent)
+                        .header("Referer", referer)
+                        .header("Accept", "*/*")
+                        .get()
+                        .build()
+
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            lastError = "HTTP ${resp.code}"
+                            return@use
+                        }
+                        val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                        if (contentType.contains("text/html")) {
+                            lastError = "Server returned web page instead of video file"
+                            return@use
+                        }
+                        val body = resp.body ?: run {
+                            lastError = "Empty download response"
+                            return@use
+                        }
+                        val total = body.contentLength()
+                        val buf = ByteArray(256 * 1024)
+                        var copied = 0L
+                        var lastPct = -1
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(tmpFile).use { out ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    out.write(buf, 0, read)
+                                    copied += read
+                                    if (total > 0L) {
+                                        val pct = ((copied * 100L) / total).toInt().coerceIn(0, 99)
+                                        if (pct != lastPct) {
+                                            lastPct = pct
+                                            onProgress(pct)
+                                        }
+                                    }
+                                }
+                                out.flush()
+                            }
+                        }
+                        if (tmpFile.exists() && tmpFile.length() > 1024L) {
+                            downloaded = true
+                        }
+                    }
+                    if (downloaded) break
+                } catch (e: Exception) {
+                    lastError = e.localizedMessage ?: "Download error"
+                }
+            }
+
+            if (!downloaded) {
+                error("Download failed (${lastError.ifBlank { "no stream available" }}).")
+            }
+
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, "${displayTitle}_${System.currentTimeMillis()}.mp4")
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/RecapStudio")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+            }
+            val resolver = context.contentResolver
+            val itemUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("Could not save video to Gallery.")
+
+            try {
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    FileInputStream(tmpFile).use { input ->
+                        input.copyTo(out, bufferSize = 512 * 1024)
+                    }
+                } ?: error("Failed writing to MediaStore.")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    resolver.update(
+                        itemUri,
+                        ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) },
+                        null,
+                        null,
+                    )
+                }
+                onProgress(100)
+                return itemUri
+            } catch (e: Exception) {
+                resolver.delete(itemUri, null, null)
+                throw e
+            }
+        } finally {
+            tmpFile.delete()
+        }
+    }
+
+    companion object {
+        fun detectPlatform(rawInput: String): VideoPlatform {
+            val lower = rawInput.trim().lowercase()
+            return when {
+                lower.contains("bilibili.com") ||
+                    lower.contains("b23.tv") ||
+                    lower.contains("bili2233.cn") ||
+                    Regex("bv[0-9a-z]{10}", RegexOption.IGNORE_CASE).containsMatchIn(rawInput) -> VideoPlatform.BILIBILI
+                lower.contains("youtube.com") || lower.contains("youtu.be") -> VideoPlatform.YOUTUBE
+                lower.contains("tiktok.com") -> VideoPlatform.TIKTOK
+                lower.contains("douyin.com") -> VideoPlatform.DOUYIN
+                lower.contains("instagram.com") -> VideoPlatform.INSTAGRAM
+                lower.contains("facebook.com") || lower.contains("fb.watch") -> VideoPlatform.FACEBOOK
+                lower.contains("twitter.com") || lower.contains("x.com") -> VideoPlatform.X_TWITTER
+                Regex("\\.(mp4|m4v|webm|mov)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(lower) -> VideoPlatform.DIRECT_MP4
+                else -> VideoPlatform.UNIVERSAL
+            }
+        }
+
+        fun extractUrl(text: String): String? {
+            val match = Regex("https?://[^\\s\\u3000]+").find(text.trim()) ?: return null
+            return match.value.trimEnd(']', ')', '}', ',', '.', ';', '!', '?', '。', '，', '；', '"', '\'')
+        }
+
+        fun extractYouTubeVideoId(url: String): String? {
+            val patterns = listOf(
+                Regex("""(?:youtu\.be/|youtube\.com/(?:shorts/|embed/|live/))([A-Za-z0-9_-]{11})"""),
+                Regex("""[?&]v=([A-Za-z0-9_-]{11})"""),
+            )
+            for (p in patterns) {
+                val id = p.find(url)?.groupValues?.getOrNull(1)
+                if (!id.isNullOrBlank()) return id
+            }
+            return null
+        }
+
+        internal fun guessTitleFromUrl(url: String): String {
+            val cleaned = url.substringBefore('?').substringBefore('#').trimEnd('/')
+            val last = cleaned.substringAfterLast('/')
+                .removeSuffix(".mp4")
+                .removeSuffix(".m4v")
+                .removeSuffix(".webm")
+                .removeSuffix(".mov")
+            return last.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").trim('_').take(48)
+                .ifBlank { "Web_Video" }
+        }
+    }
+}

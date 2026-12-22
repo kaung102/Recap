@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -89,6 +90,7 @@ fun HomeHubScreen(
     onOpenThumbnailMaker: () -> Unit,
     onOpenCombineClips: () -> Unit,
     onOpenSubtitleMode: () -> Unit,
+    onOpenHookMaker: () -> Unit = {},
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -293,14 +295,25 @@ fun HomeHubScreen(
                     )
                 }
 
-                // Hero Pill 2: Bilibili Downloader
+                // Hero Pill 2: Universal Video Downloader (YouTube, TikTok, Bilibili, etc.)
                 item {
                     HeroActionBanner(
                         icon = Icons.Rounded.Download,
-                        title = tr("Bilibili ဒေါင်းလုဒ်", "Bilibili Downloader"),
-                        subtitle = tr("Bilibili ဗီဒီယိုများ ဒေါင်းလုဒ်ဆွဲရန်", "Download Bilibili episodes directly"),
+                        title = tr("ဗီဒီယို ဒေါင်းလုဒ် (Link အားလုံး)", "Video Downloader (All Links)"),
+                        subtitle = tr("YouTube · TikTok · Bilibili · FB · IG · MP4 ဒေါင်းရန်", "Download YouTube, TikTok, Bilibili, FB & more"),
                         onClick = onOpenBilibili,
                         testTag = "hub_bilibili_downloader",
+                    )
+                }
+
+                // Hero Pill 3: Hook Trailer Mode (5-minute teaser from recap video)
+                item {
+                    HeroActionBanner(
+                        icon = Icons.Rounded.MovieFilter,
+                        title = tr("Hook Mode · ၅ မိနစ် Trailer", "Hook Mode · 5m Teaser"),
+                        subtitle = tr("ပြီးသား Recap ထဲက အhookဆုံးအပိုင်းများ ရွေးထုတ်ရန်", "AI-cut thrilling trailer from your recap video"),
+                        onClick = onOpenHookMaker,
+                        testTag = "hub_hook_maker",
                     )
                 }
 

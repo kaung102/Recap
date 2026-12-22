@@ -9,7 +9,9 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
+import com.example.data.remote.GeminiKeyPool
 import com.example.tts.EdgeTtsVoice
+import com.example.tts.GeminiTtsVoice
 import com.example.tts.SavedVoiceClone
 import com.example.ui.theme.DEFAULT_SUBTITLE_FONT_SIZE_PX
 import com.example.ui.theme.DEFAULT_SUBTITLE_SHOW_BACKDROP
@@ -23,6 +25,7 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 const val VOICE_ENGINE_NARA = "nara"
 const val VOICE_ENGINE_SYSTEM = "system"
 const val VOICE_ENGINE_EDGE = "edge"
+const val VOICE_ENGINE_GEMINI = "gemini"
 const val VOICE_ENGINE_VOXCPM2 = "voxcpm2"
 const val DEFAULT_VOXCPM2_SERVER_URL = "https://openbmb-voxcpm-demo.hf.space"
 const val VIDEO_CODEC_H264 = "h264"
@@ -34,6 +37,7 @@ data class ApiKeySettings(
     val appLanguage: String = APP_LANG_MYANMAR,
     val assemblyAiApiKey: String = "",
     val geminiApiKey: String = "",
+    val geminiApiKeysRaw: String = "",
     val preferredVoiceId: String = "shoon",
     val preferredSpeechSpeed: Float = 1.0f,
     val subtitleFontId: String = MyanmarSubtitleFont.NOTO_SANS.id,
@@ -55,8 +59,10 @@ data class ApiKeySettings(
     val normalizeVoiceLoudness: Boolean = true,
     val edgeVoiceId: String = EdgeTtsVoice.DEFAULT_VOICE_ID,
     val edgePitchHz: Int = 0,
+    val geminiTtsVoiceName: String = GeminiTtsVoice.DEFAULT_VOICE_NAME,
     val deviceTtsVoiceName: String = "",
     val savedVoiceClonesJson: String = "[]",
+    val englishAboveBurmese: Boolean = false,
     val renderVoiceSpeed: Float = 1.0f,
     val renderVoicePitchSemitones: Float = 0f,
     val pauseBetweenLines: Boolean = false,
@@ -79,10 +85,18 @@ data class ApiKeySettings(
     val renderBgmVolume: Float = 0.18f,
     val renderStudioConfigJson: String = "",
 ) {
+    val geminiApiKeys: List<String>
+        get() = GeminiKeyPool.parseKeys(
+            buildString {
+                if (geminiApiKeysRaw.isNotBlank()) appendLine(geminiApiKeysRaw)
+                if (geminiApiKey.isNotBlank()) appendLine(geminiApiKey)
+            }
+        )
     val hasAssemblyAiKey: Boolean get() = assemblyAiApiKey.isNotBlank()
-    val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
+    val hasGeminiKey: Boolean get() = geminiApiKeys.isNotEmpty()
     val isVoxCpm2Selected: Boolean get() = voiceEngine == VOICE_ENGINE_VOXCPM2
     val isEdgeTtsSelected: Boolean get() = voiceEngine == VOICE_ENGINE_EDGE
+    val isGeminiTtsSelected: Boolean get() = voiceEngine == VOICE_ENGINE_GEMINI
     val isSystemTtsSelected: Boolean get() = voiceEngine == VOICE_ENGINE_SYSTEM
     val preferHevc: Boolean get() = renderVideoCodec == VIDEO_CODEC_HEVC
     val isBurmese: Boolean get() = appLanguage != APP_LANG_ENGLISH
@@ -95,6 +109,7 @@ class SettingsRepository(private val context: Context) {
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val ASSEMBLYAI_API_KEY = stringPreferencesKey("assemblyai_api_key")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val GEMINI_API_KEYS_RAW = stringPreferencesKey("gemini_api_keys_raw")
         val PREFERRED_VOICE_ID = stringPreferencesKey("preferred_voice_id")
         val PREFERRED_SPEECH_SPEED = floatPreferencesKey("preferred_speech_speed")
         val SUBTITLE_FONT_ID = stringPreferencesKey("subtitle_font_id")
@@ -116,7 +131,9 @@ class SettingsRepository(private val context: Context) {
         val NORMALIZE_VOICE_LOUDNESS = booleanPreferencesKey("normalize_voice_loudness")
         val EDGE_VOICE_ID = stringPreferencesKey("edge_voice_id")
         val EDGE_PITCH_HZ = androidx.datastore.preferences.core.intPreferencesKey("edge_pitch_hz")
+        val GEMINI_TTS_VOICE_NAME = stringPreferencesKey("gemini_tts_voice_name")
         val DEVICE_TTS_VOICE_NAME = stringPreferencesKey("device_tts_voice_name")
+        val ENGLISH_ABOVE_BURMESE = booleanPreferencesKey("english_above_burmese")
         val SAVED_VOICE_CLONES_JSON = stringPreferencesKey("saved_voice_clones_json")
         val RENDER_VOICE_SPEED = floatPreferencesKey("render_voice_speed")
         val RENDER_VOICE_PITCH = floatPreferencesKey("render_voice_pitch_semitones")
@@ -145,13 +162,24 @@ class SettingsRepository(private val context: Context) {
     val settingsFlow: Flow<ApiKeySettings> = context.settingsDataStore.data.map { prefs ->
         val savedAssembly = prefs[Keys.ASSEMBLYAI_API_KEY].orEmpty().trim()
         val savedGemini = prefs[Keys.GEMINI_API_KEY].orEmpty().trim()
+        val savedGeminiPoolRaw = prefs[Keys.GEMINI_API_KEYS_RAW].orEmpty()
         val defaultAssembly = cleanPlaceholderKey(BuildConfig.ASSEMBLYAI_API_KEY, "MY_ASSEMBLYAI_API_KEY")
         val defaultGemini = cleanPlaceholderKey(BuildConfig.GEMINI_API_KEY, "MY_GEMINI_API_KEY")
+        val mergedGeminiPool = GeminiKeyPool.parseKeys(
+            buildString {
+                if (savedGeminiPoolRaw.isNotBlank()) appendLine(savedGeminiPoolRaw)
+                if (savedGemini.isNotBlank()) appendLine(savedGemini)
+                if (savedGeminiPoolRaw.isBlank() && savedGemini.isBlank() && defaultGemini.isNotBlank()) {
+                    appendLine(defaultGemini)
+                }
+            }
+        )
 
         ApiKeySettings(
             appLanguage = prefs[Keys.APP_LANGUAGE]?.takeIf { it == APP_LANG_ENGLISH || it == APP_LANG_MYANMAR } ?: APP_LANG_MYANMAR,
             assemblyAiApiKey = savedAssembly.ifBlank { defaultAssembly },
-            geminiApiKey = savedGemini.ifBlank { defaultGemini },
+            geminiApiKey = mergedGeminiPool.firstOrNull().orEmpty(),
+            geminiApiKeysRaw = GeminiKeyPool.encodeKeys(mergedGeminiPool),
             preferredVoiceId = prefs[Keys.PREFERRED_VOICE_ID] ?: "shoon",
             preferredSpeechSpeed = prefs[Keys.PREFERRED_SPEECH_SPEED] ?: 1.0f,
             subtitleFontId = prefs[Keys.SUBTITLE_FONT_ID] ?: MyanmarSubtitleFont.NOTO_SANS.id,
@@ -160,6 +188,7 @@ class SettingsRepository(private val context: Context) {
             voiceEngine = when (prefs[Keys.VOICE_ENGINE]) {
                 VOICE_ENGINE_SYSTEM -> VOICE_ENGINE_SYSTEM
                 VOICE_ENGINE_EDGE -> VOICE_ENGINE_EDGE
+                VOICE_ENGINE_GEMINI -> VOICE_ENGINE_GEMINI
                 VOICE_ENGINE_VOXCPM2 -> VOICE_ENGINE_VOXCPM2
                 else -> VOICE_ENGINE_NARA
             },
@@ -178,8 +207,10 @@ class SettingsRepository(private val context: Context) {
             normalizeVoiceLoudness = prefs[Keys.NORMALIZE_VOICE_LOUDNESS] ?: true,
             edgeVoiceId = prefs[Keys.EDGE_VOICE_ID]?.takeIf { it.isNotBlank() } ?: EdgeTtsVoice.DEFAULT_VOICE_ID,
             edgePitchHz = (prefs[Keys.EDGE_PITCH_HZ] ?: 0).coerceIn(-30, 30),
+            geminiTtsVoiceName = prefs[Keys.GEMINI_TTS_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: GeminiTtsVoice.DEFAULT_VOICE_NAME,
             deviceTtsVoiceName = prefs[Keys.DEVICE_TTS_VOICE_NAME].orEmpty().trim(),
             savedVoiceClonesJson = prefs[Keys.SAVED_VOICE_CLONES_JSON] ?: "[]",
+            englishAboveBurmese = prefs[Keys.ENGLISH_ABOVE_BURMESE] ?: false,
             renderVoiceSpeed = prefs[Keys.RENDER_VOICE_SPEED] ?: 1.0f,
             renderVoicePitchSemitones = prefs[Keys.RENDER_VOICE_PITCH] ?: 0f,
             pauseBetweenLines = prefs[Keys.PAUSE_BETWEEN_LINES] ?: false,
@@ -212,10 +243,20 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveApiKeys(assemblyAiKey: String, geminiKey: String) {
+    suspend fun saveApiKeys(assemblyAiKey: String, geminiKeysRaw: String) {
+        val parsed = GeminiKeyPool.parseKeys(geminiKeysRaw)
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.ASSEMBLYAI_API_KEY] = assemblyAiKey.trim()
-            prefs[Keys.GEMINI_API_KEY] = geminiKey.trim()
+            prefs[Keys.GEMINI_API_KEY] = parsed.firstOrNull().orEmpty()
+            prefs[Keys.GEMINI_API_KEYS_RAW] = GeminiKeyPool.encodeKeys(parsed)
+        }
+    }
+
+    suspend fun saveGeminiApiKeys(keys: List<String>) {
+        val parsed = GeminiKeyPool.parseKeys(keys.joinToString("\n"))
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.GEMINI_API_KEY] = parsed.firstOrNull().orEmpty()
+            prefs[Keys.GEMINI_API_KEYS_RAW] = GeminiKeyPool.encodeKeys(parsed)
         }
     }
 
@@ -240,6 +281,7 @@ class SettingsRepository(private val context: Context) {
                 VOICE_ENGINE_SYSTEM -> VOICE_ENGINE_SYSTEM
                 VOICE_ENGINE_VOXCPM2 -> VOICE_ENGINE_VOXCPM2
                 VOICE_ENGINE_EDGE -> VOICE_ENGINE_EDGE
+                VOICE_ENGINE_GEMINI -> VOICE_ENGINE_GEMINI
                 else -> VOICE_ENGINE_NARA
             }
         }
@@ -345,9 +387,21 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveGeminiTtsVoice(voiceName: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.GEMINI_TTS_VOICE_NAME] = voiceName.trim().ifBlank { GeminiTtsVoice.DEFAULT_VOICE_NAME }
+        }
+    }
+
     suspend fun saveDeviceTtsVoice(voiceName: String) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.DEVICE_TTS_VOICE_NAME] = voiceName.trim()
+        }
+    }
+
+    suspend fun saveEnglishAboveBurmese(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.ENGLISH_ABOVE_BURMESE] = enabled
         }
     }
 

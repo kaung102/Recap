@@ -166,7 +166,8 @@ class GlPartRenderer(private val context: Context) {
             }
 
             val maxTextWidth = (canvasWidth * if (burnIn.shortChunks) 0.94f else 0.90f).toInt()
-            val cleanText = text.trim()
+            val (topEnglishLine, rawBottomBurmese) = DualSubtitleHelper.split(text)
+            val cleanText = rawBottomBurmese.ifBlank { text.trim() }
             val baseSize = burnIn.fontSizePx.coerceIn(24f, 72f)
             // Short chunks auto-fit gently to 1 crisp punchy line (no orphan 2-line wrap, zero truncation).
             // Whole line auto-scales so every word fits comfortably.
@@ -206,10 +207,53 @@ class GlPartRenderer(private val context: Context) {
                 }
             }
 
-            val textHeight = staticLayout.height.toFloat()
+            // Optional English/source line above Burmese
+            var topPaint: TextPaint? = null
+            var topLayout: StaticLayout? = null
+            var topEffectiveSize = 0f
+            val topGap = if (topEnglishLine != null) 6f else 0f
+            if (topEnglishLine != null) {
+                topEffectiveSize = (baseSize * 0.68f).coerceIn(18f, 44f)
+                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(248, 236, 186) // crisp soft-gold/white contrast above Burmese
+                    textSize = topEffectiveSize
+                    this.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    val shadowRadius = if (burnIn.showBackdrop) 3f else 6f
+                    setShadowLayer(shadowRadius, 0f, 2f, Color.argb(235, 0, 0, 0))
+                }
+                var tl = StaticLayout.Builder
+                    .obtain(topEnglishLine, 0, topEnglishLine.length, tp, maxTextWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setLineSpacing(3f, 1.08f)
+                    .setIncludePad(false)
+                    .setMaxLines(2)
+                    .build()
+                if (tl.lineCount > 2) {
+                    tp.textSize = (topEffectiveSize * 0.80f).coerceAtLeast(16f)
+                    topEffectiveSize = tp.textSize
+                    tl = StaticLayout.Builder
+                        .obtain(topEnglishLine, 0, topEnglishLine.length, tp, maxTextWidth)
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        .setLineSpacing(3f, 1.08f)
+                        .setIncludePad(false)
+                        .setMaxLines(2)
+                        .build()
+                }
+                topPaint = tp
+                topLayout = tl
+            }
+
+            val topHeight = topLayout?.height?.toFloat() ?: 0f
+            val bottomHeight = staticLayout.height.toFloat()
+            val totalTextHeight = topHeight + topGap + bottomHeight
             var maxLineWidth = 0f
             for (i in 0 until staticLayout.lineCount) {
                 maxLineWidth = maxOf(maxLineWidth, staticLayout.getLineWidth(i))
+            }
+            if (topLayout != null) {
+                for (i in 0 until topLayout.lineCount) {
+                    maxLineWidth = maxOf(maxLineWidth, topLayout.getLineWidth(i))
+                }
             }
 
             val padX = if (burnIn.showBackdrop) 26f else 18f
@@ -218,7 +262,7 @@ class GlPartRenderer(private val context: Context) {
             val boxWidth = (maxLineWidth + padX * 2).coerceAtMost(canvasWidth * 0.96f)
             val boxLeft = (canvasWidth - boxWidth) / 2f
             val boxBottom = canvasHeight - bottomPadding
-            val boxTop = (boxBottom - textHeight - padY * 2).coerceAtLeast(8f)
+            val boxTop = (boxBottom - totalTextHeight - padY * 2).coerceAtLeast(8f)
 
             if (burnIn.showBackdrop) {
                 val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -234,6 +278,30 @@ class GlPartRenderer(private val context: Context) {
 
             canvas.save()
             canvas.translate((canvasWidth - maxTextWidth) / 2f, boxTop + padY)
+
+            if (topLayout != null && topPaint != null && topEnglishLine != null) {
+                if (!burnIn.showBackdrop) {
+                    val topStrokePaint = TextPaint(topPaint).apply {
+                        style = Paint.Style.STROKE
+                        strokeJoin = Paint.Join.ROUND
+                        strokeMiter = 4f
+                        strokeWidth = (topEffectiveSize * 0.14f).coerceIn(3f, 6f)
+                        color = Color.argb(235, 0, 0, 0)
+                        clearShadowLayer()
+                    }
+                    val topStrokeLayout = StaticLayout.Builder
+                        .obtain(topEnglishLine, 0, topEnglishLine.length, topStrokePaint, maxTextWidth)
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        .setLineSpacing(3f, 1.08f)
+                        .setIncludePad(false)
+                        .setMaxLines(2)
+                        .build()
+                    topStrokeLayout.draw(canvas)
+                }
+                topLayout.draw(canvas)
+                canvas.translate(0f, topHeight + topGap)
+            }
+
             if (!burnIn.showBackdrop) {
                 // Crisp dark outline behind text over blurred video (clean reference-video style)
                 val strokePaint = TextPaint(textPaint).apply {
@@ -382,14 +450,16 @@ class GlPartRenderer(private val context: Context) {
                 } else {
                     targetDurationUs
                 }
+                val (topLine, bottomLine) = DualSubtitleHelper.split(subtitleText)
                 val timedChunks = SubtitleChunker.buildTimedChunks(
-                    text = subtitleText,
+                    text = bottomLine.ifBlank { subtitleText },
                     totalDurationUs = subtitleSpanUs,
                     shortChunks = burnIn.shortChunks,
                 )
                 timedChunks.forEach { chunk ->
+                    val chunkText = if (topLine != null) "$topLine${DualSubtitleHelper.SEP}${chunk.text}" else chunk.text
                     val bmp = renderSubtitleBitmap(
-                        text = chunk.text,
+                        text = chunkText,
                         typeface = subtitleTypeface,
                         burnIn = burnIn,
                     )

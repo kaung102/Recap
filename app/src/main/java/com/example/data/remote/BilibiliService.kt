@@ -29,6 +29,8 @@ data class BilibiliPage(
     val title: String,
     val durationSec: Int,
     val selected: Boolean = true,
+    val directUrl: String? = null,
+    val fallbackDirectUrl: String? = null,
 )
 
 data class BilibiliVideoInfo(
@@ -38,6 +40,7 @@ data class BilibiliVideoInfo(
     val durationSec: Int,
     val pages: List<BilibiliPage>,
     val sourceUrl: String,
+    val platformLabel: String = "Bilibili",
 )
 
 class BilibiliService {

@@ -2,6 +2,7 @@ package com.example.media
 
 import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
 import android.util.Log
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
@@ -34,8 +35,13 @@ object FfmpegNativeTools {
     ): Array<String> {
         val args = mutableListOf(
             "-hide_banner",
+            "-nostdin",
             "-loglevel", "error",
+            "-threads", "0",
             "-y",
+            "-fflags", "+genpts+fastseek",
+            "-analyzeduration", "100000",
+            "-probesize", "100000",
         )
         if (startMs > 0L) {
             args.add("-ss")
@@ -65,8 +71,13 @@ object FfmpegNativeTools {
         outputParam: String,
     ): Array<String> = arrayOf(
         "-hide_banner",
+        "-nostdin",
         "-loglevel", "error",
+        "-threads", "0",
         "-y",
+        "-fflags", "+genpts",
+        "-analyzeduration", "100000",
+        "-probesize", "100000",
         "-f", "concat",
         "-safe", "0",
         "-protocol_whitelist", "file,saf,pipe,crypto,data",
@@ -94,6 +105,43 @@ object FfmpegNativeTools {
      * Returns bytes written (`> 0`) on success, or `-1L` if FFmpeg is unavailable or fails
      * (caller should delete the pending URI and fall back cleanly to MediaExtractor/MediaMuxer).
      */
+    /**
+     * Resolves the fastest FFmpeg-readable input parameter:
+     * 1) Direct filesystem path for `file://` URIs.
+     * 2) Direct readable `MediaStore.Video.Media.DATA` path (avoids slow SAF JNI pipe callbacks).
+     * 3) `FFmpegKitConfig.getSafParameterForRead` fallback for scoped-storage-only URIs.
+     */
+    internal fun resolveInputParam(context: Context, uri: Uri): String? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path
+            if (!path.isNullOrBlank()) {
+                val f = File(path)
+                if (f.exists() && f.canRead()) return path
+            }
+        }
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            val directPath = runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.Video.Media.DATA),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else null
+                }
+            }.getOrNull()
+            if (!directPath.isNullOrBlank()) {
+                val f = File(directPath)
+                if (f.exists() && f.canRead()) return directPath
+            }
+        }
+        return runCatching { FFmpegKitConfig.getSafParameterForRead(context, uri) }.getOrNull()
+    }
+
     suspend fun splitSegmentToUri(
         context: Context,
         sourceUri: Uri,
@@ -104,7 +152,7 @@ object FfmpegNativeTools {
     ): Long {
         val partDurationMs = (endMs - startMs).coerceAtLeast(1L)
         return try {
-            val inParam = FFmpegKitConfig.getSafParameterForRead(context, sourceUri)
+            val inParam = resolveInputParam(context, sourceUri)
             val outParam = FFmpegKitConfig.getSafParameter(context, outputUri, "rw")
             if (inParam.isNullOrBlank() || outParam.isNullOrBlank()) {
                 return -1L
@@ -149,7 +197,7 @@ object FfmpegNativeTools {
         return try {
             val entries = ArrayList<String>(clips.size)
             for (clip in clips) {
-                val param = FFmpegKitConfig.getSafParameterForRead(context, clip.uri)
+                val param = resolveInputParam(context, clip.uri)
                 if (param.isNullOrBlank()) return -1L
                 entries.add(param)
             }

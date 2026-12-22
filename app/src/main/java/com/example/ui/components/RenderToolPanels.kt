@@ -813,6 +813,12 @@ private fun ExtrasToolPanel(
             onCheckedChange = { onUpdateConfig(config.copy(subtitleShortChunks = it)) },
         )
         SwitchSettingRow(
+            title = tr("အင်္ဂလိပ် + မြန်မာ စာတန်း ၂ ကြောင်း", "English above Burmese"),
+            subtitle = tr("မြန်မာစာတန်းအပေါ်မှာ မူရင်းအင်္ဂလိပ်စာတန်းပါ ထိုးမည်", "Show source English line above Burmese subtitle"),
+            checked = config.englishAboveBurmese,
+            onCheckedChange = { onUpdateConfig(config.copy(englishAboveBurmese = it)) },
+        )
+        SwitchSettingRow(
             title = tr("SRT အလိုအလျောက်သိမ်းရန်", "Auto-save SRT"),
             subtitle = tr("Render ပြီးလျှင် Downloads ထဲ သိမ်းမည်", "Save to Downloads after render"),
             checked = config.autoSaveSrt,

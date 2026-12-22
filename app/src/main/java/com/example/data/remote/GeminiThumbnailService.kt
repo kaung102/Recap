@@ -39,7 +39,7 @@ enum class ThumbnailGenre(
         "murim",
         "🐉",
         "သိုင်းလောက / Murim",
-        "3D Chinese Donghua Xianxia Murim cultivation movie poster, ancient glowing pagoda and flying swords, swirling golden qi dragon energy, dramatic dark storm clouds and ethereal moonlight",
+        "bright vivid sunlit 3D Chinese Donghua Xianxia fantasy movie poster, radiant blue sky with luminous golden magic circle halo behind the hero, floating celestial palaces with waterfalls and pink cherry blossoms, majestic glowing blue-white dragon spiraling in clouds, vibrant high-saturation anime lighting",
     ),
     ROMANCE(
         "romance",
@@ -164,8 +164,8 @@ class GeminiThumbnailService {
         referenceBitmaps: List<Bitmap>,
         genre: ThumbnailGenre,
     ): List<String> = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        require(cleanKey.isNotBlank()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
+        val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
+        require(candidateKeys.isNotEmpty()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
         require(referenceBitmaps.isNotEmpty()) { "ပုံ (သို့) Video Frame အနည်းဆုံး ၁ ပုံ ရွေးပေးပါ။" }
 
         val parts = JSONArray().apply {
@@ -203,16 +203,26 @@ class GeminiThumbnailService {
             )
         }.toString()
 
-        val models = discoverModels(cleanKey).textModels
         var lastError: Throwable? = null
-        for (model in models.take(6)) {
-            try {
-                val raw = postGenerateContent(cleanKey, model, body)
-                val text = extractFirstText(raw)
-                val parsed = parseTitlesResponse(text)
-                if (parsed.isNotEmpty()) return@withContext parsed.take(15)
-            } catch (e: Exception) {
-                lastError = e
+        for (cleanKey in candidateKeys) {
+            val models = discoverModels(cleanKey).textModels
+            for (model in models.take(6)) {
+                try {
+                    val raw = postGenerateContent(cleanKey, model, body)
+                    val text = extractFirstText(raw)
+                    val parsed = parseTitlesResponse(text)
+                    if (parsed.isNotEmpty()) {
+                        GeminiKeyPool.markSuccess(cleanKey)
+                        return@withContext parsed.take(15)
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    val msg = e.message.orEmpty()
+                    if (GeminiKeyPool.shouldFailoverToNextKey(msg)) {
+                        GeminiKeyPool.recordError(cleanKey, msg)
+                        break
+                    }
+                }
             }
         }
         throw lastError ?: IllegalStateException("ခေါင်းစဉ် ၁၅ ခု ထုတ်လုပ်မရပါ။")
@@ -237,13 +247,14 @@ class GeminiThumbnailService {
         genre: ThumbnailGenre,
         selectedTitle: String,
     ): PosterGenerationResult = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        require(cleanKey.isNotBlank()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
+        val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
+        require(candidateKeys.isNotEmpty()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
         require(referenceBitmaps.isNotEmpty()) { "ပုံ (သို့) Video Frame အနည်းဆုံး ၁ ပုံ ရွေးပေးပါ။" }
 
-        val discovered = discoverModels(cleanKey)
+        val firstKey = candidateKeys.first()
+        val discovered = discoverModels(firstKey)
         val storySceneBrief = runCatching {
-            buildStoryScenePrompt(cleanKey, discovered.textModels, referenceBitmaps, genre, selectedTitle)
+            buildStoryScenePrompt(firstKey, discovered.textModels, referenceBitmaps, genre, selectedTitle)
         }.getOrDefault("")
 
         val effectivePrompt = buildPosterGenerationPrompt(genre, selectedTitle, storySceneBrief)
@@ -277,28 +288,37 @@ class GeminiThumbnailService {
         }.toString()
 
         var lastGeminiError: Throwable? = null
-        for (model in discovered.imageModels.take(6)) {
-            try {
-                val raw = try {
-                    postGenerateContent(cleanKey, model, bodyWithAspect)
+        for (cleanKey in candidateKeys) {
+            val keyModels = if (cleanKey == firstKey) discovered.imageModels else discoverModels(cleanKey).imageModels
+            for (model in keyModels.take(6)) {
+                try {
+                    val raw = try {
+                        postGenerateContent(cleanKey, model, bodyWithAspect)
+                    } catch (e: Exception) {
+                        val msg = e.message.orEmpty()
+                        if (msg.contains("imageConfig", ignoreCase = true) || msg.contains("aspectRatio", ignoreCase = true) || msg.contains("HTTP 400")) {
+                            postGenerateContent(cleanKey, model, bodySimple)
+                        } else {
+                            throw e
+                        }
+                    }
+                    val bmp = extractFirstImageBitmap(raw)
+                    if (bmp != null) {
+                        GeminiKeyPool.markSuccess(cleanKey)
+                        return@withContext PosterGenerationResult(
+                            bitmap = bmp,
+                            engineLabel = model,
+                            usedFreeFallback = false,
+                        )
+                    }
                 } catch (e: Exception) {
+                    lastGeminiError = e
                     val msg = e.message.orEmpty()
-                    if (msg.contains("imageConfig", ignoreCase = true) || msg.contains("aspectRatio", ignoreCase = true) || msg.contains("HTTP 400")) {
-                        postGenerateContent(cleanKey, model, bodySimple)
-                    } else {
-                        throw e
+                    if (GeminiKeyPool.shouldFailoverToNextKey(msg)) {
+                        GeminiKeyPool.recordError(cleanKey, msg)
+                        break
                     }
                 }
-                val bmp = extractFirstImageBitmap(raw)
-                if (bmp != null) {
-                    return@withContext PosterGenerationResult(
-                        bitmap = bmp,
-                        engineLabel = model,
-                        usedFreeFallback = false,
-                    )
-                }
-            } catch (e: Exception) {
-                lastGeminiError = e
             }
         }
 
@@ -406,8 +426,8 @@ class GeminiThumbnailService {
         genre: ThumbnailGenre,
         selectedTitle: String,
     ): YouTubeMetadataResult = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        require(cleanKey.isNotBlank()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
+        val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
+        require(candidateKeys.isNotEmpty()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
 
         val parts = JSONArray().apply {
             referenceBitmaps.take(2).forEach { bmp ->
@@ -441,16 +461,26 @@ class GeminiThumbnailService {
             )
         }.toString()
 
-        val models = discoverModels(cleanKey).textModels
         var lastError: Throwable? = null
-        for (model in models.take(6)) {
-            try {
-                val raw = postGenerateContent(cleanKey, model, body)
-                val text = extractFirstText(raw)
-                val parsed = parseMetadataResponse(text, fallbackTitle = selectedTitle)
-                if (parsed.title.isNotBlank()) return@withContext parsed
-            } catch (e: Exception) {
-                lastError = e
+        for (cleanKey in candidateKeys) {
+            val models = discoverModels(cleanKey).textModels
+            for (model in models.take(6)) {
+                try {
+                    val raw = postGenerateContent(cleanKey, model, body)
+                    val text = extractFirstText(raw)
+                    val parsed = parseMetadataResponse(text, fallbackTitle = selectedTitle)
+                    if (parsed.title.isNotBlank()) {
+                        GeminiKeyPool.markSuccess(cleanKey)
+                        return@withContext parsed
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    val msg = e.message.orEmpty()
+                    if (GeminiKeyPool.shouldFailoverToNextKey(msg)) {
+                        GeminiKeyPool.recordError(cleanKey, msg)
+                        break
+                    }
+                }
             }
         }
         throw lastError ?: IllegalStateException("YouTube Title & Description ထုတ်လုပ်မရပါ။")
@@ -509,11 +539,12 @@ class GeminiThumbnailService {
             if (selectedTitle.isNotBlank()) {
                 appendLine("Theme / emotion inspired by title: \"$selectedTitle\".")
             }
-            appendLine("Strict composition & visual rules:")
-            appendLine("- Place the main protagonist prominently on the RIGHT-CENTER side, glowing with intense warm golden/amber energy aura against an ornate grand palace, pagoda, or epic realm backdrop.")
-            appendLine("- Place a dramatic rival, villain, mystical spirit, or monster silhouette softly in the UPPER-LEFT background surrounded by cool blue/purple lightning mist for strong warm-vs-cool contrast.")
-            appendLine("- Keep the MIDDLE-LEFT area slightly darker and uncluttered so a bold two-line title fits cleanly without covering the hero's face, and keep the bottom strip dark and atmospheric for a horizontal banner.")
-            appendLine("- Ultra-detailed 3D Donghua key-art rendering, intense rim lighting, drifting embers, crisp depth of field.")
+            appendLine("Strict composition & visual rules (bright high-CTR YouTube recap poster):")
+            appendLine("- BRIGHT, VIVID, SUNLIT daytime sky with rich saturated blues, radiant warm gold sunlight, and glowing magic rays — NOT dark, NOT muddy, NOT brown or gloomy!")
+            appendLine("- Place the heroic main character prominently in the CENTER foreground (facing forward or dramatic 3/4 view toward floating palaces), backed by a huge radiant glowing golden magic circle halo.")
+            appendLine("- Surround the world with breathtaking floating celestial palaces, cascading waterfalls, blooming pink cherry blossoms, swirling fluffy white clouds, and a majestic mythical dragon or spirit creatures for wonder and scale.")
+            appendLine("- Leave clean open bright sky space across the UPPER-MIDDLE band for a bold centered horizontal title banner, and clear space at the very bottom edge for a 2-line punchy hook caption.")
+            appendLine("- Ultra-detailed crisp 3D Donghua / anime key-art rendering, high clarity, sharp vibrant rim lighting, magical sparkles.")
             appendLine("- Keep character faces, hair, and outfits consistent with the story references.")
             appendLine("- ABSOLUTELY NO text, NO Chinese characters, NO Burmese text, NO subtitles, NO channel logos, NO watermarks, NO timestamps anywhere in the generated artwork.")
         }.trim()
@@ -525,9 +556,9 @@ class GeminiThumbnailService {
             val scene = storySceneBrief
                 .replace(Regex("\\s+"), " ")
                 .trim()
-                .take(360)
-                .ifBlank { "epic cultivation hero with glowing golden qi aura standing before an ancient mountain palace, mysterious rival in blue lightning mist" }
-            return "$scene, ${genre.promptStyle}, main hero on right-center with warm golden aura, rival silhouette upper-left in cool blue purple lightning, darker middle-left negative space, ultra-detailed 3D donghua key art movie poster, no text, no watermark, no logo, no subtitles".take(640)
+                .take(320)
+                .ifBlank { "young fantasy hero in flowing white-gold robe centered before a glowing golden magic halo, floating celestial palaces with waterfalls and cherry blossoms, giant mystical blue-white dragon in clouds" }
+            return "$scene, ${genre.promptStyle}, bright sunlit vivid blue sky, radiant golden halo glow behind centered hero, floating palaces waterfalls cherry blossoms, soaring mythical dragon, crisp high saturation 3D donghua anime key art, clean upper sky for title, ultra sharp masterpiece, no text, no watermark, no logo, no subtitles".take(640)
         }
 
         internal fun buildPollinationsImageUrl(

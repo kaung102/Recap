@@ -158,7 +158,35 @@ data class BurnIn(
     val colorArgb: Long = 0xFFFFFFFFL,
     val shortChunks: Boolean = true,
     val autoSaveSrt: Boolean = false,
+    val englishAboveBurmese: Boolean = false,
 )
+
+object DualSubtitleHelper {
+    const val SEP = "\u001E"
+
+    fun format(sourceText: String, translatedText: String, englishAboveBurmese: Boolean): String {
+        val burmese = translatedText.ifBlank { sourceText }.trim()
+        if (!englishAboveBurmese) return burmese
+        val english = sourceText.trim()
+        if (english.isBlank() || english.equals(burmese, ignoreCase = true) || translatedText.isBlank()) {
+            return burmese
+        }
+        return "$english$SEP$burmese"
+    }
+
+    fun split(text: String): Pair<String?, String> {
+        val idx = text.indexOf(SEP)
+        if (idx < 0) return null to text.trim()
+        val top = text.substring(0, idx).trim().takeIf { it.isNotBlank() }
+        val bottom = text.substring(idx + SEP.length).trim()
+        return top to bottom
+    }
+
+    fun toSrtText(text: String): String {
+        val (top, bottom) = split(text)
+        return if (top != null && bottom.isNotBlank()) "$top\n$bottom" else bottom.ifBlank { text.trim() }
+    }
+}
 
 data class OverlaySpec(
     val logoPath: String = "",
@@ -237,6 +265,7 @@ data class RenderStudioConfig(
     val lockOverlays: Boolean = false,
     val subtitleShortChunks: Boolean = true,
     val autoSaveSrt: Boolean = false,
+    val englishAboveBurmese: Boolean = false,
     val subtitleColorArgb: Long = 0xFFFFFFFFL,
 ) {
     val visiblePhotoOverlays: List<PhotoOverlayItem>
@@ -259,6 +288,7 @@ data class RenderStudioConfig(
             put("lockOverlays", lockOverlays)
             put("subtitleShortChunks", subtitleShortChunks)
             put("autoSaveSrt", autoSaveSrt)
+            put("englishAboveBurmese", englishAboveBurmese)
             put("subtitleColorArgb", subtitleColorArgb)
 
             put("blurBox", JSONObject().apply {
@@ -399,6 +429,7 @@ data class RenderStudioConfig(
                     lockOverlays = obj.optBoolean("lockOverlays", false),
                     subtitleShortChunks = obj.optBoolean("subtitleShortChunks", true),
                     autoSaveSrt = obj.optBoolean("autoSaveSrt", false),
+                    englishAboveBurmese = obj.optBoolean("englishAboveBurmese", false),
                     subtitleColorArgb = obj.optLong("subtitleColorArgb", 0xFFFFFFFFL),
                 )
             }.getOrDefault(RenderStudioConfig())

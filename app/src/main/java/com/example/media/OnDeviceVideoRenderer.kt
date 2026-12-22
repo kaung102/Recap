@@ -56,6 +56,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
         voiceSpeed: Float = 1.0f,
         keepOriginalVideo: Boolean = false,
         pauseBetweenLinesMs: Long = 0L,
+        englishAboveBurmese: Boolean = false,
     ): List<RenderSegmentTimeline> {
         val safeVoiceSpeed = voiceSpeed.coerceIn(0.75f, 1.45f)
         val safePauseMs = pauseBetweenLinesMs.coerceIn(0L, 1_500L)
@@ -148,7 +149,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
             val audioUs = targetAudioDurMs * 1000L
             val segmentSlotUs = maxOf(effectiveVideoUs, audioUs)
 
-            val subText = seg.translatedText.ifBlank { seg.sourceText }.trim()
+            val subText = DualSubtitleHelper.format(seg.sourceText, seg.translatedText, englishAboveBurmese)
             result.add(
                 RenderSegmentTimeline(
                     segment = seg,
@@ -184,6 +185,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
         project: ProjectEntity,
         segments: List<SegmentEntity>,
         maxChunkMs: Long = 60_000L,
+        englishAboveBurmese: Boolean = false,
     ): List<RenderSegmentTimeline> {
         val sorted = segments
             .filter { it.endMs > it.startMs }
@@ -233,7 +235,7 @@ class OnDeviceVideoRenderer(private val context: Context) {
             if (s - cursorMs >= 200L) {
                 appendChunks(cursorMs, s, fallbackSeg.copy(voiceAudioPath = ""), "")
             }
-            val subText = seg.translatedText.ifBlank { seg.sourceText }.trim()
+            val subText = DualSubtitleHelper.format(seg.sourceText, seg.translatedText, englishAboveBurmese)
             appendChunks(s, e, seg.copy(voiceAudioPath = ""), subText)
             cursorMs = e
         }

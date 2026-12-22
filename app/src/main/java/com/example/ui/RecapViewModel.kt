@@ -32,14 +32,20 @@ import com.example.data.local.TargetLanguage
 import com.example.data.local.TranslationMode
 import com.example.data.local.TranslationStyle
 import com.example.data.local.VOICE_ENGINE_EDGE
+import com.example.data.local.VOICE_ENGINE_GEMINI
 import com.example.data.local.VOICE_ENGINE_SYSTEM
 import com.example.data.local.VOICE_ENGINE_VOXCPM2
 import com.example.data.remote.AssemblyAiService
 import com.example.data.remote.BilibiliService
 import com.example.data.remote.BilibiliVideoInfo
+import com.example.data.remote.GeminiKeyPool
+import com.example.data.remote.GeminiKeyStatus
 import com.example.data.remote.GeminiModelOption
+import com.example.data.remote.UniversalVideoDownloader
 import com.example.data.remote.GeminiThumbnailService
 import com.example.data.remote.GeminiTranslationService
+import com.example.data.remote.HookClipPlan
+import com.example.data.remote.HookPlannerService
 import com.example.data.remote.ThumbnailGenre
 import com.example.data.remote.ThumbnailTextPosition
 import com.example.data.remote.TranslationBatchResult
@@ -76,6 +82,9 @@ import com.example.tts.DeviceTtsVoiceInfo
 import com.example.tts.EdgeTtsClient
 import com.example.tts.EdgeTtsRequest
 import com.example.tts.EdgeTtsVoice
+import com.example.tts.GeminiTtsClient
+import com.example.tts.GeminiTtsRequest
+import com.example.tts.GeminiTtsVoice
 import com.example.tts.NaraModelDownloader
 import com.example.tts.NaraOnnxTtsEngine
 import com.example.tts.SavedVoiceClone
@@ -167,6 +176,7 @@ data class VoiceOverUiState(
     val recordingSeconds: Int = 0,
     val isTestingVoxCpm: Boolean = false,
     val isTestingEdgeTts: Boolean = false,
+    val isTestingGeminiTts: Boolean = false,
     val deviceTtsVoices: List<DeviceTtsVoiceInfo> = emptyList(),
     val isLoadingDeviceVoices: Boolean = false,
     val errorMessage: String? = null,
@@ -194,6 +204,7 @@ data class KeyTestState(
     val geminiTesting: Boolean = false,
     val geminiResult: String? = null,
     val geminiSuccess: Boolean? = null,
+    val geminiKeyStatuses: Map<String, GeminiKeyStatus> = emptyMap(),
 )
 
 data class BilibiliUiState(
@@ -268,6 +279,26 @@ data class SubtitleModeUiState(
     val infoMessage: String? = null,
 )
 
+data class HookMakerUiState(
+    val sourceProjectId: Long? = null,
+    val sourceUri: Uri? = null,
+    val sourceTitle: String = "",
+    val sourceDurationMs: Long = 0L,
+    val cues: List<SubtitleCue> = emptyList(),
+    val targetMinutes: Int = 5,
+    val clips: List<HookClipPlan> = emptyList(),
+    val isAnalyzing: Boolean = false,
+    val isExporting: Boolean = false,
+    val exportPercent: Int = 0,
+    val statusText: String = "",
+    val planNote: String = "",
+    val usedFallbackPlan: Boolean = false,
+    val outputResult: CombineOutputResult? = null,
+    val errorMessage: String? = null,
+) {
+    val subtitleCueCount: Int get() = cues.size
+}
+
 class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
@@ -275,12 +306,14 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     val settingsRepo = SettingsRepository(appContext)
     private val settingsRepoRef = settingsRepo
     private val assemblyAiService = AssemblyAiService()
-    private val bilibiliService = BilibiliService()
+    private val videoDownloader = UniversalVideoDownloader()
     private val geminiService = GeminiTranslationService()
+    private val hookPlannerService = HookPlannerService()
     private val thumbnailAiService = GeminiThumbnailService()
     private val modelDownloader = NaraModelDownloader(appContext)
     private val ttsEngine = NaraOnnxTtsEngine(modelDownloader)
     private val edgeTtsClient = EdgeTtsClient()
+    private val geminiTtsClient = GeminiTtsClient()
     private val deviceTtsClient = AndroidDeviceTtsClient(appContext)
     private val voxCpm2Client = VoxCpm2Client()
     private val sampleRecorder = VoiceSampleRecorder()
@@ -338,6 +371,9 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private val _subtitleModeState = MutableStateFlow(SubtitleModeUiState())
     val subtitleModeState: StateFlow<SubtitleModeUiState> = _subtitleModeState.asStateFlow()
 
+    private val _hookState = MutableStateFlow(HookMakerUiState())
+    val hookState: StateFlow<HookMakerUiState> = _hookState.asStateFlow()
+
     private val transcriptionJobs = mutableMapOf<Long, Job>()
     private val translationJobs = mutableMapOf<Long, Job>()
     private val voiceJobs = mutableMapOf<Long, Job>()
@@ -348,6 +384,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private var thumbnailPreviewJob: Job? = null
     private var episodeSplitJob: Job? = null
     private var combineClipsJob: Job? = null
+    private var hookJob: Job? = null
     private var voiceDownloadJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
 
@@ -406,9 +443,31 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveApiKeys(assemblyKey: String, geminiKey: String) {
+    fun saveApiKeys(assemblyKey: String, geminiKeysRaw: String) {
         viewModelScope.launch {
-            settingsRepo.saveApiKeys(assemblyKey, geminiKey)
+            settingsRepo.saveApiKeys(assemblyKey, geminiKeysRaw)
+            GeminiKeyPool.resetAllStatuses()
+            _keyTestState.update { it.copy(geminiKeyStatuses = emptyMap()) }
+        }
+    }
+
+    fun addGeminiApiKeys(rawAdditions: String) {
+        viewModelScope.launch {
+            val current = settingsRepo.getCurrentSettings().geminiApiKeys
+            val merged = GeminiKeyPool.mergeKeys(current, rawAdditions)
+            settingsRepo.saveGeminiApiKeys(merged)
+            GeminiKeyPool.resetAllStatuses()
+        }
+    }
+
+    fun removeGeminiApiKey(keyToRemove: String) {
+        viewModelScope.launch {
+            val remaining = settingsRepo.getCurrentSettings().geminiApiKeys.filterNot { it == keyToRemove }
+            settingsRepo.saveGeminiApiKeys(remaining)
+            GeminiKeyPool.resetKeyStatus(keyToRemove)
+            _keyTestState.update { state ->
+                state.copy(geminiKeyStatuses = state.geminiKeyStatuses - keyToRemove)
+            }
         }
     }
 
@@ -426,21 +485,61 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun testGeminiKey(key: String) {
+    fun testGeminiKey(rawKeysOrKey: String) {
         viewModelScope.launch {
+            val savedKeys = settingsRepo.getCurrentSettings().geminiApiKeys
+            val keysToTest = GeminiKeyPool.mergeKeys(savedKeys, rawKeysOrKey)
+            if (keysToTest.isEmpty()) {
+                _keyTestState.update {
+                    it.copy(geminiTesting = false, geminiSuccess = false, geminiResult = "Gemini API Key ထည့်ပေးပါ။")
+                }
+                return@launch
+            }
             _keyTestState.update { it.copy(geminiTesting = true, geminiResult = null, geminiSuccess = null) }
-            val res = geminiService.verifyAndFetchModels(key)
-            res.onSuccess { models ->
-                _sharedGeminiModels.value = models
+
+            val statusMap = linkedMapOf<String, GeminiKeyStatus>()
+            var okCount = 0
+            var limitCount = 0
+            var invalidCount = 0
+            var firstModels: List<GeminiModelOption>? = null
+
+            for ((idx, k) in keysToTest.withIndex()) {
+                _keyTestState.update {
+                    it.copy(geminiResult = "Testing ${idx + 1}/${keysToTest.size}...", geminiKeyStatuses = statusMap.toMap())
+                }
+                val res = geminiService.verifyAndFetchModels(listOf(k))
+                if (res.isSuccess) {
+                    okCount++
+                    statusMap[k] = GeminiKeyStatus.READY
+                    GeminiKeyPool.markSuccess(k)
+                    if (firstModels == null) firstModels = res.getOrNull()
+                } else {
+                    val msg = res.exceptionOrNull()?.message.orEmpty()
+                    if (GeminiKeyPool.isQuotaOrRateLimitError(0, msg)) {
+                        limitCount++
+                        statusMap[k] = GeminiKeyStatus.RATE_LIMITED
+                        GeminiKeyPool.markRateLimited(k, msg)
+                    } else {
+                        invalidCount++
+                        statusMap[k] = GeminiKeyStatus.INVALID
+                        GeminiKeyPool.markInvalid(k)
+                    }
+                }
+            }
+
+            firstModels?.let { _sharedGeminiModels.value = it }
+            val summary = buildString {
+                append("$okCount/${keysToTest.size} OK")
+                if (limitCount > 0) append(" · $limitCount Limit")
+                if (invalidCount > 0) append(" · $invalidCount Invalid")
+                firstModels?.let { append(" (${it.size} models)") }
             }
             _keyTestState.update {
                 it.copy(
                     geminiTesting = false,
-                    geminiSuccess = res.isSuccess,
-                    geminiResult = res.fold(
-                        onSuccess = { models -> "Verified (${models.size} models available)" },
-                        onFailure = { err -> err.localizedMessage ?: "Verification failed" }
-                    )
+                    geminiSuccess = okCount > 0,
+                    geminiResult = summary,
+                    geminiKeyStatuses = statusMap.toMap(),
                 )
             }
         }
@@ -772,15 +871,15 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshGeminiModels(projectId: Long) {
         viewModelScope.launch {
-            val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
-            if (apiKey.isBlank()) {
+            val apiKeys = settingsRepo.getCurrentSettings().geminiApiKeys
+            if (apiKeys.isEmpty()) {
                 updateTranslationState(projectId) {
                     it.copy(errorMessage = "Enter your GEMINI_API_KEY in Settings to refresh live models.")
                 }
                 return@launch
             }
             updateTranslationState(projectId) { it.copy(isRefreshingModels = true, errorMessage = null) }
-            val result = geminiService.verifyAndFetchModels(apiKey)
+            val result = geminiService.verifyAndFetchModels(apiKeys)
             result.fold(
                 onSuccess = { list ->
                     _sharedGeminiModels.value = list
@@ -1010,8 +1109,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 totalSegmentCount = segments.size
                 if (segments.isEmpty()) error("No transcript segments to translate.")
 
-                val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
-                if (apiKey.isBlank()) {
+                val apiKeys = settingsRepo.getCurrentSettings().geminiApiKeys
+                if (apiKeys.isEmpty()) {
                     error("GEMINI_API_KEY is missing. Please add it in Settings.")
                 }
 
@@ -1131,7 +1230,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
                     val failedOrIncomplete = try {
                         val result = geminiService.translateBatch(
-                            apiKey = apiKey,
+                            apiKeys = apiKeys,
                             segments = batchSegments,
                             startIndexOffset = batchOffset,
                             targetLanguage = targetLang,
@@ -1189,7 +1288,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                                     )
                                 }
                                 val subResult = geminiService.translateBatch(
-                                    apiKey = apiKey,
+                                    apiKeys = apiKeys,
                                     segments = runSegs,
                                     startIndexOffset = runOffset,
                                     targetLanguage = targetLang,
@@ -1829,6 +1928,85 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveGeminiTtsVoice(voiceName: String) {
+        viewModelScope.launch {
+            settingsRepo.saveGeminiTtsVoice(voiceName)
+        }
+    }
+
+    fun testGeminiTtsConnection(projectId: Long) {
+        viewModelScope.launch {
+            _voiceOverState.update { it.copy(isTestingGeminiTts = true) }
+            updateVoiceOverProjectState(projectId) { it.copy(errorMessage = null, infoMessage = null) }
+            val s = settingsRepo.getCurrentSettings()
+            val result = geminiTtsClient.testConnection(s.geminiApiKeys, s.geminiTtsVoiceName)
+            _voiceOverState.update { it.copy(isTestingGeminiTts = false) }
+            result.fold(
+                onSuccess = { msg ->
+                    updateVoiceOverProjectState(projectId) { it.copy(infoMessage = msg) }
+                },
+                onFailure = { err ->
+                    updateVoiceOverProjectState(projectId) {
+                        it.copy(errorMessage = err.localizedMessage ?: "Could not connect to Google Gemini TTS.")
+                    }
+                },
+            )
+        }
+    }
+
+    fun previewGeminiTtsVoice(projectId: Long) {
+        viewModelScope.launch {
+            try {
+                val s = settingsRepo.getCurrentSettings()
+                val voice = GeminiTtsVoice.byName(s.geminiTtsVoiceName)
+                if (!s.hasGeminiKey) {
+                    updateVoiceOverProjectState(projectId) {
+                        it.copy(errorMessage = "Settings မှာ Gemini API Key အရင်ထည့်ပေးပါ။")
+                    }
+                    return@launch
+                }
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(
+                        isGenerating = true,
+                        generationProgressText = "Generating Gemini TTS preview (${voice.displayName})...",
+                        errorMessage = null,
+                        infoMessage = null,
+                    )
+                }
+                val sampleFile = File(appContext.cacheDir, "preview_gemini_${voice.name}.wav")
+                geminiTtsClient.synthesizeToWav(
+                    request = GeminiTtsRequest(
+                        apiKey = s.geminiApiKey,
+                        apiKeys = s.geminiApiKeys,
+                        text = "မင်္ဂလာပါ။ ကျွန်တော်တို့ ရုပ်ရှင်ဇာတ်လမ်းအကျဉ်းကို စတင်ကြည့်ရှုကြပါစို့။",
+                        voiceName = voice.name,
+                        normalizeLoudness = s.normalizeVoiceLoudness,
+                    ),
+                    outputWavFile = sampleFile,
+                )
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(
+                        isGenerating = false,
+                        generationProgressText = "",
+                        infoMessage = "Gemini TTS preview ready: ${voice.displayName}.",
+                    )
+                }
+                togglePlayAudio(sampleFile.absolutePath)
+            } catch (e: CancellationException) {
+                updateVoiceOverProjectState(projectId) { it.copy(isGenerating = false, generationProgressText = "") }
+                throw e
+            } catch (e: Exception) {
+                updateVoiceOverProjectState(projectId) {
+                    it.copy(
+                        isGenerating = false,
+                        generationProgressText = "",
+                        errorMessage = e.localizedMessage ?: "Gemini TTS preview failed.",
+                    )
+                }
+            }
+        }
+    }
+
     fun testEdgeTtsConnection(projectId: Long) {
         viewModelScope.launch {
             _voiceOverState.update { it.copy(isTestingEdgeTts = true) }
@@ -2272,6 +2450,119 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                                 isGenerating = false,
                                 generationProgressText = "Edge TTS ready ($genCount new, $alreadyDone skipped • 1.0x leveled)",
                                 infoMessage = "All voiceovers synthesized with Microsoft Edge TTS (${voice.displayName}).",
+                            )
+                        }
+                        return@launch
+                    }
+
+                    VOICE_ENGINE_GEMINI -> {
+                        val voice = GeminiTtsVoice.byName(currentSettings.geminiTtsVoiceName)
+                        val geminiKey = "gemini:${voice.name}"
+                        if (!currentSettings.hasGeminiKey) {
+                            updateVoiceOverProjectState(projectId) {
+                                it.copy(
+                                    isGenerating = false,
+                                    errorMessage = "Settings မှာ Gemini API Key အရင်ထည့်ပေးပါ။",
+                                )
+                            }
+                            return@launch
+                        }
+                        val toProcess = segments.filter { seg ->
+                            val text = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                            if (text.isBlank()) return@filter false
+                            if (!skipExisting) return@filter true
+                            val existingValid = seg.voiceIdUsed == geminiKey &&
+                                seg.voiceAudioPath.isNotBlank() &&
+                                File(seg.voiceAudioPath).let { it.exists() && it.length() > 100L }
+                            !existingValid
+                        }
+                        val alreadyDone = segments.size - toProcess.size
+
+                        RecapBackgroundService.updateTask(appContext, taskKey, "Gemini TTS: $shortName (${voice.displayName})")
+                        dao.updateProject(project.copy(step4Status = StepStatus.IN_PROGRESS.name))
+                        updateVoiceOverProjectState(projectId) {
+                            it.copy(
+                                isGenerating = true,
+                                currentSegmentIndex = alreadyDone,
+                                totalSegments = segments.size,
+                                generationProgressText = "Google Gemini TTS • Starting synthesis...",
+                                errorMessage = null,
+                                infoMessage = null,
+                            )
+                        }
+
+                        val semaphore = Semaphore(2)
+                        val completedCounter = AtomicInteger(alreadyDone)
+                        val generatedCounter = AtomicInteger(0)
+
+                        coroutineScope {
+                            toProcess.map { seg ->
+                                async(Dispatchers.IO) {
+                                    semaphore.withPermit {
+                                        currentCoroutineContext().ensureActive()
+                                        val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                                        val wavFile = File(voiceDir, "seg_${seg.id}_gemini.wav")
+                                        val req = GeminiTtsRequest(
+                                            apiKey = currentSettings.geminiApiKey,
+                                            apiKeys = currentSettings.geminiApiKeys,
+                                            text = textToSpeak,
+                                            voiceName = voice.name,
+                                            normalizeLoudness = normalizeLoudness,
+                                        )
+                                        val durationMs = try {
+                                            geminiTtsClient.synthesizeToWav(req, wavFile)
+                                        } catch (ce: CancellationException) {
+                                            throw ce
+                                        } catch (ex: Exception) {
+                                            val msg = ex.message.orEmpty()
+                                            if (msg.contains("HTTP 401") || msg.contains("API_KEY_INVALID", ignoreCase = true)) {
+                                                throw ex
+                                            }
+                                            delay(600L)
+                                            currentCoroutineContext().ensureActive()
+                                            geminiTtsClient.synthesizeToWav(req, wavFile)
+                                        }
+                                        dao.updateSegment(
+                                            seg.copy(
+                                                voiceAudioPath = wavFile.absolutePath,
+                                                voiceDurationMs = durationMs,
+                                                voiceIdUsed = geminiKey,
+                                            )
+                                        )
+                                        val doneNow = completedCounter.incrementAndGet()
+                                        generatedCounter.incrementAndGet()
+                                        RecapBackgroundService.updateTask(
+                                            appContext,
+                                            taskKey,
+                                            "Gemini TTS $shortName • $doneNow/${segments.size}",
+                                        )
+                                        updateVoiceOverProjectState(projectId) {
+                                            it.copy(
+                                                currentSegmentIndex = doneNow,
+                                                totalSegments = segments.size,
+                                                generationProgressText =
+                                                    "Gemini TTS (${voice.displayName}) • $doneNow/${segments.size}...",
+                                            )
+                                        }
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+
+                        val latest = dao.getProject(projectId) ?: project
+                        dao.updateProject(
+                            latest.copy(
+                                step4Status = StepStatus.COMPLETED.name,
+                                step5Status = if (latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                        )
+                        val genCount = generatedCounter.get()
+                        updateVoiceOverProjectState(projectId) {
+                            it.copy(
+                                isGenerating = false,
+                                generationProgressText = "Gemini TTS ready ($genCount new, $alreadyDone skipped)",
+                                infoMessage = "All voiceovers synthesized with Google Gemini TTS (${voice.displayName}).",
                             )
                         }
                         return@launch
@@ -2840,6 +3131,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         colorArgb = studio.subtitleColorArgb,
                         shortChunks = studio.subtitleShortChunks,
                         autoSaveSrt = studio.autoSaveSrt,
+                        englishAboveBurmese = studio.englishAboveBurmese,
                     ),
                     overlay = OverlaySpec(
                         logoPath = currentSettings.renderLogoPath,
@@ -3022,7 +3314,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
-                val info = bilibiliService.fetchVideoInfo(url)
+                val info = videoDownloader.fetchVideoInfo(url)
                 _bilibiliState.update { state ->
                     val updatedHistory = (listOf(info) + state.history.filterNot { it.bvid == info.bvid }).take(10)
                     state.copy(
@@ -3035,7 +3327,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 _bilibiliState.update {
                     it.copy(
                         isFetching = false,
-                        errorMessage = e.localizedMessage ?: "Failed to fetch Bilibili link.",
+                        errorMessage = e.localizedMessage ?: "Failed to fetch video link.",
                     )
                 }
             }
@@ -3076,14 +3368,14 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isDownloading = true,
                     downloadProgress = 0,
-                    downloadStatusText = "Starting Bilibili download...",
+                    downloadStatusText = "Starting ${info.platformLabel} download...",
                     errorMessage = null,
                     infoMessage = null,
                 )
             }
             try {
                 pages.forEachIndexed { idx, page ->
-                    bilibiliService.downloadPageToGallery(
+                    videoDownloader.downloadPageToGallery(
                         context = appContext,
                         info = info,
                         page = page,
@@ -3092,7 +3384,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         _bilibiliState.update {
                             it.copy(
                                 downloadProgress = pct,
-                                downloadStatusText = "Downloading part ${idx + 1}/${pages.size}: $pct%",
+                                downloadStatusText = "Downloading ${info.platformLabel} (${idx + 1}/${pages.size}): $pct%",
                             )
                         }
                     }
@@ -3101,7 +3393,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isDownloading = false,
                         downloadProgress = 100,
-                        infoMessage = "Saved ${pages.size} video part(s) to Movies/RecapStudio.",
+                        infoMessage = "Saved ${pages.size} ${info.platformLabel} video(s) to Movies/RecapStudio.",
                     )
                 }
             } catch (e: CancellationException) {
@@ -3111,7 +3403,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 _bilibiliState.update {
                     it.copy(
                         isDownloading = false,
-                        errorMessage = e.localizedMessage ?: "Bilibili download failed.",
+                        errorMessage = e.localizedMessage ?: "${info.platformLabel} download failed.",
                     )
                 }
             }
@@ -3350,7 +3642,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isCombining = false,
                         result = output,
-                        infoMessage = "Combined ${clips.size} clips and saved to Movies/RecapStudio.",
+                        infoMessage = "Combined ${clips.size} clips in ${output.tookSeconds}s (${output.engineLabel}) — saved to Movies/RecapStudio.",
                     )
                 }
             } catch (e: CancellationException) {
@@ -3585,7 +3877,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
+            val apiKey = settingsRepo.getCurrentSettings().geminiApiKeysRaw
             if (apiKey.isBlank()) {
                 _thumbnailState.update { it.copy(errorMessage = "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။") }
                 return@launch
@@ -3682,7 +3974,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         val photos = current.referencePhotos.ifEmpty { listOfNotNull(current.sourceBitmap) }
         if (photos.isEmpty()) return
         viewModelScope.launch {
-            val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
+            val apiKey = settingsRepo.getCurrentSettings().geminiApiKeysRaw
             if (apiKey.isBlank()) {
                 _thumbnailState.update { it.copy(errorMessage = "GEMINI_API_KEY မရှိသေးပါ။") }
                 return@launch
@@ -3722,7 +4014,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         val current = _thumbnailState.value
         val photos = current.referencePhotos.ifEmpty { listOfNotNull(current.sourceBitmap) }
         viewModelScope.launch {
-            val apiKey = settingsRepo.getCurrentSettings().geminiApiKey
+            val apiKey = settingsRepo.getCurrentSettings().geminiApiKeysRaw
             if (apiKey.isBlank()) {
                 _thumbnailState.update { it.copy(errorMessage = "GEMINI_API_KEY မရှိသေးပါ။") }
                 return@launch
@@ -4021,6 +4313,246 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSubtitleModeMessages() {
         _subtitleModeState.update { it.copy(errorMessage = null, infoMessage = null) }
+    }
+
+    // ---- Hook Trailer Mode ----
+
+    fun selectHookProject(project: ProjectEntity) {
+        viewModelScope.launch {
+            try {
+                val exportedFile = project.exportedVideoPath.takeIf { it.isNotBlank() }?.let { File(it) }
+                val targetFile = if (exportedFile != null && exportedFile.exists() && exportedFile.length() > 1024L) {
+                    exportedFile
+                } else {
+                    File(project.videoPath)
+                }
+                if (!targetFile.exists()) {
+                    _hookState.update { it.copy(errorMessage = "Project video file not found on disk.") }
+                    return@launch
+                }
+                val segs = dao.getSegments(project.id)
+                val cues = segs.mapNotNull { seg ->
+                    val txt = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                    if (txt.isBlank() || seg.endMs <= seg.startMs) null
+                    else SubtitleCue(seg.startMs * 1000L, seg.endMs * 1000L, txt)
+                }
+                val probed = runCatching {
+                    VideoMetadataHelper.probeVideo(appContext, Uri.fromFile(targetFile))
+                }.getOrNull()
+                val durMs = (probed?.durationMs ?: 0L).takeIf { it > 0L } ?: project.durationMs
+                _hookState.update {
+                    it.copy(
+                        sourceProjectId = project.id,
+                        sourceUri = Uri.fromFile(targetFile),
+                        sourceTitle = project.name,
+                        sourceDurationMs = durMs,
+                        cues = cues,
+                        clips = emptyList(),
+                        planNote = "",
+                        outputResult = null,
+                        errorMessage = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _hookState.update {
+                    it.copy(errorMessage = e.localizedMessage ?: "Could not load project for Hook Mode.")
+                }
+            }
+        }
+    }
+
+    fun pickHookVideo(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val probe = VideoMetadataHelper.probeVideo(appContext, uri)
+                _hookState.update {
+                    it.copy(
+                        sourceProjectId = null,
+                        sourceUri = probe.uri,
+                        sourceTitle = probe.displayName,
+                        sourceDurationMs = probe.durationMs,
+                        clips = emptyList(),
+                        planNote = "",
+                        outputResult = null,
+                        errorMessage = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _hookState.update {
+                    it.copy(errorMessage = e.localizedMessage ?: "Failed reading selected video.")
+                }
+            }
+        }
+    }
+
+    fun pickHookSrt(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                }
+                val parsed = FastVideoTools.parseSrt(text)
+                if (parsed.isEmpty()) {
+                    _hookState.update { it.copy(errorMessage = "SRT file contained no valid subtitle cues.") }
+                } else {
+                    _hookState.update {
+                        it.copy(
+                            cues = parsed,
+                            errorMessage = null,
+                            planNote = "Loaded ${parsed.size} subtitle cues from SRT.",
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _hookState.update {
+                    it.copy(errorMessage = e.localizedMessage ?: "Failed reading SRT file.")
+                }
+            }
+        }
+    }
+
+    fun selectHookTargetMinutes(minutes: Int) {
+        _hookState.update { it.copy(targetMinutes = minutes.coerceIn(1, 10)) }
+    }
+
+    fun analyzeHookMoments() {
+        val state = _hookState.value
+        val uri = state.sourceUri ?: return
+        hookJob?.cancel()
+        hookJob = viewModelScope.launch {
+            _hookState.update {
+                it.copy(
+                    isAnalyzing = true,
+                    statusText = "Analyzing video hooks...",
+                    errorMessage = null,
+                    outputResult = null,
+                )
+            }
+            try {
+                val s = settingsRepo.getCurrentSettings()
+                val res = hookPlannerService.planHooks(
+                    apiKeys = s.geminiApiKeys,
+                    cues = state.cues,
+                    totalDurationMs = state.sourceDurationMs.coerceAtLeast(30_000L),
+                    targetMinutes = state.targetMinutes,
+                    onStatus = { msg -> _hookState.update { it.copy(statusText = msg) } },
+                )
+                _hookState.update {
+                    it.copy(
+                        isAnalyzing = false,
+                        statusText = "",
+                        clips = res.clips,
+                        usedFallbackPlan = res.usedFallback,
+                        planNote = "${res.summaryNote} (${res.modelUsed})",
+                    )
+                }
+            } catch (e: CancellationException) {
+                _hookState.update { it.copy(isAnalyzing = false, statusText = "") }
+                throw e
+            } catch (e: Exception) {
+                _hookState.update {
+                    it.copy(
+                        isAnalyzing = false,
+                        statusText = "",
+                        errorMessage = e.localizedMessage ?: "Hook analysis failed (source: $uri).",
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleHookClip(clipId: String) {
+        _hookState.update { state ->
+            state.copy(clips = state.clips.map { if (it.id == clipId) it.copy(enabled = !it.enabled) else it })
+        }
+    }
+
+    fun moveHookClip(fromIndex: Int, toIndex: Int) {
+        _hookState.update { state ->
+            val list = state.clips.toMutableList()
+            if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return@update state
+            val moved = list.removeAt(fromIndex)
+            list.add(toIndex, moved)
+            state.copy(clips = list)
+        }
+    }
+
+    fun exportHookTrailer() {
+        val state = _hookState.value
+        val sourceUri = state.sourceUri ?: return
+        val enabled = state.clips.filter { it.enabled }
+        if (enabled.isEmpty()) {
+            _hookState.update { it.copy(errorMessage = "Select at least 1 hook clip.") }
+            return
+        }
+        val taskKey = "hook_maker"
+        hookJob?.cancel()
+        hookJob = viewModelScope.launch {
+            RecapBackgroundService.updateTask(appContext, taskKey, "Hook Trailer: ${state.sourceTitle.take(24)}")
+            _hookState.update {
+                it.copy(
+                    isExporting = true,
+                    exportPercent = 0,
+                    statusText = "Preparing hook clips...",
+                    errorMessage = null,
+                    outputResult = null,
+                )
+            }
+            try {
+                val baseTitle = state.sourceTitle.substringBeforeLast('.').ifBlank { "Recap" }
+                val outTitle = "${baseTitle}_Hook_${state.targetMinutes}m"
+                val ranges = enabled.map { it.startMs to it.endMs }
+                val result = FastVideoTools.buildHookTrailer(
+                    context = appContext,
+                    sourceUri = sourceUri,
+                    outputTitle = outTitle,
+                    rangesMs = ranges,
+                ) { prog ->
+                    RecapBackgroundService.updateTask(appContext, taskKey, "Hook Trailer ${prog.percent}%")
+                    _hookState.update {
+                        it.copy(
+                            exportPercent = prog.percent,
+                            statusText = "${prog.activeLabel} (${prog.percent}%)",
+                        )
+                    }
+                }
+                _hookState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportPercent = 100,
+                        statusText = "",
+                        outputResult = result,
+                    )
+                }
+            } catch (e: CancellationException) {
+                _hookState.update { it.copy(isExporting = false, statusText = "") }
+                throw e
+            } catch (e: Exception) {
+                _hookState.update {
+                    it.copy(
+                        isExporting = false,
+                        statusText = "",
+                        errorMessage = e.localizedMessage ?: "Failed to export Hook Trailer.",
+                    )
+                }
+            } finally {
+                RecapBackgroundService.finishTask(appContext, taskKey)
+            }
+        }
+    }
+
+    fun cancelHookExport() {
+        hookJob?.cancel()
+        _hookState.update { it.copy(isExporting = false, isAnalyzing = false, statusText = "") }
+    }
+
+    fun resetHookMaker() {
+        hookJob?.cancel()
+        _hookState.value = HookMakerUiState()
+    }
+
+    fun clearHookMessages() {
+        _hookState.update { it.copy(errorMessage = null) }
     }
 
     override fun onCleared() {

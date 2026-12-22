@@ -16,8 +16,10 @@ android {
     applicationId = "com.aistudio.movierecap.v9kxqm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "2.1"
+    val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
+    val ciVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
+    versionCode = ciVersionCode ?: 4
+    versionName = ciVersionName ?: "2.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
