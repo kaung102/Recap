@@ -25,6 +25,7 @@ enum class ThumbnailPosterStyle(
     val id: String,
     val label: String,
 ) {
+    DONGHUA_SYSTEM("donghua_system", "Donghua System"),
     EPIC_DONGHUA("epic_donghua", "Epic Donghua"),
     CLASSIC("classic", "Classic Clean");
 
@@ -38,6 +39,8 @@ object ThumbnailPosterRenderer {
 
     private const val OUT_W = 1280
     private const val OUT_H = 720
+    const val SYSTEM_OUT_W = 1536
+    const val SYSTEM_OUT_H = 864
 
     fun render(
         context: Context,
@@ -53,16 +56,44 @@ object ThumbnailPosterRenderer {
         fontId: String = MyanmarSubtitleFont.NOTO_SANS.id,
         style: ThumbnailPosterStyle = ThumbnailPosterStyle.EPIC_DONGHUA,
         cropBottomFraction: Float = 0.06f,
+        statusPanelLines: List<String> = emptyList(),
+        rewardPanelLines: List<String> = emptyList(),
+        showSystemPanels: Boolean = true,
+        showSystemHudRing: Boolean = false,
     ): Bitmap {
-        val output = Bitmap.createBitmap(OUT_W, OUT_H, Bitmap.Config.ARGB_8888)
+        val outW = if (style == ThumbnailPosterStyle.DONGHUA_SYSTEM) SYSTEM_OUT_W else OUT_W
+        val outH = if (style == ThumbnailPosterStyle.DONGHUA_SYSTEM) SYSTEM_OUT_H else OUT_H
+        val effectiveCropBottom = if (style == ThumbnailPosterStyle.DONGHUA_SYSTEM) {
+            cropBottomFraction.coerceAtMost(0.02f)
+        } else {
+            cropBottomFraction
+        }
+        val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
-        drawCenterCropped(canvas, source, cropBottomFraction)
+        drawCenterCropped(canvas, source, outW, outH, effectiveCropBottom)
 
         val myanmarTypeface = runCatching {
             MyanmarSubtitleFont.byId(fontId).resolveTypeface(context)
         }.getOrDefault(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD))
 
         when (style) {
+            ThumbnailPosterStyle.DONGHUA_SYSTEM -> drawDonghuaSystemPoster(
+                canvas = canvas,
+                outW = outW,
+                outH = outH,
+                headline = headline,
+                bottomHookText = bottomHookText,
+                badgeText = badgeText,
+                channelName = channelName,
+                showScrim = showScrim,
+                sizeTier = sizeTier,
+                position = position,
+                myanmarTypeface = myanmarTypeface,
+                statusPanelLines = statusPanelLines,
+                rewardPanelLines = rewardPanelLines,
+                showSystemPanels = showSystemPanels,
+                showSystemHudRing = showSystemHudRing,
+            )
             ThumbnailPosterStyle.EPIC_DONGHUA -> drawEpicDonghuaPoster(
                 canvas = canvas,
                 headline = headline,
@@ -88,24 +119,419 @@ object ThumbnailPosterRenderer {
         return output
     }
 
-    private fun drawCenterCropped(canvas: Canvas, source: Bitmap, cropBottomFraction: Float = 0f) {
+    private fun drawCenterCropped(
+        canvas: Canvas,
+        source: Bitmap,
+        outW: Int = OUT_W,
+        outH: Int = OUT_H,
+        cropBottomFraction: Float = 0f,
+    ) {
         val safeCropBottom = cropBottomFraction.coerceIn(0f, 0.14f)
         val effSrcH = (source.height * (1f - safeCropBottom)).toInt().coerceAtLeast(1)
         val srcRect = android.graphics.Rect(0, 0, source.width, effSrcH)
 
         val srcRatio = source.width.toFloat() / effSrcH.toFloat()
-        val dstRatio = OUT_W.toFloat() / OUT_H.toFloat()
-        val dstRect = RectF(0f, 0f, OUT_W.toFloat(), OUT_H.toFloat())
+        val dstRatio = outW.toFloat() / outH.toFloat()
+        val dstRect = RectF(0f, 0f, outW.toFloat(), outH.toFloat())
         if (srcRatio > dstRatio) {
-            val scaledW = OUT_H * srcRatio
-            val left = (OUT_W - scaledW) / 2f
-            dstRect.set(left, 0f, left + scaledW, OUT_H.toFloat())
+            val scaledW = outH * srcRatio
+            val left = (outW - scaledW) / 2f
+            dstRect.set(left, 0f, left + scaledW, outH.toFloat())
         } else {
-            val scaledH = OUT_W / srcRatio
-            val top = (OUT_H - scaledH) / 2f
-            dstRect.set(0f, top, OUT_W.toFloat(), top + scaledH)
+            val scaledH = outW / srcRatio
+            val top = (outH - scaledH) / 2f
+            dstRect.set(0f, top, outW.toFloat(), top + scaledH)
         }
         canvas.drawBitmap(source, srcRect, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+    }
+
+    private fun drawDonghuaSystemPoster(
+        canvas: Canvas,
+        outW: Int,
+        outH: Int,
+        headline: String,
+        bottomHookText: String,
+        badgeText: String,
+        channelName: String,
+        showScrim: Boolean,
+        sizeTier: Int,
+        position: ThumbnailTextPosition,
+        myanmarTypeface: Typeface,
+        statusPanelLines: List<String>,
+        rewardPanelLines: List<String>,
+        showSystemPanels: Boolean,
+        showSystemHudRing: Boolean,
+    ) {
+        // Optional subtle blue circular holographic system interface ring
+        if (showSystemHudRing) {
+            drawGlowingSystemRing(canvas, outW, outH)
+        }
+
+        // Subtle cinematic vignette at bottom/top edges for readability without hiding the hero
+        if (showScrim) {
+            val bottomScrim = Paint().apply {
+                shader = LinearGradient(
+                    0f,
+                    outH * 0.60f,
+                    0f,
+                    outH.toFloat(),
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        Color.argb(125, 2, 10, 26),
+                        Color.argb(215, 2, 6, 16),
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRect(0f, outH * 0.60f, outW.toFloat(), outH.toFloat(), bottomScrim)
+
+            val topGlow = Paint().apply {
+                shader = LinearGradient(
+                    0f,
+                    0f,
+                    0f,
+                    outH * 0.20f,
+                    intArrayOf(Color.argb(105, 0, 24, 52), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRect(0f, 0f, outW.toFloat(), outH * 0.20f, topGlow)
+        }
+
+        // Subtle glowing cyan/gold corner edge frame
+        val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            shader = LinearGradient(
+                0f, 0f, outW.toFloat(), outH.toFloat(),
+                intArrayOf(
+                    Color.argb(150, 0, 232, 255),
+                    Color.argb(40, 0, 140, 255),
+                    Color.argb(150, 255, 208, 46),
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRoundRect(RectF(14f, 14f, outW - 14f, outH - 14f), 20f, 20f, framePaint)
+
+        // Left: Character Status holographic panel
+        if (showSystemPanels && statusPanelLines.isNotEmpty()) {
+            drawHolographicPanel(
+                canvas = canvas,
+                rect = RectF(34f, outH * 0.20f, 342f, outH * 0.56f),
+                headerTitle = "STATUS",
+                lines = statusPanelLines.take(4),
+                accentColor = Color.parseColor("#FF00E5FF"),
+                bgTopColor = Color.argb(185, 6, 26, 56),
+                bgBottomColor = Color.argb(165, 2, 12, 28),
+                myanmarTypeface = myanmarTypeface,
+            )
+        }
+
+        // Right: System Rewards holographic panel
+        if (showSystemPanels && rewardPanelLines.isNotEmpty()) {
+            drawHolographicPanel(
+                canvas = canvas,
+                rect = RectF(outW - 342f, outH * 0.20f, outW - 34f, outH * 0.56f),
+                headerTitle = "REWARDS",
+                lines = rewardPanelLines.take(4),
+                accentColor = Color.parseColor("#FFFFD53D"),
+                bgTopColor = Color.argb(185, 36, 22, 6),
+                bgBottomColor = Color.argb(165, 16, 10, 4),
+                myanmarTypeface = myanmarTypeface,
+            )
+        }
+
+        // Optional Top-Left channel badge & Top-Right season badge
+        val cleanChannel = channelName.trim()
+        if (cleanChannel.isNotEmpty()) {
+            canvas.save()
+            val scale = outW / OUT_W.toFloat()
+            canvas.scale(scale, scale)
+            drawChannelBadge(canvas, cleanChannel)
+            canvas.restore()
+        }
+        val cleanBadge = badgeText.trim()
+        if (cleanBadge.isNotEmpty()) {
+            canvas.save()
+            val scale = outW / OUT_W.toFloat()
+            canvas.scale(scale, scale)
+            drawTiltedSeasonBrushBadge(canvas, cleanBadge)
+            canvas.restore()
+        }
+
+        // Main Burmese Unicode headline in large cyan and golden-yellow typography
+        // with strong black outlines and glowing shadows
+        val cleanHeadline = headline.trim()
+        if (cleanHeadline.isNotEmpty()) {
+            val lines = splitIntoHeadlineLines(cleanHeadline).take(2)
+            val baseSize = when (sizeTier) {
+                0 -> 78f
+                1 -> 94f
+                else -> 110f
+            }
+            val maxW = outW * 0.90f
+            val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = myanmarTypeface
+                isFakeBoldText = true
+                style = Paint.Style.FILL
+            }
+            val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                typeface = myanmarTypeface
+                isFakeBoldText = true
+                style = Paint.Style.STROKE
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+            }
+            val glowPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = myanmarTypeface
+                isFakeBoldText = true
+                style = Paint.Style.FILL
+            }
+
+            var fontSize = baseSize
+            fillPaint.textSize = fontSize
+            val widest = lines.maxOfOrNull { fillPaint.measureText(it) } ?: 1f
+            if (widest > maxW) {
+                fontSize = (fontSize * (maxW / widest)).coerceAtLeast(44f)
+            }
+            fillPaint.textSize = fontSize
+            strokePaint.textSize = fontSize
+            strokePaint.strokeWidth = (fontSize * 0.24f).coerceIn(11f, 22f)
+            glowPaint.textSize = fontSize
+
+            val lineHeight = fontSize * 1.32f
+            val totalH = lines.size * lineHeight
+            val hasHook = bottomHookText.trim().isNotEmpty()
+            val bottomAnchor = if (hasHook) outH - 96f else outH - 42f
+            val startY = when (position) {
+                ThumbnailTextPosition.TOP_LEFT, ThumbnailTextPosition.TOP_RIGHT -> 90f
+                ThumbnailTextPosition.CENTER -> ((bottomAnchor - totalH) / 2f).coerceAtLeast(90f)
+                else -> (bottomAnchor - totalH).coerceAtLeast(90f)
+            }
+
+            lines.forEachIndexed { idx, line ->
+                val measuredW = fillPaint.measureText(line)
+                val x = (outW - measuredW) / 2f
+                val fm = fillPaint.fontMetrics
+                val topY = startY + idx * lineHeight
+                val baselineY = topY + (lineHeight - (fm.descent - fm.ascent)) / 2f - fm.ascent
+
+                val isGoldLine = idx == 0
+                val topColor = if (isGoldLine) Color.parseColor("#FFFFF04A") else Color.parseColor("#FF7CF8FF")
+                val botColor = if (isGoldLine) Color.parseColor("#FFFFA800") else Color.parseColor("#FF00B8FF")
+                val glowColor = if (isGoldLine) Color.argb(210, 255, 175, 0) else Color.argb(210, 0, 210, 255)
+
+                // Soft glowing outer aura
+                glowPaint.color = glowColor
+                glowPaint.setShadowLayer(28f, 0f, 0f, glowColor)
+                canvas.drawText(line, x, baselineY, glowPaint)
+
+                // Strong black outline
+                canvas.drawText(line, x, baselineY, strokePaint)
+
+                // Vibrant vertical gradient fill (gold or cyan)
+                fillPaint.shader = LinearGradient(
+                    x, baselineY + fm.ascent, x, baselineY + fm.descent,
+                    intArrayOf(topColor, botColor),
+                    floatArrayOf(0.15f, 0.90f),
+                    Shader.TileMode.CLAMP,
+                )
+                fillPaint.setShadowLayer(12f, 0f, 5f, Color.argb(230, 0, 0, 0))
+                canvas.drawText(line, x, baselineY, fillPaint)
+            }
+        }
+
+        // Secondary bottom hook pill (subtle dark-navy glass strip with glowing cyan/gold text)
+        val cleanHook = bottomHookText.trim()
+        if (cleanHook.isNotEmpty()) {
+            val hookPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = myanmarTypeface
+                isFakeBoldText = true
+                textSize = 40f
+                color = Color.parseColor("#FFE8FAFF")
+            }
+            val maxHookW = outW * 0.86f
+            val measured = hookPaint.measureText(cleanHook).coerceAtLeast(1f)
+            if (measured > maxHookW) {
+                hookPaint.textSize = (40f * (maxHookW / measured)).coerceAtLeast(24f)
+            }
+            val finalW = hookPaint.measureText(cleanHook)
+            val fm = hookPaint.fontMetrics
+            val boxH = (fm.descent - fm.ascent) + 22f
+            val boxBottom = outH - 22f
+            val boxTop = boxBottom - boxH
+            val boxRect = RectF(
+                (outW / 2f - finalW / 2f - 36f).coerceAtLeast(36f),
+                boxTop,
+                (outW / 2f + finalW / 2f + 36f).coerceAtMost(outW - 36f),
+                boxBottom,
+            )
+            val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    boxRect.left, boxRect.top, boxRect.right, boxRect.bottom,
+                    intArrayOf(Color.argb(210, 4, 24, 52), Color.argb(210, 12, 18, 42)),
+                    null,
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            val pillBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2.5f
+                color = Color.argb(210, 0, 224, 255)
+            }
+            canvas.drawRoundRect(boxRect, 18f, 18f, pillBg)
+            canvas.drawRoundRect(boxRect, 18f, 18f, pillBorder)
+            val hookStroke = TextPaint(hookPaint).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 8f
+                color = Color.BLACK
+                strokeJoin = Paint.Join.ROUND
+            }
+            val baseY = boxTop + (boxH - (fm.descent - fm.ascent)) / 2f - fm.ascent
+            val xDraw = outW / 2f - finalW / 2f
+            canvas.drawText(cleanHook, xDraw, baseY, hookStroke)
+            canvas.drawText(cleanHook, xDraw, baseY, hookPaint)
+        }
+    }
+
+    private fun drawGlowingSystemRing(canvas: Canvas, outW: Int, outH: Int) {
+        val cx = outW / 2f
+        val cy = outH * 0.44f
+        val rOuter = outH * 0.41f
+        val rInner = outH * 0.34f
+
+        val outerGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 7f
+            color = Color.argb(120, 0, 225, 255)
+            setShadowLayer(24f, 0f, 0f, Color.argb(180, 0, 200, 255))
+        }
+        canvas.drawArc(
+            RectF(cx - rOuter, cy - rOuter, cx + rOuter, cy + rOuter),
+            -60f, 115f, false, outerGlow,
+        )
+        canvas.drawArc(
+            RectF(cx - rOuter, cy - rOuter, cx + rOuter, cy + rOuter),
+            125f, 115f, false, outerGlow,
+        )
+
+        val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = Color.argb(145, 130, 245, 255)
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(22f, 14f), 0f)
+        }
+        canvas.drawCircle(cx, cy, rInner, dashPaint)
+
+        val goldArc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3.5f
+            color = Color.argb(135, 255, 214, 70)
+        }
+        canvas.drawArc(
+            RectF(cx - rOuter * 1.05f, cy - rOuter * 1.05f, cx + rOuter * 1.05f, cy + rOuter * 1.05f),
+            195f, 45f, false, goldArc,
+        )
+        canvas.drawArc(
+            RectF(cx - rOuter * 1.05f, cy - rOuter * 1.05f, cx + rOuter * 1.05f, cy + rOuter * 1.05f),
+            -45f, 45f, false, goldArc,
+        )
+    }
+
+    private fun drawHolographicPanel(
+        canvas: Canvas,
+        rect: RectF,
+        headerTitle: String,
+        lines: List<String>,
+        accentColor: Int,
+        bgTopColor: Int,
+        bgBottomColor: Int,
+        myanmarTypeface: Typeface,
+    ) {
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                rect.left, rect.top, rect.right, rect.bottom,
+                intArrayOf(bgTopColor, bgBottomColor),
+                null,
+                Shader.TileMode.CLAMP,
+            )
+            setShadowLayer(18f, 0f, 0f, Color.argb(130, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)))
+        }
+        canvas.drawRoundRect(rect, 16f, 16f, bgPaint)
+
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+            color = Color.argb(215, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+        }
+        canvas.drawRoundRect(rect, 16f, 16f, borderPaint)
+
+        // Header bar
+        val headerH = 44f
+        val headerRect = RectF(rect.left + 2f, rect.top + 2f, rect.right - 2f, rect.top + headerH)
+        val headerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(65, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+        }
+        canvas.drawRoundRect(headerRect, 14f, 14f, headerBg)
+
+        val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor
+            strokeWidth = 2f
+        }
+        canvas.drawLine(rect.left + 12f, rect.top + headerH, rect.right - 12f, rect.top + headerH, dividerPaint)
+
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor
+            textSize = 22f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            letterSpacing = 0.08f
+        }
+        canvas.drawText(headerTitle, rect.left + 18f, rect.top + 30f, headerPaint)
+
+        // Corner accent ticks
+        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor
+            strokeWidth = 4.5f
+            strokeCap = Paint.Cap.ROUND
+        }
+        val tickLen = 22f
+        canvas.drawLine(rect.left, rect.top + tickLen, rect.left, rect.top, tickPaint)
+        canvas.drawLine(rect.left, rect.top, rect.left + tickLen, rect.top, tickPaint)
+        canvas.drawLine(rect.right - tickLen, rect.bottom, rect.right, rect.bottom, tickPaint)
+        canvas.drawLine(rect.right, rect.bottom - tickLen, rect.right, rect.bottom, tickPaint)
+
+        // Item lines rendered with StaticLayout so Burmese Unicode & English mix crisply
+        val contentW = (rect.width() - 32f).toInt().coerceAtLeast(80)
+        val itemPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFF0FAFF")
+            typeface = myanmarTypeface
+            textSize = 21f
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        }
+        var cursorY = rect.top + headerH + 14f
+        val maxY = rect.bottom - 12f
+        for (rawLine in lines) {
+            val clean = rawLine.trim()
+            if (clean.isEmpty()) continue
+            val bullet = "▸ $clean"
+            val layout = StaticLayout.Builder
+                .obtain(bullet, 0, bullet.length, itemPaint, contentW)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(2f, 1.04f)
+                .setMaxLines(2)
+                .build()
+            if (cursorY + layout.height > maxY) break
+            canvas.save()
+            canvas.translate(rect.left + 16f, cursorY)
+            layout.draw(canvas)
+            canvas.restore()
+            cursorY += layout.height + 10f
+        }
     }
 
     private fun drawEpicDonghuaPoster(

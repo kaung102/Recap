@@ -5,8 +5,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -1346,24 +1349,192 @@ object FastVideoTools {
         return bitmap
     }
 
+    const val DEFAULT_HOOK_CTA_TEXT = "အပြည့်အစုံ ကြည့်ရန် Channel ပေါ်နှိပ်ပါ"
+    const val SHORTS_SAFE_MAX_DURATION_MS = 175_000L // 2:55 — safely under YouTube Shorts 3:00 hard limit
+
+    private fun drawHookCtaBitmap(
+        text: String,
+        typeface: Typeface,
+        canvasWidth: Int,
+        canvasHeight: Int,
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.TRANSPARENT)
+
+        val safeText = text.trim().ifBlank { DEFAULT_HOOK_CTA_TEXT }
+        val fontPx = (canvasHeight * 0.138f).coerceIn(28f, 58f)
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = fontPx
+            this.typeface = typeface
+            isFakeBoldText = true
+            setShadowLayer(6f, 0f, 3f, Color.argb(235, 0, 0, 0))
+        }
+
+        val maxTextWidth = (canvasWidth * 0.78f).toInt().coerceAtLeast(160)
+        val staticLayout = StaticLayout.Builder
+            .obtain(safeText, 0, safeText.length, textPaint, maxTextWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setLineSpacing(10f, 1.24f)
+            .setIncludePad(true)
+            .setMaxLines(3)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+
+        var maxLineWidth = 0f
+        for (i in 0 until staticLayout.lineCount) {
+            maxLineWidth = maxOf(maxLineWidth, staticLayout.getLineWidth(i))
+        }
+
+        val padX = (canvasWidth * 0.052f).coerceIn(32f, 60f)
+        val padY = (canvasHeight * 0.085f).coerceIn(22f, 38f)
+        val badgeGap = (canvasHeight * 0.05f).coerceIn(14f, 24f)
+        val badgeHeight = (canvasHeight * 0.125f).coerceIn(34f, 52f)
+
+        val cardW = (maxLineWidth + padX * 2f).coerceAtMost(canvasWidth * 0.92f)
+        val cardH = (staticLayout.height + padY * 2f + badgeHeight + badgeGap).coerceAtMost(canvasHeight * 0.88f)
+        val cardLeft = (canvasWidth - cardW) / 2f
+        val cardTop = (canvasHeight - cardH) / 2f
+        val cardRect = RectF(cardLeft, cardTop, cardLeft + cardW, cardTop + cardH)
+        val radius = (cardH * 0.20f).coerceIn(20f, 38f)
+
+        // Subtle outer glow shadow halo
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(120, 0, 0, 0)
+            setShadowLayer(24f, 0f, 8f, Color.argb(190, 239, 68, 68))
+        }
+        canvas.drawRoundRect(cardRect, radius, radius, glowPaint)
+
+        // Deep obsidian-ember vertical gradient card fill
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                cardLeft,
+                cardTop,
+                cardLeft + cardW,
+                cardTop + cardH,
+                intArrayOf(
+                    Color.argb(240, 32, 16, 22),
+                    Color.argb(242, 16, 14, 20),
+                    Color.argb(240, 28, 16, 18),
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRoundRect(cardRect, radius, radius, bgPaint)
+
+        // Crisp glowing ember-gold gradient border
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 4.5f
+            shader = LinearGradient(
+                cardLeft,
+                cardTop,
+                cardLeft + cardW,
+                cardTop + cardH,
+                intArrayOf(
+                    Color.argb(245, 255, 102, 71),
+                    Color.argb(245, 255, 209, 102),
+                    Color.argb(245, 239, 68, 68),
+                ),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRoundRect(cardRect, radius, radius, borderPaint)
+
+        // Pill badge: [drawn play triangle] FULL RECAP
+        val badgeText = "FULL RECAP"
+        val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(255, 255, 218, 107)
+            textSize = (badgeHeight * 0.50f).coerceIn(16f, 26f)
+            this.typeface = typeface
+            isFakeBoldText = true
+            letterSpacing = 0.08f
+        }
+        val badgeTextW = badgeTextPaint.measureText(badgeText)
+        val triSize = badgeTextPaint.textSize * 0.78f
+        val iconGap = 12f
+        val pillPadH = 22f
+        val pillW = pillPadH * 2f + triSize + iconGap + badgeTextW
+        val pillLeft = (canvasWidth - pillW) / 2f
+        val pillTop = cardTop + padY
+        val pillRect = RectF(pillLeft, pillTop, pillLeft + pillW, pillTop + badgeHeight)
+        val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(215, 220, 53, 47)
+        }
+        canvas.drawRoundRect(pillRect, badgeHeight / 2f, badgeHeight / 2f, pillBg)
+
+        // Draw crisp vector play triangle inside the pill
+        val triLeft = pillLeft + pillPadH
+        val triCenterY = pillTop + badgeHeight / 2f
+        val triPath = Path().apply {
+            moveTo(triLeft, triCenterY - triSize * 0.52f)
+            lineTo(triLeft + triSize * 0.92f, triCenterY)
+            lineTo(triLeft, triCenterY + triSize * 0.52f)
+            close()
+        }
+        val triPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        canvas.drawPath(triPath, triPaint)
+
+        val fm = badgeTextPaint.fontMetrics
+        val badgeBaseline = triCenterY - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(badgeText, triLeft + triSize + iconGap, badgeBaseline, badgeTextPaint)
+
+        // Main Burmese CTA copy
+        canvas.save()
+        canvas.translate((canvasWidth - maxTextWidth) / 2f, pillTop + badgeHeight + badgeGap)
+        staticLayout.draw(canvas)
+        canvas.restore()
+
+        return bitmap
+    }
+
     /**
      * Hook Trailer Mode: cuts each `(startMs, endMs)` clip from [sourceUri] into a temporary
      * MP4 using fast stream-copy `remuxSegment`, then concatenates them straight into
-     * `Movies/RecapStudio` via [combineVideos] (native C FFmpeg / MediaMuxer stream-copy).
+     * `Movies/RecapStudio` via [combineVideos] (or burns an animated ending CTA card
+     * over the final [endingCtaDurationSec] seconds in a single Media3 pass).
+     * When [shortsSafeCap] is true, the combined trailer is guaranteed <= 2:55 so YouTube
+     * always classifies it as a Short and enables Related Video linking.
      */
     suspend fun buildHookTrailer(
         context: Context,
         sourceUri: Uri,
         outputTitle: String,
         rangesMs: List<Pair<Long, Long>>,
+        endingCtaText: String = "",
+        endingCtaDurationSec: Int = 3,
+        shortsSafeCap: Boolean = false,
         onProgress: (MediaTransferProgress) -> Unit,
     ): CombineOutputResult = withContext(Dispatchers.IO) {
         if (rangesMs.isEmpty()) error("Select at least 1 hook clip.")
+        val clampedRanges = if (shortsSafeCap) {
+            var remaining = SHORTS_SAFE_MAX_DURATION_MS
+            buildList {
+                for ((s, e) in rangesMs) {
+                    if (remaining <= 1_000L) break
+                    val safeS = s.coerceAtLeast(0L)
+                    val safeE = e.coerceAtLeast(safeS + 1_000L)
+                    val dur = (safeE - safeS).coerceAtMost(remaining)
+                    add(safeS to (safeS + dur))
+                    remaining -= dur
+                }
+            }.ifEmpty { rangesMs }
+        } else {
+            rangesMs
+        }
         val tmpDir = File(context.cacheDir, "hook_trailer_${System.currentTimeMillis()}").apply { mkdirs() }
         val cutClips = mutableListOf<VideoProbeResult>()
         val startWallMs = System.currentTimeMillis()
+        val hasEndingCta = endingCtaText.isNotBlank() && endingCtaDurationSec > 0
+        val cutShare = if (hasEndingCta) 55f else 65f
         try {
-            rangesMs.forEachIndexed { idx, (startMs, endMs) ->
+            clampedRanges.forEachIndexed { idx, (startMs, endMs) ->
                 currentCoroutineContext().ensureActive()
                 val safeStart = startMs.coerceAtLeast(0L)
                 val safeEnd = endMs.coerceAtLeast(safeStart + 1000L)
@@ -1377,14 +1548,14 @@ object FastVideoTools {
                     outFile = partFile,
                     outFd = null,
                     onPartProgress = { partFrac, _ ->
-                        val overallPct = (((idx + partFrac) / rangesMs.size.toFloat()) * 65f).toInt().coerceIn(0, 65)
+                        val overallPct = (((idx + partFrac) / clampedRanges.size.toFloat()) * cutShare).toInt().coerceIn(0, cutShare.toInt())
                         onProgress(
                             MediaTransferProgress(
                                 percent = overallPct,
                                 elapsedMs = System.currentTimeMillis() - startWallMs,
                                 activeIndex = idx + 1,
-                                totalItems = rangesMs.size,
-                                activeLabel = "Cutting clip ${idx + 1}/${rangesMs.size}",
+                                totalItems = clampedRanges.size,
+                                activeLabel = "Cutting clip ${idx + 1}/${clampedRanges.size}",
                                 itemProgressFraction = partFrac,
                                 phase = "cut",
                             )
@@ -1392,17 +1563,30 @@ object FastVideoTools {
                     },
                 )
                 if (bytes > 512L && partFile.exists() && partFile.length() > 512L) {
-                    val durMs = (safeEnd - safeStart).coerceAtLeast(1000L)
+                    val retriever = MediaMetadataRetriever()
+                    var actualDurMs = (safeEnd - safeStart).coerceAtLeast(1000L)
+                    var clipHasAudio = true
+                    try {
+                        retriever.setDataSource(partFile.absolutePath)
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let { d ->
+                            if (d > 200L) actualDurMs = d
+                        }
+                        val metaAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                        clipHasAudio = metaAudio == "yes" || metaAudio == "true"
+                    } catch (_: Exception) {
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
                     cutClips.add(
                         VideoProbeResult(
                             uri = Uri.fromFile(partFile),
                             displayName = partFile.name,
                             extension = "mp4",
-                            durationMs = durMs,
+                            durationMs = actualDurMs,
                             width = 0,
                             height = 0,
                             fileSizeBytes = partFile.length(),
-                            hasAudio = true,
+                            hasAudio = clipHasAudio,
                             previewThumbnail = null,
                         )
                     )
@@ -1411,19 +1595,197 @@ object FastVideoTools {
             if (cutClips.isEmpty()) {
                 error("Could not extract any hook clips from the selected video.")
             }
+
+            val cleanTitle = outputTitle
+                .replace(Regex("[^a-zA-Z0-9_\\-\\u1000-\\u109F ]"), "_")
+                .trim()
+                .ifBlank { "Hook_Trailer_${System.currentTimeMillis() % 10000}" }
+            val totalCutMs = cutClips.sumOf { it.durationMs.coerceAtLeast(0L) }
+            data class CappedClip(
+                val clip: VideoProbeResult,
+                val priorMs: Long,
+                val effectiveDurMs: Long,
+                val trimEndMs: Long?,
+            )
+            val cappedClips: List<CappedClip> = buildList {
+                var runningMs = 0L
+                for (clip in cutClips) {
+                    val clipDur = clip.durationMs.coerceAtLeast(0L)
+                    if (shortsSafeCap && runningMs >= SHORTS_SAFE_MAX_DURATION_MS) break
+                    if (shortsSafeCap && runningMs + clipDur > SHORTS_SAFE_MAX_DURATION_MS) {
+                        val trimMs = (SHORTS_SAFE_MAX_DURATION_MS - runningMs).coerceAtLeast(1_000L)
+                        add(CappedClip(clip = clip, priorMs = runningMs, effectiveDurMs = trimMs, trimEndMs = trimMs))
+                        runningMs += trimMs
+                        break
+                    }
+                    add(CappedClip(clip = clip, priorMs = runningMs, effectiveDurMs = clipDur, trimEndMs = null))
+                    runningMs += clipDur
+                }
+            }.ifEmpty {
+                listOf(CappedClip(cutClips.first(), 0L, cutClips.first().durationMs.coerceAtLeast(1_000L), if (shortsSafeCap) SHORTS_SAFE_MAX_DURATION_MS else null))
+            }
+            val effectiveTotalMs = cappedClips.sumOf { it.effectiveDurMs }
+            val needsShortsTrimPass = shortsSafeCap && (cappedClips.size < cutClips.size || cappedClips.any { it.trimEndMs != null })
+
+            // Optional Ending CTA Banner (or strict Shorts Safe trim pass) in a single Media3 pass
+            if (hasEndingCta || needsShortsTrimPass) {
+                val anyAudio = cappedClips.any { it.clip.hasAudio }
+                val ctaBitmap: Bitmap?
+                val emptyBitmap: Bitmap?
+                val ctaBaseScale: Float
+                val blankOverlaySettings: StaticOverlaySettings?
+                val ctaStartGlobalMs: Long
+
+                if (hasEndingCta) {
+                    val ctaMsClamped = (endingCtaDurationSec.coerceIn(2, 6) * 1000L).coerceAtMost(effectiveTotalMs)
+                    ctaStartGlobalMs = (effectiveTotalMs - ctaMsClamped).coerceAtLeast(0L)
+                    val ctaTypeface = MyanmarSubtitleFont.NOTO_SANS.resolveTypeface(context)
+                    emptyBitmap = Bitmap.createBitmap(SUBTITLE_CANVAS_WIDTH, SUBTITLE_CANVAS_HEIGHT, Bitmap.Config.ARGB_8888)
+                    ctaBitmap = drawHookCtaBitmap(
+                        text = endingCtaText,
+                        typeface = ctaTypeface,
+                        canvasWidth = SUBTITLE_CANVAS_WIDTH,
+                        canvasHeight = SUBTITLE_CANVAS_HEIGHT,
+                    )
+                    val firstClipPath = cappedClips.first().clip.uri.path
+                    val outputWidth = if (firstClipPath != null) {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(firstClipPath)
+                            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                            if (rot == 90 || rot == 270) rawH else rawW
+                        } catch (_: Exception) {
+                            SUBTITLE_CANVAS_WIDTH
+                        } finally {
+                            runCatching { retriever.release() }
+                        }
+                    } else SUBTITLE_CANVAS_WIDTH
+
+                    ctaBaseScale = SubtitleOverlayHelper.computeScaleFactor(
+                        outputVideoWidth = outputWidth,
+                        canvasWidth = SUBTITLE_CANVAS_WIDTH,
+                    )
+                    blankOverlaySettings = StaticOverlaySettings.Builder()
+                        .setOverlayFrameAnchor(0f, 0f)
+                        .setBackgroundFrameAnchor(0f, -0.35f)
+                        .setScale(ctaBaseScale, ctaBaseScale)
+                        .setAlphaScale(0f)
+                        .build()
+                } else {
+                    ctaBitmap = null
+                    emptyBitmap = null
+                    ctaBaseScale = 1f
+                    blankOverlaySettings = null
+                    ctaStartGlobalMs = Long.MAX_VALUE
+                }
+
+                val editedItems = cappedClips.map { entry ->
+                    val clipEndMs = entry.priorMs + entry.effectiveDurMs
+                    val mediaItem = if (entry.trimEndMs != null) {
+                        MediaItem.Builder()
+                            .setUri(entry.clip.uri)
+                            .setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setEndPositionMs(entry.trimEndMs)
+                                    .build()
+                            )
+                            .build()
+                    } else {
+                        MediaItem.fromUri(entry.clip.uri)
+                    }
+                    val builder = EditedMediaItem.Builder(mediaItem)
+                        .setRemoveAudio(!entry.clip.hasAudio)
+                    if (ctaBitmap != null && emptyBitmap != null && blankOverlaySettings != null) {
+                        val itemNeedsCta = clipEndMs > ctaStartGlobalMs
+                        if (itemNeedsCta) {
+                            val itemPriorMs = entry.priorMs
+                            val localStartUs = (ctaStartGlobalMs - itemPriorMs).coerceAtLeast(0L) * 1000L
+                            val itemOverlay = object : BitmapOverlay() {
+                                override fun getBitmap(presentationTimeUs: Long): Bitmap =
+                                    if (presentationTimeUs >= localStartUs) ctaBitmap else emptyBitmap
+
+                                override fun getOverlaySettings(presentationTimeUs: Long): StaticOverlaySettings {
+                                    if (presentationTimeUs < localStartUs) return blankOverlaySettings
+                                    // Global elapsed time prevents the fade-in from restarting across clip boundaries.
+                                    val globalElapsedUs = ((itemPriorMs * 1000L) + presentationTimeUs - (ctaStartGlobalMs * 1000L)).coerceAtLeast(0L)
+                                    val fadeFrac = (globalElapsedUs.toFloat() / 450_000f).coerceIn(0f, 1f)
+                                    val eased = 1f - (1f - fadeFrac) * (1f - fadeFrac)
+                                    val yAnchor = -0.46f + 0.12f * eased
+                                    val s = ctaBaseScale * (0.92f + 0.08f * eased)
+                                    return StaticOverlaySettings.Builder()
+                                        .setOverlayFrameAnchor(0f, 0f)
+                                        .setBackgroundFrameAnchor(0f, yAnchor)
+                                        .setScale(s, s)
+                                        .setAlphaScale(eased)
+                                        .build()
+                                }
+                            }
+                            builder.setEffects(Effects(emptyList(), listOf(OverlayEffect(listOf(itemOverlay)))))
+                        } else {
+                            val blankOverlay = object : BitmapOverlay() {
+                                override fun getBitmap(presentationTimeUs: Long): Bitmap = emptyBitmap
+                                override fun getOverlaySettings(presentationTimeUs: Long) = blankOverlaySettings
+                            }
+                            builder.setEffects(Effects(emptyList(), listOf(OverlayEffect(listOf(blankOverlay)))))
+                        }
+                    }
+                    builder.build()
+                }
+
+                val sequence = if (anyAudio) {
+                    EditedMediaItemSequence.withAudioAndVideoFrom(editedItems)
+                } else {
+                    EditedMediaItemSequence.withVideoFrom(editedItems)
+                }
+                val composition = Composition.Builder(sequence).build()
+                val outFile = File(tmpDir, "hook_cta_final.mp4")
+                try {
+                    runTransformerExport(context, composition, outFile) { pct ->
+                        val scaledPct = cutShare.toInt() + ((pct / 100f) * (99f - cutShare)).toInt().coerceIn(0, (99f - cutShare).toInt())
+                        onProgress(
+                            MediaTransferProgress(
+                                percent = scaledPct,
+                                elapsedMs = System.currentTimeMillis() - startWallMs,
+                                activeIndex = cappedClips.size,
+                                totalItems = cappedClips.size,
+                                activeLabel = if (hasEndingCta) "Adding ending text ($pct%)" else "Trimming Shorts Safe ($pct%)",
+                                itemProgressFraction = (pct / 100f).coerceIn(0f, 1f),
+                                phase = "combine",
+                            )
+                        )
+                    }
+                } finally {
+                    emptyBitmap?.recycle()
+                    ctaBitmap?.recycle()
+                }
+                if (!outFile.exists() || outFile.length() == 0L) {
+                    error("Failed rendering Hook Trailer.")
+                }
+                val savedUri = VideoMetadataHelper.saveVideoToGallery(context, outFile, cleanTitle)
+                val fileName = if (cleanTitle.endsWith(".mp4", ignoreCase = true)) cleanTitle else "$cleanTitle.mp4"
+                return@withContext CombineOutputResult(
+                    uri = savedUri,
+                    fileName = fileName,
+                    clipCount = cappedClips.size,
+                    totalDurationMs = effectiveTotalMs,
+                    sizeBytes = outFile.length(),
+                    tookSeconds = ((System.currentTimeMillis() - startWallMs) / 1000L).coerceAtLeast(1L),
+                    thumbnail = null,
+                    usedStreamCopy = false,
+                )
+            }
+
             if (cutClips.size == 1) {
                 val singleFile = File(cutClips.first().uri.path ?: error("Invalid clip path"))
-                val cleanTitle = outputTitle
-                    .replace(Regex("[^a-zA-Z0-9_\\-\\u1000-\\u109F ]"), "_")
-                    .trim()
-                    .ifBlank { "Hook_Trailer_${System.currentTimeMillis() % 10000}" }
                 val savedUri = VideoMetadataHelper.saveVideoToGallery(context, singleFile, cleanTitle)
                 val fileName = if (cleanTitle.endsWith(".mp4", ignoreCase = true)) cleanTitle else "$cleanTitle.mp4"
                 return@withContext CombineOutputResult(
                     uri = savedUri,
                     fileName = fileName,
                     clipCount = 1,
-                    totalDurationMs = cutClips.first().durationMs,
+                    totalDurationMs = totalCutMs,
                     sizeBytes = singleFile.length(),
                     tookSeconds = ((System.currentTimeMillis() - startWallMs) / 1000L).coerceAtLeast(1L),
                     thumbnail = null,

@@ -96,13 +96,14 @@ class ThumbnailAiParserTest {
         val prompt = GeminiThumbnailService.buildPosterGenerationPrompt(
             genre = ThumbnailGenre.MURIM,
             selectedTitle = "နဂါးဘုရင် ပြန်လည်နိုးထလာပြီ",
-            storySceneBrief = "A lone cultivator standing before a glowing ancient pagoda surrounded by golden qi dragons.",
+            storySceneBrief = "A lone cultivator standing before a glowing ancient pagoda surrounded by thunder clouds.",
+            storyContext = "Main hero fights an electric beast inside a rainy mountain cave.",
         )
 
         assertTrue(prompt.contains("DO NOT copy", ignoreCase = true))
         assertTrue(prompt.contains("glowing ancient pagoda"))
-        assertTrue(prompt.contains("RIGHT-CENTER", ignoreCase = true))
-        assertTrue(prompt.contains("UPPER-LEFT", ignoreCase = true))
+        assertTrue(prompt.contains("electric beast inside a rainy mountain cave"))
+        assertTrue(prompt.contains("NEVER invent random dragons", ignoreCase = true))
         assertTrue(prompt.contains("NO text", ignoreCase = true))
         assertTrue(prompt.contains("NO watermarks", ignoreCase = true))
         assertTrue(prompt.contains("NO subtitles", ignoreCase = true))
@@ -131,13 +132,14 @@ class ThumbnailAiParserTest {
     @Test
     fun `buildFluxPosterPrompt and buildPollinationsImageUrl produce valid 1280x720 no-logo URL`() {
         val fluxPrompt = GeminiThumbnailService.buildFluxPosterPrompt(
-            genre = ThumbnailGenre.MURIM,
-            storySceneBrief = "Young cultivator meditating with golden qi dragon aura in front of an ancient floating palace.",
+            genre = ThumbnailGenre.REVENGE,
+            storySceneBrief = "Young hero running through a dark rainy city street with sparks.",
         )
         assertTrue(fluxPrompt.length <= 640)
-        assertTrue(fluxPrompt.contains("golden qi dragon"))
+        assertTrue(fluxPrompt.contains("rainy city street"))
+        assertTrue(fluxPrompt.contains("no invented fantasy dragons", ignoreCase = true))
         assertTrue(fluxPrompt.contains("no text", ignoreCase = true))
-        assertTrue(fluxPrompt.contains("right-center", ignoreCase = true))
+        assertTrue(!fluxPrompt.contains("cherry blossoms", ignoreCase = true))
 
         val url = GeminiThumbnailService.buildPollinationsImageUrl(
             prompt = fluxPrompt,
@@ -151,5 +153,56 @@ class ThumbnailAiParserTest {
         assertTrue(url.contains("model=flux"))
         assertTrue(!url.substringAfter("/prompt/").substringBefore("?").contains("+"))
     }
-}
 
+    @Test
+    fun `parseVideoAnalysisResponse clamps bestFrameIndices and parses panels and headline`() {
+        val raw = """
+            ```json
+            {
+              "bestFrameIndices": [2, 99, 0, 2],
+              "protagonistAppearance": "Young male cultivator in black silver gold robe with dark hair",
+              "storySummary": "Protagonist unlocks ancient cultivation system during sect trial.",
+              "excitingScenes": ["System awakening", "Sword clash"],
+              "leftStatusPanel": ["Level: Core", "Skill: Thunder"],
+              "rightRewardPanel": ["+5000 Qi", "Rank S Sword"],
+              "headline": "စနစ်နိုးထပြီး ဂိုဏ်းတစ်ခုလုံးကို အံ့သြစေခဲ့သူ",
+              "bottomHook": "တစ်ညတည်းနဲ့ အဆင့်တက်သွားပြီ!",
+              "titles": ["ခေါင်းစဉ် ၁", "ခေါင်းစဉ် ၂"]
+            }
+            ```
+        """.trimIndent()
+        val parsed = GeminiThumbnailService.parseVideoAnalysisResponse(raw, frameCount = 8)
+        assertEquals(listOf(2, 0), parsed.bestFrameIndices)
+        assertTrue(parsed.protagonistAppearance.contains("black silver gold"))
+        assertEquals(2, parsed.leftStatusPanel.size)
+        assertEquals(2, parsed.rightRewardPanel.size)
+        assertEquals("စနစ်နိုးထပြီး ဂိုဏ်းတစ်ခုလုံးကို အံ့သြစေခဲ့သူ", parsed.headline)
+        assertEquals(3, parsed.titles.size)
+    }
+
+    @Test
+    fun `buildDonghuaSystemPosterPrompt includes protagonist, system ring, and no-text rules`() {
+        val prompt = GeminiThumbnailService.buildDonghuaSystemPosterPrompt(
+            selectedTitle = "စနစ်နိုးထသူ",
+            storySceneBrief = "Cultivator standing before glowing mountains",
+            storyContext = "Unlocking the cultivation system",
+            protagonistDescription = "Sharp-eyed male hero with long dark hair",
+        )
+        assertTrue(prompt.contains("1536x864"))
+        assertTrue(prompt.contains("DO NOT copy", ignoreCase = true))
+        assertTrue(prompt.contains("Sharp-eyed male hero"))
+        assertTrue(prompt.contains("hand-reaching-toward-camera", ignoreCase = true))
+        assertTrue(prompt.contains("circular holographic system interface", ignoreCase = true))
+        assertTrue(prompt.contains("ABSOLUTELY NO text", ignoreCase = true))
+
+        val flux = GeminiThumbnailService.buildDonghuaSystemFluxPrompt(
+            storySceneBrief = "Cultivator glowing mountains",
+            protagonistDescription = "Long dark hair hero",
+        )
+        assertTrue(flux.length <= 640)
+        assertTrue(flux.contains("Long dark hair hero"))
+        assertTrue(flux.contains("no text", ignoreCase = true))
+        assertEquals(1536, com.example.media.ThumbnailPosterRenderer.SYSTEM_OUT_W)
+        assertEquals(864, com.example.media.ThumbnailPosterRenderer.SYSTEM_OUT_H)
+    }
+}

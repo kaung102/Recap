@@ -15,7 +15,7 @@ data class TimedSubtitleChunk(
  */
 object SubtitleChunker {
 
-    const val DEFAULT_SHORT_CHUNK_MAX_GRAPHEMES = 18
+    const val DEFAULT_SHORT_CHUNK_MAX_GRAPHEMES = 12
 
     private val MYANMAR_COMBINING_RANGES = listOf(
         0x102B..0x103E,
@@ -102,7 +102,7 @@ object SubtitleChunker {
         val normalized = text.replace(Regex("\\s+"), " ").trim()
         if (normalized.isEmpty()) return emptyList()
 
-        val safeMax = maxGraphemes.coerceIn(10, 48)
+        val safeMax = maxGraphemes.coerceIn(8, 48)
         val graphemes = splitGraphemes(normalized)
         if (graphemes.size <= safeMax) return listOf(normalized)
 
@@ -117,7 +117,7 @@ object SubtitleChunker {
             }
 
             val hardEnd = start + safeMax
-            val minBreak = start + (safeMax / 2).coerceAtLeast(6)
+            val minBreak = start + (safeMax / 2).coerceAtLeast(4)
             val breakIdx = findBestBreakIndex(graphemes, start, minBreak, hardEnd)
             val piece = graphemes.subList(start, breakIdx).joinToString("").trim()
             if (piece.isNotEmpty()) {

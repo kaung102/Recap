@@ -49,6 +49,16 @@ data class GlPartResult(
     val frameCount: Int,
 )
 
+data class SingleSessionRenderResult(
+    val outputFile: File,
+    val width: Int,
+    val height: Int,
+    val totalDurationUs: Long,
+    val partStartTimesUs: List<Long>,
+    val partEndTimesUs: List<Long>,
+    val totalFrameCount: Int,
+)
+
 data class SourceVideoSpecs(
     val displayWidth: Int,
     val displayHeight: Int,
@@ -82,8 +92,10 @@ data class PreparedTextOverlay(
 class GlPartRenderer(private val context: Context) {
 
     companion object {
-        private const val TIMEOUT_US = 10_000L
-        private const val MAX_IDLE_POLLS = 600
+        private const val TIMEOUT_US = 2_500L
+        private const val MAX_IDLE_POLLS = 800
+        private const val MAX_PART_DRAIN_POLLS = 180
+        private const val SEQUENTIAL_SKIP_WINDOW_US = 2_500_000L
         const val DEFAULT_IFRAME_INTERVAL_SEC = 1
 
         fun inspectSourceVideo(sourceFile: File): SourceVideoSpecs {
@@ -739,6 +751,485 @@ class GlPartRenderer(private val context: Context) {
             }
         }
     }
+
+    /**
+     * Fast single-session hardware GL pipeline: reuses ONE MediaCodec encoder, ONE EGL14
+     * context, ONE GlPartScene (shaders + logo/watermark/photo/text textures uploaded once),
+     * ONE MediaExtractor + decoder (with smart sequential decode / flush-on-jump), and ONE
+     * MediaMuxer writing directly to [outputVideoFile]. Eliminates N× codec/shader teardowns
+     * and the entire temp-part MP4 concatenation pass.
+     */
+    fun renderAllPartsSingleSession(
+        sourceFile: File,
+        sourceSpecs: SourceVideoSpecs,
+        outputDims: OutputDimensions,
+        timeline: List<RenderSegmentTimeline>,
+        settings: RenderSettings,
+        outputVideoFile: File,
+        cachedLogoBitmap: Bitmap? = null,
+        cachedWatermarkBitmap: Bitmap? = null,
+        preparedPhotos: List<PreparedPhotoOverlay> = emptyList(),
+        preparedTexts: List<PreparedTextOverlay> = emptyList(),
+        subtitleTypeface: Typeface = MyanmarSubtitleFont.byId(settings.burnIn.fontId).resolveTypeface(context),
+        isCancelled: AtomicBoolean = AtomicBoolean(false),
+        isPaused: AtomicBoolean = AtomicBoolean(false),
+        onPartProgress: (completedParts: Int, totalParts: Int) -> Unit = { _, _ -> },
+    ): SingleSessionRenderResult {
+        require(timeline.isNotEmpty()) { "Timeline is empty" }
+        outputVideoFile.parentFile?.mkdirs()
+        if (outputVideoFile.exists()) outputVideoFile.delete()
+
+        val burnIn = settings.burnIn
+        val overlay = settings.overlay
+        val look = settings.look
+        val targetFps = settings.targetFps.coerceIn(24, 60)
+        val frameStepUs = (1_000_000L / targetFps).coerceAtLeast(16_667L)
+
+        val codecInfo = HardwareCodecHelper.inspectDeviceEncoders()
+        val useHevc = settings.preferHevc && codecInfo.hevcEncoderName != null
+        val outMime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+
+        val encFormat = MediaFormat.createVideoFormat(outMime, outputDims.width, outputDims.height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, outputDims.bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, DEFAULT_IFRAME_INTERVAL_SEC)
+        }
+
+        val scales = RenderPipelineMath.computeViewportScales(
+            sourceWidth = sourceSpecs.displayWidth,
+            sourceHeight = sourceSpecs.displayHeight,
+            outputWidth = outputDims.width,
+            outputHeight = outputDims.height,
+            zoom = look.safeZoom,
+            videoSize = look.safeVideoSize,
+            fillMode = look.fillMode,
+        )
+        val drawBlurredBg = RenderPipelineMath.needsAspectFill(
+            sourceWidth = sourceSpecs.displayWidth,
+            sourceHeight = sourceSpecs.displayHeight,
+            outputWidth = outputDims.width,
+            outputHeight = outputDims.height,
+            zoom = look.safeZoom,
+            videoSize = look.safeVideoSize,
+            fillMode = look.fillMode,
+        )
+        val logoDims = cachedLogoBitmap?.takeIf { overlay.hasLegacyLogo }?.let { it.width to it.height }
+        val watermarkDims = cachedWatermarkBitmap?.takeIf { overlay.hasWatermark }?.let { it.width to it.height }
+
+        val encoder = MediaCodec.createEncoderByType(outMime)
+        var eglSurface: EglCodecSurface? = null
+        var textureSurface: GlOutputTextureSurface? = null
+        var glScene: GlPartScene? = null
+        var decoder: MediaCodec? = null
+        var extractor: MediaExtractor? = null
+        var muxer: MediaMuxer? = null
+
+        var muxerTrack = -1
+        var muxerStarted = false
+        var encoderDone = false
+        var idlePolls = 0
+        var totalFrameCount = 0
+        var lastOutputPtsUs = -1L
+        var globalPtsCursorUs = 0L
+        var lastDecodedSourceUs = -1L
+        var extractorAtEof = false
+        var lastStMatrix: FloatArray? = null
+
+        val partStartsUs = ArrayList<Long>(timeline.size)
+        val partEndsUs = ArrayList<Long>(timeline.size)
+        val decInfo = MediaCodec.BufferInfo()
+        val encInfo = MediaCodec.BufferInfo()
+
+        val drainEncoder = { endOfStream: Boolean ->
+            if (endOfStream) encoder.signalEndOfInputStream()
+            var done = false
+            while (!done) {
+                val outIdx = encoder.dequeueOutputBuffer(encInfo, if (endOfStream) TIMEOUT_US else 0L)
+                when {
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (!endOfStream) done = true
+                        else if (++idlePolls > MAX_IDLE_POLLS) done = true
+                    }
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            muxerTrack = muxer!!.addTrack(encoder.outputFormat)
+                            muxer!!.start()
+                            muxerStarted = true
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        idlePolls = 0
+                        val encodedBuf = encoder.getOutputBuffer(outIdx)
+                        if (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                            encInfo.size = 0
+                        }
+                        if (encInfo.size > 0 && muxerStarted && encodedBuf != null) {
+                            encodedBuf.position(encInfo.offset)
+                            encodedBuf.limit(encInfo.offset + encInfo.size)
+                            muxer!!.writeSampleData(muxerTrack, encodedBuf, encInfo)
+                        }
+                        encoder.releaseOutputBuffer(outIdx, false)
+                        if (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            encoderDone = true
+                            done = true
+                        }
+                    }
+                    else -> done = true
+                }
+            }
+        }
+
+        try {
+            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val inputSurface = encoder.createInputSurface()
+            encoder.start()
+
+            eglSurface = EglCodecSurface(inputSurface)
+            eglSurface.makeCurrent()
+
+            glScene = GlPartScene()
+            glScene.init()
+
+            val oesTexId = glScene.createOesTexture()
+            textureSurface = GlOutputTextureSurface(oesTexId)
+
+            // Upload shared static overlays ONCE for the entire video
+            glScene.uploadOverlays(
+                subtitleChunks = emptyList(),
+                logoBitmap = if (overlay.hasLegacyLogo) cachedLogoBitmap else null,
+                watermarkBitmap = if (overlay.hasWatermark) cachedWatermarkBitmap else null,
+                photoOverlays = preparedPhotos,
+                textOverlays = preparedTexts,
+            )
+
+            extractor = MediaExtractor().apply {
+                setDataSource(sourceFile.absolutePath)
+                selectTrack(sourceSpecs.videoTrackIndex)
+            }
+            decoder = MediaCodec.createDecoderByType(sourceSpecs.mimeType).apply {
+                configure(sourceSpecs.mediaFormat, textureSurface.surface, null, 0)
+                start()
+            }
+            muxer = MediaMuxer(outputVideoFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            val totalParts = timeline.size
+            for (partIndex in timeline.indices) {
+                if (isCancelled.get()) throw InterruptedException("Render cancelled")
+                while (isPaused.get() && !isCancelled.get()) Thread.sleep(150L)
+                if (isCancelled.get()) throw InterruptedException("Render cancelled")
+
+                onPartProgress(partIndex, totalParts)
+
+                val slot = timeline[partIndex]
+                val clipStartUs = (slot.videoStartMs * 1000L).coerceAtLeast(0L)
+                val clipEndUs = (slot.videoEndMs * 1000L).coerceAtLeast(clipStartUs + 300_000L)
+                val speedFactor = slot.speedFactor.coerceIn(0.35f, 3.0f)
+                val targetDurationMs = if (!slot.isOriginalGap && slot.segment.voiceAudioPath.isNotBlank()) {
+                    slot.audioDurationMs
+                } else {
+                    0L
+                }
+                val spokenDurationMs = if (!slot.isOriginalGap && slot.segment.voiceAudioPath.isNotBlank()) {
+                    slot.spokenDurationMs
+                } else {
+                    0L
+                }
+                val expectedVideoUs = (((clipEndUs - clipStartUs).toDouble()) / speedFactor.toDouble())
+                    .toLong().coerceAtLeast(300_000L)
+                val targetDurationUs = maxOf(expectedVideoUs, targetDurationMs * 1000L)
+                val partGlobalStartSec = globalPtsCursorUs / 1_000_000f
+                val flipPart = look.isFlippedForPart(partIndex)
+
+                // Swap only this part's subtitle textures, then recycle CPU bitmaps immediately
+                val chunkBitmaps = mutableListOf<Triple<Bitmap, Long, Long>>()
+                try {
+                    if (burnIn.enabled && slot.subtitleText.isNotBlank()) {
+                        val subtitleSpanUs = if (spokenDurationMs > 0L) {
+                            (spokenDurationMs * 1000L).coerceIn(150_000L, targetDurationUs)
+                        } else {
+                            targetDurationUs
+                        }
+                        val (topLine, bottomLine) = DualSubtitleHelper.split(slot.subtitleText)
+                        val timedChunks = SubtitleChunker.buildTimedChunks(
+                            text = bottomLine.ifBlank { slot.subtitleText },
+                            totalDurationUs = subtitleSpanUs,
+                            shortChunks = burnIn.shortChunks,
+                        )
+                        timedChunks.forEach { chunk ->
+                            val chunkText = if (topLine != null) "$topLine${DualSubtitleHelper.SEP}${chunk.text}" else chunk.text
+                            val bmp = renderSubtitleBitmap(
+                                text = chunkText,
+                                typeface = subtitleTypeface,
+                                burnIn = burnIn,
+                            )
+                            chunkBitmaps.add(Triple(bmp, chunk.startUs, chunk.endUs))
+                        }
+                    }
+                    glScene.replaceSubtitleChunks(chunkBitmaps)
+                } finally {
+                    chunkBitmaps.forEach { it.first.recycle() }
+                }
+
+                // Smart seek: keep decoding forward sequentially when next clip is close ahead!
+                val canContinueSequentially = partIndex > 0 &&
+                    !extractorAtEof &&
+                    lastDecodedSourceUs >= 0L &&
+                    clipStartUs >= lastDecodedSourceUs &&
+                    (clipStartUs - lastDecodedSourceUs) <= SEQUENTIAL_SKIP_WINDOW_US
+
+                if (!canContinueSequentially) {
+                    extractor.seekTo(clipStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    if (partIndex > 0) {
+                        decoder.flush()
+                    }
+                    extractorAtEof = false
+                }
+
+                var partInputStopped = false
+                var partFirstSrcPtsUs = -1L
+                var partFirstPtsUs = -1L
+                var partLastPtsUs = -1L
+                var partFrameCount = 0
+                var partDrainIdlePolls = 0
+
+                while (!isCancelled.get()) {
+                    while (isPaused.get() && !isCancelled.get()) Thread.sleep(150L)
+                    if (isCancelled.get()) throw InterruptedException("Render cancelled")
+
+                    if (!partInputStopped) {
+                        val sampleTimeUs = extractor.sampleTime
+                        if (sampleTimeUs < 0L) {
+                            extractorAtEof = true
+                            partInputStopped = true
+                        } else if (sampleTimeUs > clipEndUs) {
+                            partInputStopped = true
+                        } else {
+                            val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                            if (inIdx >= 0) {
+                                val inBuf = decoder.getInputBuffer(inIdx)
+                                val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
+                                if (sampleSize < 0) {
+                                    extractorAtEof = true
+                                    partInputStopped = true
+                                } else {
+                                    decoder.queueInputBuffer(inIdx, 0, sampleSize, sampleTimeUs, 0)
+                                    extractor.advance()
+                                }
+                            }
+                        }
+                    }
+
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
+                    var finishedPart = false
+                    when {
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (partInputStopped && ++partDrainIdlePolls >= MAX_PART_DRAIN_POLLS) {
+                                finishedPart = true
+                            }
+                        }
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
+                        outIdx >= 0 -> {
+                            partDrainIdlePolls = 0
+                            val ptsSrcUs = decInfo.presentationTimeUs
+                            if (decInfo.size > 0) {
+                                lastDecodedSourceUs = ptsSrcUs
+                            }
+                            val pastEnd = ptsSrcUs > clipEndUs && decInfo.size > 0
+                            val inRange = decInfo.size > 0 && ptsSrcUs in clipStartUs..clipEndUs
+                            decoder.releaseOutputBuffer(outIdx, inRange)
+
+                            if (inRange && textureSurface.awaitNewImage(timeoutMs = 2_000L)) {
+                                val stMatrix = textureSurface.getTransformMatrix()
+                                // Anchor each part's frame 0 directly to globalPtsCursorUs so there is
+                                // zero micro-gap between video, narration voice, and subtitle chunks.
+                                if (partFirstSrcPtsUs < 0L) {
+                                    partFirstSrcPtsUs = ptsSrcUs
+                                }
+                                val localRawPtsUs = ((ptsSrcUs - partFirstSrcPtsUs).coerceAtLeast(0L).toDouble() /
+                                    speedFactor.toDouble()).toLong()
+                                val candidatePtsUs = globalPtsCursorUs + localRawPtsUs
+                                val monotonicPtsUs = if (partFrameCount == 0 && lastOutputPtsUs < 0L) {
+                                    0L
+                                } else if (partFrameCount == 0) {
+                                    globalPtsCursorUs
+                                } else if (candidatePtsUs <= lastOutputPtsUs) {
+                                    lastOutputPtsUs + frameStepUs
+                                } else {
+                                    candidatePtsUs
+                                }
+                                if (partFirstPtsUs < 0L) partFirstPtsUs = monotonicPtsUs
+                                partLastPtsUs = monotonicPtsUs
+                                lastOutputPtsUs = monotonicPtsUs
+                                lastStMatrix = stMatrix.copyOf()
+
+                                val localTimeUs = (monotonicPtsUs - partFirstPtsUs).coerceAtLeast(0L)
+                                val globalTimeSec = monotonicPtsUs / 1_000_000f
+                                val motionScale = if (look.motionEffect) {
+                                    1.0f + 0.045f * (0.5f + 0.5f * sin(globalTimeSec * 0.9f).toFloat())
+                                } else {
+                                    1.0f
+                                }
+                                val animatedScales = GlViewportScales(
+                                    fgScaleX = scales.fgScaleX / motionScale,
+                                    fgScaleY = scales.fgScaleY / motionScale,
+                                    bgScaleX = scales.bgScaleX,
+                                    bgScaleY = scales.bgScaleY,
+                                )
+                                glScene.drawFrame(
+                                    stMatrix = stMatrix,
+                                    outputWidth = outputDims.width,
+                                    outputHeight = outputDims.height,
+                                    scales = animatedScales,
+                                    panOffsetX = -(look.safePanX / 100f) * 0.45f,
+                                    panOffsetY = (look.safePanY / 100f) * 0.45f,
+                                    drawBlurredBackground = drawBlurredBg,
+                                    blurStrength = look.safeBlur,
+                                    mirrorHorizontal = flipPart,
+                                    look = look,
+                                    burnIn = burnIn,
+                                    overlay = overlay,
+                                    localTimeUs = localTimeUs,
+                                    globalTimeSec = globalTimeSec,
+                                    logoDims = logoDims,
+                                    watermarkDims = watermarkDims,
+                                )
+                                eglSurface.setPresentationTime(monotonicPtsUs * 1000L)
+                                eglSurface.swapBuffers()
+                                partFrameCount++
+                                totalFrameCount++
+                            }
+
+                            if (pastEnd || (extractorAtEof && partInputStopped && partFrameCount > 0)) {
+                                finishedPart = true
+                            }
+                        }
+                    }
+
+                    drainEncoder(false)
+                    if (finishedPart) break
+                }
+
+                if (partFrameCount == 0) {
+                    val holdMatrix = lastStMatrix
+                        ?: error("Single-session renderer produced 0 frames for clip ${slot.videoStartMs}ms-${slot.videoEndMs}ms")
+                    val ptsUs = if (lastOutputPtsUs < 0L) 0L else globalPtsCursorUs
+                    partFirstPtsUs = ptsUs
+                    partLastPtsUs = ptsUs
+                    lastOutputPtsUs = ptsUs
+                    glScene.drawFrame(
+                        stMatrix = holdMatrix,
+                        outputWidth = outputDims.width,
+                        outputHeight = outputDims.height,
+                        scales = scales,
+                        panOffsetX = -(look.safePanX / 100f) * 0.45f,
+                        panOffsetY = (look.safePanY / 100f) * 0.45f,
+                        drawBlurredBackground = drawBlurredBg,
+                        blurStrength = look.safeBlur,
+                        mirrorHorizontal = flipPart,
+                        look = look,
+                        burnIn = burnIn,
+                        overlay = overlay,
+                        localTimeUs = 0L,
+                        globalTimeSec = ptsUs / 1_000_000f,
+                        logoDims = logoDims,
+                        watermarkDims = watermarkDims,
+                    )
+                    eglSurface.setPresentationTime(ptsUs * 1000L)
+                    eglSurface.swapBuffers()
+                    partFrameCount++
+                    totalFrameCount++
+                    drainEncoder(false)
+                }
+
+                // Hold the final decoded frame when narration audio extends past the video clip
+                val holdMatrix = lastStMatrix
+                if (targetDurationMs > 0L && holdMatrix != null && partLastPtsUs >= 0L) {
+                    val desiredPartEndPtsUs = partFirstPtsUs + targetDurationUs
+                    var holdPtsUs = partLastPtsUs + frameStepUs
+                    var heldCount = 0
+                    val maxHoldFrames = ((desiredPartEndPtsUs - partLastPtsUs) / frameStepUs)
+                        .toInt().coerceIn(0, targetFps * 25)
+                    while (holdPtsUs <= desiredPartEndPtsUs && heldCount < maxHoldFrames && !isCancelled.get()) {
+                        val globalTimeSec = holdPtsUs / 1_000_000f
+                        val motionScale = if (look.motionEffect) {
+                            1.0f + 0.045f * (0.5f + 0.5f * sin(globalTimeSec * 0.9f).toFloat())
+                        } else {
+                            1.0f
+                        }
+                        val animatedScales = GlViewportScales(
+                            fgScaleX = scales.fgScaleX / motionScale,
+                            fgScaleY = scales.fgScaleY / motionScale,
+                            bgScaleX = scales.bgScaleX,
+                            bgScaleY = scales.bgScaleY,
+                        )
+                        glScene.drawFrame(
+                            stMatrix = holdMatrix,
+                            outputWidth = outputDims.width,
+                            outputHeight = outputDims.height,
+                            scales = animatedScales,
+                            panOffsetX = -(look.safePanX / 100f) * 0.45f,
+                            panOffsetY = (look.safePanY / 100f) * 0.45f,
+                            drawBlurredBackground = drawBlurredBg,
+                            blurStrength = look.safeBlur,
+                            mirrorHorizontal = flipPart,
+                            look = look,
+                            burnIn = burnIn,
+                            overlay = overlay,
+                            localTimeUs = (holdPtsUs - globalPtsCursorUs).coerceAtLeast(0L),
+                            globalTimeSec = partGlobalStartSec + ((holdPtsUs - globalPtsCursorUs) / 1_000_000f),
+                            logoDims = logoDims,
+                            watermarkDims = watermarkDims,
+                        )
+                        eglSurface.setPresentationTime(holdPtsUs * 1000L)
+                        eglSurface.swapBuffers()
+                        partLastPtsUs = holdPtsUs
+                        lastOutputPtsUs = holdPtsUs
+                        holdPtsUs += frameStepUs
+                        partFrameCount++
+                        totalFrameCount++
+                        heldCount++
+                        if (heldCount % 4 == 0) drainEncoder(false)
+                    }
+                }
+
+                partStartsUs.add(partFirstPtsUs.coerceAtLeast(0L))
+                val partEndExclusiveUs = (partLastPtsUs + frameStepUs).coerceAtLeast(partFirstPtsUs + frameStepUs)
+                partEndsUs.add(partEndExclusiveUs)
+                globalPtsCursorUs = partEndExclusiveUs
+            }
+
+            onPartProgress(totalParts, totalParts)
+            drainEncoder(true)
+
+            if (!muxerStarted || totalFrameCount == 0) {
+                error("Single-session renderer produced 0 frames")
+            }
+
+            return SingleSessionRenderResult(
+                outputFile = outputVideoFile,
+                width = outputDims.width,
+                height = outputDims.height,
+                totalDurationUs = globalPtsCursorUs.coerceAtLeast(100_000L),
+                partStartTimesUs = partStartsUs,
+                partEndTimesUs = partEndsUs,
+                totalFrameCount = totalFrameCount,
+            )
+        } finally {
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { extractor?.release() }
+            runCatching { textureSurface?.release() }
+            runCatching { glScene?.release() }
+            runCatching { encoder.stop() }
+            runCatching { encoder.release() }
+            runCatching { eglSurface?.release() }
+            runCatching {
+                if (muxerStarted) muxer?.stop()
+                muxer?.release()
+            }
+        }
+    }
 }
 
 private class EglCodecSurface(private val surface: Surface) {
@@ -1127,6 +1618,25 @@ private class GlPartScene {
         }
     }
 
+    fun replaceSubtitleChunks(subtitleChunks: List<Triple<Bitmap, Long, Long>>) {
+        if (uploadedSubtitleChunks.isNotEmpty()) {
+            val oldIds = uploadedSubtitleChunks.mapNotNull { it.texId.takeIf { id -> id != 0 } }.toIntArray()
+            if (oldIds.isNotEmpty()) GLES20.glDeleteTextures(oldIds.size, oldIds, 0)
+            uploadedSubtitleChunks.clear()
+        }
+        subtitleChunks.forEach { (bmp, startUs, endUs) ->
+            uploadedSubtitleChunks.add(
+                UploadedSubtitleChunk(
+                    texId = uploadBitmapTexture(bmp),
+                    width = bmp.width,
+                    height = bmp.height,
+                    startUs = startUs,
+                    endUs = endUs,
+                )
+            )
+        }
+    }
+
     private fun uploadBitmapTexture(bitmap: Bitmap): Int {
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
@@ -1322,27 +1832,55 @@ private class GlPartScene {
             GLES20.glEnableVertexAttribArray(oTexLoc)
             GLES20.glVertexAttribPointer(oTexLoc, 2, GLES20.GL_FLOAT, false, 0, overlayTexCoords)
 
-            // Multi-photo overlays
-            uploadedPhotos.forEach { p ->
+            // Multi-photo / logo overlays (supports moving roaming motion, opacity, speed, and size)
+            val wmLogoMoving = overlay.watermark.logoMoving
+            val wmLogoOpacity = overlay.watermark.logoOpacity.coerceIn(0.15f, 1.0f)
+            val wmLogoSpeed = overlay.watermark.logoSpeed.coerceIn(0.05f, 1.0f)
+            val wmLogoSizeScale = overlay.watermark.logoSizeScale.coerceIn(0.4f, 2.0f)
+            uploadedPhotos.forEachIndexed { idx, p ->
+                val (cx, cy) = if (wmLogoMoving) {
+                    RenderPipelineMath.computeMovingWatermarkCenter(
+                        timeSec = globalTimeSec + 1.7f + idx * 0.9f,
+                        speed = wmLogoSpeed,
+                    )
+                } else {
+                    p.centerX to p.centerY
+                }
                 val rect = computeCenteredRect(
                     outputWidth = outputWidth,
                     outputHeight = outputHeight,
                     bitmapW = p.bitmapW,
                     bitmapH = p.bitmapH,
-                    centerX = p.centerX,
-                    centerY = p.centerY,
-                    widthFraction = p.sizeFraction.coerceIn(0.06f, 0.70f),
+                    centerX = cx,
+                    centerY = cy,
+                    widthFraction = (p.sizeFraction * wmLogoSizeScale).coerceIn(0.06f, 0.70f),
                 )
-                drawOverlayQuad(p.texId, rect, p.opacity.coerceIn(0f, 1f))
+                drawOverlayQuad(p.texId, rect, (p.opacity * wmLogoOpacity).coerceIn(0.0f, 1.0f))
             }
 
             // Legacy single logo fallback
             if (uploadedPhotos.isEmpty() && logoTexId != 0 && logoDims != null) {
-                val rect = computeCornerRect(
-                    outputWidth, outputHeight, logoDims.first, logoDims.second,
-                    overlay.logoScale.coerceIn(0.08f, 0.35f), overlay.logoCorner,
-                )
-                drawOverlayQuad(logoTexId, rect, overlay.logoAlpha.coerceIn(0.15f, 1f))
+                val rect = if (wmLogoMoving) {
+                    val (cx, cy) = RenderPipelineMath.computeMovingWatermarkCenter(
+                        timeSec = globalTimeSec + 1.7f,
+                        speed = wmLogoSpeed,
+                    )
+                    computeCenteredRect(
+                        outputWidth = outputWidth,
+                        outputHeight = outputHeight,
+                        bitmapW = logoDims.first,
+                        bitmapH = logoDims.second,
+                        centerX = cx,
+                        centerY = cy,
+                        widthFraction = (overlay.logoScale * wmLogoSizeScale).coerceIn(0.06f, 0.55f),
+                    )
+                } else {
+                    computeCornerRect(
+                        outputWidth, outputHeight, logoDims.first, logoDims.second,
+                        (overlay.logoScale * wmLogoSizeScale).coerceIn(0.06f, 0.55f), overlay.logoCorner,
+                    )
+                }
+                drawOverlayQuad(logoTexId, rect, (overlay.logoAlpha * wmLogoOpacity).coerceIn(0.15f, 1f))
             }
 
             // Multi-text overlays

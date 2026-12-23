@@ -82,6 +82,7 @@ import com.example.ui.components.ResultPosterCard
 import com.example.ui.components.SegmentedToggle
 import com.example.ui.components.SuggestedTitlesCard
 import com.example.ui.components.TopStudioBar
+import com.example.ui.components.VideoAnalysisSummaryCard
 import com.example.ui.components.YouTubeMetadataCard
 import com.example.ui.components.YouTubePreviewCard
 import com.example.ui.theme.CardSurface
@@ -105,6 +106,7 @@ fun ThumbnailMakerScreen(
     onAddImages: (List<Uri>) -> Unit,
     onAddCurrentFrame: () -> Unit,
     onAutoExtract4Frames: () -> Unit = {},
+    onSelectCandidateFrame: (Int) -> Unit = {},
     onRemoveRefAt: (Int) -> Unit,
     onSeekVideoFrame: (Long) -> Unit,
     onSelectGenre: (ThumbnailGenre) -> Unit,
@@ -112,6 +114,11 @@ fun ThumbnailMakerScreen(
     onSelectPosition: (ThumbnailTextPosition) -> Unit,
     onSelectTitle: (String) -> Unit,
     onUpdateBottomHook: (String) -> Unit = {},
+    onUpdateStorySummary: (String) -> Unit = {},
+    onUpdateStatusPanelText: (String) -> Unit = {},
+    onUpdateRewardPanelText: (String) -> Unit = {},
+    onToggleSystemPanels: (Boolean) -> Unit = {},
+    onToggleSystemHudRing: (Boolean) -> Unit = {},
     onRefreshLivePreview: (
         headline: String,
         bottomHookText: String,
@@ -123,6 +130,7 @@ fun ThumbnailMakerScreen(
         position: ThumbnailTextPosition,
         style: ThumbnailPosterStyle,
     ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onRunVideoWorkflow: () -> Unit = {},
     onGenerateAll: () -> Unit,
     onRegeneratePoster: () -> Unit,
     onUseOriginalFrame: () -> Unit = {},
@@ -170,7 +178,7 @@ fun ThumbnailMakerScreen(
     }
     val selectedAccent = accentColors[accentIndex]
 
-    // Auto-render live Epic Donghua brush-stroke + ornate gold banner preview
+    // Auto-render live Donghua System / Epic Donghua / Classic preview
     LaunchedEffect(
         uiState.generatedPosterBitmap,
         headline,
@@ -182,6 +190,10 @@ fun ThumbnailMakerScreen(
         sizeTier,
         uiState.textPosition,
         uiState.posterStyle,
+        uiState.statusPanelText,
+        uiState.rewardPanelText,
+        uiState.showSystemPanels,
+        uiState.showSystemHudRing,
     ) {
         if (uiState.generatedPosterBitmap != null) {
             onRefreshLivePreview(
@@ -262,7 +274,7 @@ fun ThumbnailMakerScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "ပုံ ၄ ပုံအထိ ထည့်ပြီး AI နဲ့ 3D Donghua Poster ပေါင်းစပ်ဖန်တီးနိုင်ပါတယ်",
+                            text = "Video ဖိုင်တိုက်ရိုက်ထည့်ပြီး Frame များကို AI နဲ့ ခွဲခြမ်းကာ 1536×864 Donghua System Thumbnail ဖန်တီးနိုင်သလို ပုံ ၄ ပုံအထိလည်း ထည့်နိုင်ပါတယ်",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -312,7 +324,7 @@ fun ThumbnailMakerScreen(
                             ) {
                                 Icon(Icons.Rounded.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Video Frame")
+                                Text("Video ထည့်မည်")
                             }
                         }
 
@@ -382,6 +394,78 @@ fun ThumbnailMakerScreen(
                             }
                         }
 
+                        if (uiState.candidateVideoFrames.isNotEmpty()) {
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = "Video မှ ထုတ်ယူထားသော Frame များ (နှိပ်ပြီး အဓိကပုံ ရွေးနိုင်သည်)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFF00E5FF),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                uiState.candidateVideoFrames.forEachIndexed { idx, bmp ->
+                                    val isBest = uiState.bestFrameIndices.contains(idx)
+                                    val tsMs = uiState.candidateFrameTimestampsMs.getOrNull(idx) ?: 0L
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 112.dp, height = 64.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(
+                                                    width = if (isBest) 2.dp else 1.dp,
+                                                    color = if (isBest) Color(0xFF00E5FF) else SubtleBorder,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                )
+                                                .clickable { onSelectCandidateFrame(idx) }
+                                                .testTag("thumb_candidate_frame_$idx"),
+                                        ) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = "Video frame ${idx + 1}",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                            if (isBest) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(bottomEnd = 8.dp),
+                                                    color = Color(0xFF00B8D4),
+                                                    modifier = Modifier.align(Alignment.TopStart),
+                                                ) {
+                                                    Text(
+                                                        text = "BEST",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.Black,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = Color.Black.copy(alpha = 0.72f),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(3.dp),
+                                            ) {
+                                                Text(
+                                                    text = VideoMetadataHelper.formatDuration(tsMs),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (uiState.referencePhotos.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
                             Row(
@@ -427,9 +511,42 @@ fun ThumbnailMakerScreen(
                     }
                 }
 
-                // Step 2: 2x3 Genre Grid + Big Orange Gradient Analyze Button matching IMG_20261219_145838_841
+                // Step 2: Optional Story Summary (keeps AI faithful to actual story) + Genre Grid
                 item {
                     DarkStudioCard {
+                        Text(
+                            text = "ဇာတ်လမ်းအကျဉ်း (မလွဲအောင်ထည့်ရန် - Optional)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = uiState.storySummary,
+                            onValueChange = onUpdateStorySummary,
+                            placeholder = {
+                                Text(
+                                    "ဥပမာ - အဓိကဇာတ်ကောင်က လျှပ်စစ်စွမ်းအင်ရှိတဲ့သတ္တဝါတွေနဲ့ တိုက်ခိုက်နေတဲ့အခန်း...",
+                                    color = TextMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = CardSurfaceElevated,
+                                unfocusedContainerColor = CardSurfaceElevated,
+                                focusedBorderColor = EmberRed,
+                                unfocusedBorderColor = SubtleBorder,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("thumb_story_context_input"),
+                        )
+                        Spacer(Modifier.height(14.dp))
                         GenreSelectionGrid(
                             selectedGenre = uiState.selectedGenre,
                             onSelectGenre = onSelectGenre,
@@ -437,7 +554,63 @@ fun ThumbnailMakerScreen(
 
                         Spacer(Modifier.height(16.dp))
 
-                        val isWorking = uiState.isGeneratingTitles || uiState.isGeneratingPoster
+                        val isWorking = uiState.isAnalyzingVideo || uiState.isGeneratingTitles || uiState.isGeneratingPoster
+                        val canRun = (uiState.candidateVideoFrames.isNotEmpty() || uiState.referencePhotos.isNotEmpty() || uiState.sourceBitmap != null) && !isWorking
+
+                        if (uiState.isVideoSource || uiState.candidateVideoFrames.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(
+                                                Color(0xFF0091EA),
+                                                Color(0xFF00B8D4),
+                                                Color(0xFFF59E0B),
+                                            ),
+                                        ),
+                                    )
+                                    .clickable(enabled = canRun, onClick = onRunVideoWorkflow)
+                                    .padding(horizontal = 18.dp, vertical = 18.dp)
+                                    .testTag("thumb_run_video_workflow_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    if (uiState.isAnalyzingVideo || uiState.isGeneratingPoster) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.5.dp,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = when {
+                                            uiState.isAnalyzingVideo -> "Video Frame များကို AI ခွဲခြမ်းနေပါသည်..."
+                                            uiState.isGeneratingPoster -> "1536×864 Donghua System Poster\nဖန်တီးနေပါသည်..."
+                                            else -> "Video ခွဲခြမ်းပြီး\nDonghua System Thumbnail ထုတ်မည်"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -454,7 +627,7 @@ fun ThumbnailMakerScreen(
                                     enabled = (uiState.referencePhotos.isNotEmpty() || uiState.sourceBitmap != null) && !isWorking,
                                     onClick = onGenerateAll,
                                 )
-                                .padding(horizontal = 18.dp, vertical = 20.dp)
+                                .padding(horizontal = 18.dp, vertical = 18.dp)
                                 .testTag("thumb_generate_15_titles_button"),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -462,7 +635,7 @@ fun ThumbnailMakerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center,
                             ) {
-                                if (uiState.isGeneratingTitles) {
+                                if (uiState.isGeneratingTitles && !uiState.isAnalyzingVideo) {
                                     CircularProgressIndicator(
                                         color = Color.White,
                                         strokeWidth = 2.5.dp,
@@ -473,12 +646,12 @@ fun ThumbnailMakerScreen(
                                         imageVector = Icons.Rounded.AutoAwesome,
                                         contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size(24.dp),
+                                        modifier = Modifier.size(22.dp),
                                     )
                                 }
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = if (uiState.isGeneratingTitles) {
+                                    text = if (uiState.isGeneratingTitles && !uiState.isAnalyzingVideo) {
                                         "ပုံများကို လေ့လာပြီး ခေါင်းစဉ်ထုတ်နေပါသည်..."
                                     } else {
                                         "ပုံများကိုလေ့လာပြီး\nခေါင်းစဉ် ၁၅ ခု ပြန်ထုတ်မည်"
@@ -490,6 +663,16 @@ fun ThumbnailMakerScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                // AI Video Analysis summary card
+                uiState.videoAnalysis?.let { analysis ->
+                    item {
+                        VideoAnalysisSummaryCard(
+                            analysis = analysis,
+                            timestampsMs = uiState.candidateFrameTimestampsMs,
+                        )
                     }
                 }
 
@@ -517,11 +700,19 @@ fun ThumbnailMakerScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         SegmentedToggle(
-                            options = listOf("Epic Donghua", "Classic"),
-                            selectedIndex = if (uiState.posterStyle == ThumbnailPosterStyle.EPIC_DONGHUA) 0 else 1,
+                            options = listOf("System", "Epic", "Classic"),
+                            selectedIndex = when (uiState.posterStyle) {
+                                ThumbnailPosterStyle.DONGHUA_SYSTEM -> 0
+                                ThumbnailPosterStyle.EPIC_DONGHUA -> 1
+                                ThumbnailPosterStyle.CLASSIC -> 2
+                            },
                             onSelect = { idx ->
                                 onSelectPosterStyle(
-                                    if (idx == 0) ThumbnailPosterStyle.EPIC_DONGHUA else ThumbnailPosterStyle.CLASSIC
+                                    when (idx) {
+                                        0 -> ThumbnailPosterStyle.DONGHUA_SYSTEM
+                                        1 -> ThumbnailPosterStyle.EPIC_DONGHUA
+                                        else -> ThumbnailPosterStyle.CLASSIC
+                                    },
                                 )
                             },
                             testTagPrefix = "thumb_poster_style_toggle",
@@ -534,14 +725,23 @@ fun ThumbnailMakerScreen(
                                 headline = it
                                 onSelectTitle(it)
                             },
-                            label = { Text("အဓိက ခေါင်းစဉ် (အဝါ/အဖြူ Brush Stroke)", color = TextSecondary) },
+                            label = {
+                                Text(
+                                    if (uiState.posterStyle == ThumbnailPosterStyle.DONGHUA_SYSTEM) {
+                                        "အဓိက မြန်မာခေါင်းစဉ် (ရွှေဝါ/Cyan)"
+                                    } else {
+                                        "အဓိက ခေါင်းစဉ် (အဝါ/အဖြူ Brush Stroke)"
+                                    },
+                                    color = TextSecondary,
+                                )
+                            },
                             placeholder = { Text("တောင်ကြီးတစ်ခုလုံးကို\nသူပိုင်သွားပြီ!", color = TextMuted) },
                             maxLines = 2,
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = ObsidianBg,
                                 unfocusedContainerColor = ObsidianBg,
-                                focusedBorderColor = EmberRed,
+                                focusedBorderColor = if (uiState.posterStyle == ThumbnailPosterStyle.DONGHUA_SYSTEM) Color(0xFF00E5FF) else EmberRed,
                                 unfocusedBorderColor = SubtleBorder,
                                 focusedTextColor = TextPrimary,
                                 unfocusedTextColor = TextPrimary,
@@ -551,7 +751,85 @@ fun ThumbnailMakerScreen(
                                 .testTag("thumb_headline_input"),
                         )
 
-                        if (uiState.posterStyle == ThumbnailPosterStyle.EPIC_DONGHUA) {
+                        if (uiState.posterStyle == ThumbnailPosterStyle.DONGHUA_SYSTEM) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Holographic Status / Rewards Panels", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                Switch(
+                                    checked = uiState.showSystemPanels,
+                                    onCheckedChange = onToggleSystemPanels,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = TextPrimary,
+                                        checkedTrackColor = Color(0xFF00B8D4),
+                                    ),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Blue System Ring HUD Overlay", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                Switch(
+                                    checked = uiState.showSystemHudRing,
+                                    onCheckedChange = onToggleSystemHudRing,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = TextPrimary,
+                                        checkedTrackColor = Color(0xFF00B8D4),
+                                    ),
+                                )
+                            }
+                            if (uiState.showSystemPanels) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = uiState.statusPanelText,
+                                    onValueChange = onUpdateStatusPanelText,
+                                    label = { Text("ဘယ်ဘက် STATUS Panel (တစ်ကြောင်းတစ်ခု)", color = Color(0xFF00E5FF)) },
+                                    placeholder = { Text("Level: Immortal\nPower: Lightning\nMode: System Host", color = TextMuted) },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = ObsidianBg,
+                                        unfocusedContainerColor = ObsidianBg,
+                                        focusedBorderColor = Color(0xFF00E5FF),
+                                        unfocusedBorderColor = SubtleBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("thumb_status_panel_input"),
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = uiState.rewardPanelText,
+                                    onValueChange = onUpdateRewardPanelText,
+                                    label = { Text("ညာဘက် REWARDS Panel (တစ်ကြောင်းတစ်ခု)", color = Color(0xFFFFD53D)) },
+                                    placeholder = { Text("+10,000 Qi Points\nDivine Sword\nRank S Reward", color = TextMuted) },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = ObsidianBg,
+                                        unfocusedContainerColor = ObsidianBg,
+                                        focusedBorderColor = Color(0xFFFFD53D),
+                                        unfocusedBorderColor = SubtleBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("thumb_reward_panel_input"),
+                                )
+                            }
+                        }
+
+                        if (uiState.posterStyle == ThumbnailPosterStyle.EPIC_DONGHUA || uiState.posterStyle == ThumbnailPosterStyle.DONGHUA_SYSTEM) {
                             Spacer(Modifier.height(10.dp))
                             OutlinedTextField(
                                 value = bottomHookText,
@@ -559,7 +837,7 @@ fun ThumbnailMakerScreen(
                                     bottomHookText = it
                                     onUpdateBottomHook(it)
                                 },
-                                label = { Text("အောက်ခြေ Gold Banner စာသား (Hook)", color = TextSecondary) },
+                                label = { Text("အောက်ခြေ Banner စာသား (Hook)", color = TextSecondary) },
                                 placeholder = { Text("နှုတ်ဆိုးတွေကို NPC အဖြစ်ခန့်ပြီး\nကမ္ဘာကျော်အပန်းဖြေစခန်း တည်ဆောက်ခဲ့တာ", color = TextMuted) },
                                 maxLines = 2,
                                 shape = RoundedCornerShape(14.dp),
@@ -721,6 +999,11 @@ fun ThumbnailMakerScreen(
                         isGeneratingPoster = uiState.isGeneratingPoster,
                         isBusy = uiState.isBusy,
                         selectedPosition = uiState.textPosition,
+                        resolutionLabel = if (uiState.posterStyle == ThumbnailPosterStyle.DONGHUA_SYSTEM) {
+                            "1536×864 • Donghua System"
+                        } else {
+                            "1280×720 • 3D Donghua"
+                        },
                         onSelectPosition = onSelectPosition,
                         onRegeneratePoster = onRegeneratePoster,
                         onUseOriginalFrame = onUseOriginalFrame,

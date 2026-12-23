@@ -141,4 +141,44 @@ class RenderQualityFixesTest {
         assertEquals(12_000_000L, ranges[2].first)
         assertEquals(totalMs, ranges[2].second)
     }
+
+    @Test
+    fun subtitleChunker_defaultMaxGraphemes_splitsTypicalBurmeseSentence() {
+        val sample = "သူက အသက်ကိုကြည့်ပြီး မောင်းထုတ်လိုက်တယ်"
+        val chunks = SubtitleChunker.splitIntoShortChunks(sample)
+        assertTrue("Expected default short chunks to split typical line into >=2 pieces, got: $chunks", chunks.size >= 2)
+        assertEquals(
+            sample.replace(Regex("\\s+"), ""),
+            chunks.joinToString("").replace(Regex("\\s+"), ""),
+        )
+    }
+
+    @Test
+    fun dualSubtitleHelper_blocksChineseSourceAndUsesEnglishOverride() {
+        val chinese = "我的人！"
+        val burmese = "ငါ့လူတွေပဲ။"
+        assertEquals(
+            false,
+            com.example.media.DualSubtitleHelper.isLikelyEnglish(chinese),
+        )
+        assertEquals(
+            true,
+            com.example.media.DualSubtitleHelper.isLikelyEnglish("My people!"),
+        )
+        // Without English override, raw Chinese must NOT appear under English toggle
+        assertEquals(
+            burmese,
+            com.example.media.DualSubtitleHelper.format(chinese, burmese, englishAboveBurmese = true),
+        )
+        // With translated English override, English appears above Burmese
+        assertEquals(
+            "My people!${com.example.media.DualSubtitleHelper.SEP}$burmese",
+            com.example.media.DualSubtitleHelper.format(
+                sourceText = chinese,
+                translatedText = burmese,
+                englishAboveBurmese = true,
+                englishOverride = "My people!",
+            ),
+        )
+    }
 }

@@ -7,6 +7,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import com.example.ui.theme.MyanmarSubtitleFont
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -34,6 +37,7 @@ class RenderRepository(private val context: Context) {
         segments: List<SegmentEntity>,
         settings: RenderSettings,
         outputFile: File,
+        apiKeys: List<String> = emptyList(),
         onProgress: (RenderProgress) -> Unit,
     ): File = withContext(Dispatchers.Default) {
         cancelled.set(false)
@@ -60,11 +64,41 @@ class RenderRepository(private val context: Context) {
         } else {
             segments
         }
+
+        val englishOverrides = if (settings.burnIn.englishAboveBurmese) {
+            val needsAny = initialSegments.any { DualSubtitleHelper.needsEnglishTranslation(it.sourceText) }
+            if (needsAny) {
+                onProgress(RenderProgress(1, "အင်္ဂလိပ်စာတန်း ဘာသာပြန်နေပါသည်...", RenderStage.AUDIO, 0))
+            }
+            EnglishSubtitleCache.ensureEnglishSubtitles(
+                context = context,
+                projectId = project.id,
+                segments = initialSegments,
+                apiKeys = apiKeys,
+                onProgress = { done, total ->
+                    if (!cancelled.get()) {
+                        onProgress(
+                            RenderProgress(
+                                percentage = 1,
+                                stageLabel = "အင်္ဂလိပ်စာတန်း ဘာသာပြန်နေပါသည် ($done / $total)...",
+                                stage = RenderStage.AUDIO,
+                                currentPart = done,
+                                totalParts = total,
+                            )
+                        )
+                    }
+                },
+            )
+        } else {
+            emptyMap()
+        }
+
         val initialTimeline = if (settings.isSubtitleMode) {
             timelineBuilder.buildSubtitleTimeline(
                 project = project,
                 segments = initialSegments,
                 englishAboveBurmese = settings.burnIn.englishAboveBurmese,
+                englishOverrides = englishOverrides,
             )
         } else {
             timelineBuilder.buildSyncedTimeline(
@@ -75,6 +109,7 @@ class RenderRepository(private val context: Context) {
                 keepOriginalVideo = settings.keepOriginalVideo,
                 pauseBetweenLinesMs = settings.safePauseBetweenLinesMs,
                 englishAboveBurmese = settings.burnIn.englishAboveBurmese,
+                englishOverrides = englishOverrides,
             )
         }
         if (initialTimeline.isEmpty()) {
@@ -134,45 +169,117 @@ class RenderRepository(private val context: Context) {
                 }
             }
 
-            // Stage 1: Per-part OpenGL ES / EGL rendering (5% - 75%)
-            val cutter = CutterWorkRunner(context)
-            val cutterResult = cutter.runParts(
-                sourceFile = sourceVideoFile,
-                timeline = initialTimeline,
-                settings = settings,
-                partsDir = partsDir,
-                isCancelled = cancelled,
-                isPaused = paused,
-            ) { completed, total, label ->
-                val pct = (5 + ((completed.toFloat() / total.coerceAtLeast(1)) * 70f)).toInt().coerceIn(5, 75)
-                emit(pct, "အပိုင်း $completed / $total ထုတ်နေပါသည်", RenderStage.VIDEO, completed)
+            // Stage 1 + 2 (FAST PATH): Single-session GL pipeline writes concat_video.mp4 directly
+            // reusing one encoder/decoder/EGL/GL scene/muxer. Falls back cleanly to per-part mode if needed.
+            val singleSessionResult = try {
+                val sourceSpecs = GlPartRenderer.inspectSourceVideo(sourceVideoFile)
+                val outputDims = RenderPipelineMath.computeOutputDimensions(
+                    displaySourceWidth = sourceSpecs.displayWidth,
+                    displaySourceHeight = sourceSpecs.displayHeight,
+                    look = settings.look,
+                    targetHeight = settings.targetHeight,
+                    preferHevc = settings.preferHevc,
+                )
+                val subtitleTypeface = MyanmarSubtitleFont.byId(settings.burnIn.fontId).resolveTypeface(context)
+                val cachedLogoBitmap = if (settings.overlay.hasLegacyLogo) {
+                    decodeSafeOverlayBitmap(settings.overlay.logoPath)
+                } else null
+                val wmText = settings.overlay.effectiveWatermarkText
+                val cachedWatermarkBitmap = if (settings.overlay.hasWatermark && wmText.isNotBlank()) {
+                    GlPartRenderer.renderWatermarkBitmap(
+                        text = wmText,
+                        alpha = settings.overlay.effectiveWatermarkAlpha,
+                        sizeScale = settings.overlay.watermark.textSizeScale,
+                    )
+                } else null
+                val preparedPhotos = settings.overlay.effectivePhotoOverlays.mapNotNull { item ->
+                    val bmp = decodeSafeOverlayBitmap(item.path) ?: return@mapNotNull null
+                    PreparedPhotoOverlay(item, bmp)
+                }
+                val preparedTexts = settings.overlay.textOverlays.mapNotNull { item ->
+                    if (item.text.isBlank()) return@mapNotNull null
+                    PreparedTextOverlay(item, GlPartRenderer.renderTextOverlayBitmap(item.text, item.colorArgb))
+                }
+                try {
+                    GlPartRenderer(context).renderAllPartsSingleSession(
+                        sourceFile = sourceVideoFile,
+                        sourceSpecs = sourceSpecs,
+                        outputDims = outputDims,
+                        timeline = initialTimeline,
+                        settings = settings,
+                        outputVideoFile = concatVideoFile,
+                        cachedLogoBitmap = cachedLogoBitmap,
+                        cachedWatermarkBitmap = cachedWatermarkBitmap,
+                        preparedPhotos = preparedPhotos,
+                        preparedTexts = preparedTexts,
+                        subtitleTypeface = subtitleTypeface,
+                        isCancelled = cancelled,
+                        isPaused = paused,
+                    ) { completed, total ->
+                        val pct = (5 + ((completed.toFloat() / total.coerceAtLeast(1)) * 78f)).toInt().coerceIn(5, 83)
+                        emit(pct, "အမြန်ထုတ်နေပါသည် ($completed / $total)", RenderStage.VIDEO, completed)
+                    }
+                } finally {
+                    cachedLogoBitmap?.recycle()
+                    cachedWatermarkBitmap?.recycle()
+                    preparedPhotos.forEach { it.bitmap.recycle() }
+                    preparedTexts.forEach { it.bitmap.recycle() }
+                }
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
 
             if (cancelled.get()) throw InterruptedException("Render ကို ရပ်တန့်လိုက်ပါပြီ")
 
-            // Stage 2: Zero-reencode MP4 part concatenation (75% - 84%)
-            emit(76, "ဗီဒီယိုအပိုင်းများ ပေါင်းနေပါသည်...", RenderStage.SAVE, totalParts)
-            val concatResult = Mp4Tools.concatVideoParts(
-                partFiles = cutterResult.partFiles,
-                outputVideoFile = concatVideoFile,
-                isCancelled = cancelled,
-            ) { idx, total ->
-                val pct = (76 + ((idx.toFloat() / total.coerceAtLeast(1)) * 8f)).toInt().coerceIn(76, 84)
-                emit(pct, "အပိုင်း $idx / $total ပေါင်းနေပါသည်...", RenderStage.SAVE, totalParts)
-            }
+            val (alignedTimeline, videoDurationUs) = if (singleSessionResult != null) {
+                val aligned = alignTimelineToActualPartRanges(
+                    initialTimeline = initialTimeline,
+                    partStartTimesUs = singleSessionResult.partStartTimesUs,
+                    partEndTimesUs = singleSessionResult.partEndTimesUs,
+                )
+                aligned to singleSessionResult.totalDurationUs
+            } else {
+                // Safe fallback: per-part OpenGL ES / EGL rendering (5% - 75%) + concat (75% - 84%)
+                val cutter = CutterWorkRunner(context)
+                val cutterResult = cutter.runParts(
+                    sourceFile = sourceVideoFile,
+                    timeline = initialTimeline,
+                    settings = settings,
+                    partsDir = partsDir,
+                    isCancelled = cancelled,
+                    isPaused = paused,
+                ) { completed, total, _ ->
+                    val pct = (5 + ((completed.toFloat() / total.coerceAtLeast(1)) * 70f)).toInt().coerceIn(5, 75)
+                    emit(pct, "အပိုင်း $completed / $total ထုတ်နေပါသည်", RenderStage.VIDEO, completed)
+                }
 
-            // Lock audio & subtitle timeline to the exact microsecond PTS written into concat_video.mp4
-            val alignedTimeline = alignTimelineToActualPartRanges(
-                initialTimeline = initialTimeline,
-                partStartTimesUs = concatResult.partStartTimesUs,
-                partEndTimesUs = concatResult.partEndTimesUs,
-            )
+                if (cancelled.get()) throw InterruptedException("Render ကို ရပ်တန့်လိုက်ပါပြီ")
+
+                emit(76, "ဗီဒီယိုအပိုင်းများ ပေါင်းနေပါသည်...", RenderStage.SAVE, totalParts)
+                val concatResult = Mp4Tools.concatVideoParts(
+                    partFiles = cutterResult.partFiles,
+                    outputVideoFile = concatVideoFile,
+                    isCancelled = cancelled,
+                ) { idx, total ->
+                    val pct = (76 + ((idx.toFloat() / total.coerceAtLeast(1)) * 8f)).toInt().coerceIn(76, 84)
+                    emit(pct, "အပိုင်း $idx / $total ပေါင်းနေပါသည်...", RenderStage.SAVE, totalParts)
+                }
+
+                val aligned = alignTimelineToActualPartRanges(
+                    initialTimeline = initialTimeline,
+                    partStartTimesUs = concatResult.partStartTimesUs,
+                    partEndTimesUs = concatResult.partEndTimesUs,
+                )
+                aligned to concatResult.totalDurationUs
+            }
 
             // Stage 3: Stream-mix narration + optional original audio + BGM -> AAC -> muxFinalMixed (84% - 99%)
             emit(85, "AAC အသံ ပေါင်းစပ်နေပါသည်...", RenderStage.SAVE, totalParts)
             Mp4Tools.muxFinalMixed(
                 concatVideoFile = concatVideoFile,
-                videoDurationUs = concatResult.totalDurationUs,
+                videoDurationUs = videoDurationUs,
                 sourceVideoFile = sourceVideoFile,
                 sourceHasAudio = project.hasAudio,
                 timeline = alignedTimeline,
@@ -201,6 +308,27 @@ class RenderRepository(private val context: Context) {
         } finally {
             workDir.deleteRecursively()
         }
+    }
+
+    private fun decodeSafeOverlayBitmap(path: String): Bitmap? {
+        if (path.isBlank()) return null
+        val file = File(path)
+        if (!file.exists() || !file.isFile) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sampleSize = 1
+            while (bounds.outWidth / sampleSize > 512 || bounds.outHeight / sampleSize > 512) {
+                sampleSize *= 2
+            }
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                },
+            )
+        }.getOrNull()
     }
 
     companion object {

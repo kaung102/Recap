@@ -36,6 +36,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,10 +56,14 @@ import com.example.data.local.ProjectEntity
 import com.example.data.local.SegmentEntity
 import com.example.data.local.SyncMode
 import com.example.data.local.TranslationStyle
+import com.example.data.remote.GeminiTranslationService
 import com.example.media.AspectRatioPreset
+import com.example.media.DualSubtitleHelper
+import com.example.media.EnglishSubtitleCache
 import com.example.media.LookSpec
 import com.example.media.RenderPipelineMath
 import com.example.media.RenderStudioConfig
+import com.example.media.SubtitleChunker
 import com.example.media.VideoMetadataHelper
 import com.example.ui.RenderUiState
 import com.example.ui.components.DarkStudioCard
@@ -143,14 +148,65 @@ fun RenderScreen(
     }
     val rawVoiceMs = readyVoiceClips.sumOf { it.voiceDurationMs }
     val totalVoiceMs = (rawVoiceMs.toFloat() / settings.renderVoiceSpeed.coerceIn(0.75f, 1.45f)).toLong()
-    val previewSubtitleText = remember(segments, studioConfig.englishAboveBurmese) {
-        val sampleSeg = segments.firstOrNull { it.translatedText.isNotBlank() }
+    // Prefer a line long enough to visibly demonstrate Short chunks vs Whole line in Preview
+    val samplePreviewSeg = remember(segments) {
+        val candidates = segments.filter { it.translatedText.isNotBlank() }
+        candidates.firstOrNull { SubtitleChunker.splitIntoShortChunks(it.translatedText).size >= 2 }
+            ?: candidates.maxByOrNull { it.translatedText.length }
             ?: segments.firstOrNull { it.sourceText.isNotBlank() }
-        if (sampleSeg != null) {
-            com.example.media.DualSubtitleHelper.format(
-                sourceText = sampleSeg.sourceText,
-                translatedText = sampleSeg.translatedText,
+    }
+    var previewEnglishOverride by remember(project.id, samplePreviewSeg?.id, samplePreviewSeg?.sourceText) {
+        val initial = if (samplePreviewSeg != null && DualSubtitleHelper.isLikelyEnglish(samplePreviewSeg.sourceText)) {
+            samplePreviewSeg.sourceText.trim()
+        } else if (samplePreviewSeg != null) {
+            val cache = EnglishSubtitleCache.load(context, project.id)
+            cache[EnglishSubtitleCache.keyFor(samplePreviewSeg.id, samplePreviewSeg.sourceText)].orEmpty()
+        } else {
+            ""
+        }
+        mutableStateOf(initial)
+    }
+    LaunchedEffect(
+        project.id,
+        samplePreviewSeg?.id,
+        samplePreviewSeg?.sourceText,
+        studioConfig.englishAboveBurmese,
+        settings.geminiApiKeysRaw,
+        settings.geminiApiKey,
+    ) {
+        val seg = samplePreviewSeg ?: return@LaunchedEffect
+        if (!studioConfig.englishAboveBurmese) return@LaunchedEffect
+        if (!DualSubtitleHelper.needsEnglishTranslation(seg.sourceText)) {
+            previewEnglishOverride = seg.sourceText.trim()
+            return@LaunchedEffect
+        }
+        val cache = EnglishSubtitleCache.load(context, project.id)
+        val cacheKey = EnglishSubtitleCache.keyFor(seg.id, seg.sourceText)
+        val existing = cache[cacheKey]
+        if (!existing.isNullOrBlank()) {
+            previewEnglishOverride = existing
+            return@LaunchedEffect
+        }
+        if (settings.geminiApiKeys.isEmpty()) return@LaunchedEffect
+        val translated = GeminiTranslationService()
+            .translateLinesToEnglish(settings.geminiApiKeys, listOf(0 to seg.sourceText.trim()))
+            .getOrNull()
+            ?.get(0)
+            ?.trim()
+            .orEmpty()
+        if (translated.isNotBlank() && DualSubtitleHelper.isLikelyEnglish(translated)) {
+            cache[cacheKey] = translated
+            EnglishSubtitleCache.save(context, project.id, cache)
+            previewEnglishOverride = translated
+        }
+    }
+    val previewSubtitleText = remember(samplePreviewSeg, studioConfig.englishAboveBurmese, previewEnglishOverride) {
+        if (samplePreviewSeg != null) {
+            DualSubtitleHelper.format(
+                sourceText = samplePreviewSeg.sourceText,
+                translatedText = samplePreviewSeg.translatedText,
                 englishAboveBurmese = studioConfig.englishAboveBurmese,
+                englishOverride = previewEnglishOverride,
             )
         } else {
             SAMPLE_MYANMAR_SUBTITLE

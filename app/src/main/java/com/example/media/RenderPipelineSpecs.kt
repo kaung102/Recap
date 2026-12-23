@@ -146,6 +146,10 @@ data class WatermarkSpec(
     val speed: Float = 0.30f,
     val textSizeScale: Float = 1.0f,
     val logoEnabled: Boolean = false,
+    val logoMoving: Boolean = true,
+    val logoOpacity: Float = 0.85f,
+    val logoSpeed: Float = 0.30f,
+    val logoSizeScale: Float = 1.0f,
 )
 
 data class BurnIn(
@@ -164,14 +168,56 @@ data class BurnIn(
 object DualSubtitleHelper {
     const val SEP = "\u001E"
 
-    fun format(sourceText: String, translatedText: String, englishAboveBurmese: Boolean): String {
+    fun isLikelyEnglish(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        var hasLatin = false
+        for (ch in clean) {
+            val code = ch.code
+            if ((ch in 'A'..'Z') || (ch in 'a'..'z')) {
+                hasLatin = true
+                continue
+            }
+            val isNonLatinScript =
+                code in 0x1000..0x109F || // Myanmar
+                    code in 0xAA60..0xAA7F || // Myanmar Extended-A
+                    code in 0xA9E0..0xA9FF || // Myanmar Extended-B
+                    code in 0x3400..0x4DBF || // CJK Extension A
+                    code in 0x4E00..0x9FFF || // CJK Unified Ideographs
+                    code in 0x3040..0x30FF || // Hiragana & Katakana
+                    code in 0xAC00..0xD7AF || // Hangul
+                    code in 0x0E00..0x0E7F || // Thai
+                    code in 0x0400..0x04FF || // Cyrillic
+                    code in 0x0600..0x06FF    // Arabic
+            if (isNonLatinScript) return false
+        }
+        return hasLatin
+    }
+
+    fun needsEnglishTranslation(text: String): Boolean {
+        val clean = text.trim()
+        return clean.isNotEmpty() && !isLikelyEnglish(clean)
+    }
+
+    fun format(
+        sourceText: String,
+        translatedText: String,
+        englishAboveBurmese: Boolean,
+        englishOverride: String = "",
+    ): String {
         val burmese = translatedText.ifBlank { sourceText }.trim()
         if (!englishAboveBurmese) return burmese
-        val english = sourceText.trim()
-        if (english.isBlank() || english.equals(burmese, ignoreCase = true) || translatedText.isBlank()) {
+        val candidate = englishOverride.trim().ifBlank { sourceText.trim() }
+        // Never show non-English source text (e.g. Chinese) above Burmese under the English toggle.
+        if (
+            candidate.isBlank() ||
+            !isLikelyEnglish(candidate) ||
+            candidate.equals(burmese, ignoreCase = true) ||
+            translatedText.isBlank()
+        ) {
             return burmese
         }
-        return "$english$SEP$burmese"
+        return "$candidate$SEP$burmese"
     }
 
     fun split(text: String): Pair<String?, String> {
@@ -307,6 +353,10 @@ data class RenderStudioConfig(
                 put("speed", watermark.speed.toDouble())
                 put("textSizeScale", watermark.textSizeScale.toDouble())
                 put("logoEnabled", watermark.logoEnabled)
+                put("logoMoving", watermark.logoMoving)
+                put("logoOpacity", watermark.logoOpacity.toDouble())
+                put("logoSpeed", watermark.logoSpeed.toDouble())
+                put("logoSizeScale", watermark.logoSizeScale.toDouble())
             })
 
             put("photoOverlays", JSONArray().apply {
@@ -366,6 +416,10 @@ data class RenderStudioConfig(
                         speed = wmObj.optDouble("speed", 0.30).toFloat(),
                         textSizeScale = wmObj.optDouble("textSizeScale", 1.0).toFloat(),
                         logoEnabled = wmObj.optBoolean("logoEnabled", false),
+                        logoMoving = wmObj.optBoolean("logoMoving", true),
+                        logoOpacity = wmObj.optDouble("logoOpacity", 0.85).toFloat(),
+                        logoSpeed = wmObj.optDouble("logoSpeed", 0.30).toFloat(),
+                        logoSizeScale = wmObj.optDouble("logoSizeScale", 1.0).toFloat(),
                     )
                 } else WatermarkSpec()
 

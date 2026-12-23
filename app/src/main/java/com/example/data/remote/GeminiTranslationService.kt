@@ -831,6 +831,123 @@ class GeminiTranslationService {
         }
     }
 
+    /**
+     * Translates subtitle source lines (e.g., Chinese/Japanese/Korean/Thai) into concise,
+     * natural English lines for the top bilingual subtitle row ("English above Burmese").
+     */
+    suspend fun translateLinesToEnglish(
+        apiKeys: List<String>,
+        lines: List<Pair<Int, String>>,
+        selectedModelId: String = "auto",
+    ): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
+        val cleanedLines = lines.filter { it.second.isNotBlank() }
+        if (cleanedLines.isEmpty()) return@withContext Result.success(emptyMap())
+        val orderedKeys = GeminiKeyPool.orderedCandidates(apiKeys)
+        if (orderedKeys.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Gemini API key is missing."))
+        }
+
+        val inputArray = JSONArray().apply {
+            cleanedLines.forEach { (id, text) ->
+                put(JSONObject().apply {
+                    put("id", id)
+                    put("text", text.trim())
+                })
+            }
+        }
+        val prompt = buildString {
+            appendLine("Translate each movie/drama subtitle line below into concise, natural English.")
+            appendLine("Rules:")
+            appendLine("- Preserve every item's exact integer id.")
+            appendLine("- Keep each English line short and natural for on-screen subtitles.")
+            appendLine("- Never include Chinese, Japanese, Korean, Thai, or Burmese characters in \"en\".")
+            appendLine("- Return ONLY a JSON array: [{\"id\": 0, \"en\": \"...\"}, ...]")
+            appendLine()
+            appendLine(inputArray.toString())
+        }
+        val sysInstruction =
+            "You are a professional subtitle translator. Output strictly valid JSON array matching [{\"id\": int, \"en\": string}]."
+
+        val candidateModels = resolveCandidateModels(
+            selectedModelId = selectedModelId,
+            availableModels = emptyList(),
+            style = TranslationStyle.TRANSLATE,
+        )
+
+        var lastError: Throwable? = null
+        for (key in orderedKeys) {
+            for (modelId in candidateModels.take(3)) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    val raw = callGenerateContent(
+                        apiKey = key,
+                        modelId = modelId,
+                        prompt = prompt,
+                        temperature = 0.2,
+                        systemInstruction = sysInstruction,
+                    )
+                    val parsed = parseEnglishLinesResponse(raw)
+                    if (parsed.isNotEmpty()) {
+                        GeminiKeyPool.markSuccess(key)
+                        return@withContext Result.success(parsed)
+                    }
+                    lastError = IllegalStateException("Empty English translation JSON from $modelId")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    lastError = e
+                    val msg = e.message.orEmpty()
+                    GeminiKeyPool.recordError(key, msg)
+                    if (GeminiKeyPool.shouldFailoverToNextKey(msg)) {
+                        break // move immediately to next key
+                    }
+                }
+            }
+        }
+        Result.failure(lastError ?: IllegalStateException("English subtitle translation failed."))
+    }
+
+    private fun parseEnglishLinesResponse(rawInput: String): Map<Int, String> {
+        val payload = extractJsonPayload(rawInput)
+        val out = linkedMapOf<Int, String>()
+        runCatching {
+            when {
+                payload.startsWith("[") -> {
+                    val arr = JSONArray(payload)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optInt("id", Int.MIN_VALUE)
+                        val en = obj.optString("en", "").ifBlank { obj.optString("text", "") }.trim()
+                        if (id != Int.MIN_VALUE && en.isNotBlank()) out[id] = en
+                    }
+                }
+                payload.startsWith("{") -> {
+                    val root = JSONObject(payload)
+                    val arr = root.optJSONArray("items")
+                        ?: root.optJSONArray("translations")
+                        ?: root.optJSONArray("lines")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val id = obj.optInt("id", Int.MIN_VALUE)
+                            val en = obj.optString("en", "").ifBlank { obj.optString("text", "") }.trim()
+                            if (id != Int.MIN_VALUE && en.isNotBlank()) out[id] = en
+                        }
+                    } else {
+                        val keys = root.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val id = k.toIntOrNull() ?: continue
+                            val en = root.optString(k, "").trim()
+                            if (en.isNotBlank()) out[id] = en
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
     internal fun resolveCandidateModels(
         selectedModelId: String,
         availableModels: List<GeminiModelOption>,

@@ -1,11 +1,17 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +39,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Subtitles
@@ -45,18 +52,26 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.ProjectEntity
 import com.example.data.remote.HookClipPlan
 import com.example.media.VideoMetadataHelper
@@ -92,6 +107,10 @@ fun HookMakerScreen(
     onAnalyzeHooks: () -> Unit,
     onToggleClip: (String) -> Unit,
     onMoveClip: (fromIndex: Int, toIndex: Int) -> Unit,
+    onToggleEndingCta: (Boolean) -> Unit = {},
+    onUpdateEndingCtaText: (String) -> Unit = {},
+    onSelectEndingCtaDurationSec: (Int) -> Unit = {},
+    onToggleShortsSafeCap: (Boolean) -> Unit = {},
     onExportTrailer: () -> Unit,
     onCancelExport: () -> Unit,
     onReset: () -> Unit,
@@ -116,6 +135,9 @@ fun HookMakerScreen(
     val enabledClips = uiState.clips.filter { it.enabled }
     val selectedTotalMs = enabledClips.sumOf { it.durationMs }
     val targetTotalMs = uiState.targetMinutes * 60_000L
+    val shortsCapActive = uiState.shortsSafeCap && uiState.targetMinutes <= 3
+    val effectiveTargetMs = if (shortsCapActive) minOf(targetTotalMs, 175_000L) else targetTotalMs
+    val effectiveExportMs = if (shortsCapActive) minOf(selectedTotalMs, 175_000L) else selectedTotalMs
 
     Scaffold(
         containerColor = ObsidianBg,
@@ -349,6 +371,41 @@ fun HookMakerScreen(
                                 }
                             }
                         }
+                        if (uiState.targetMinutes <= 3) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tr("YouTube Shorts Safe (≤ 2:55)", "YouTube Shorts Safe (≤ 2:55)"),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextPrimary,
+                                    )
+                                    Text(
+                                        text = tr(
+                                            "3:00 မကျော်အောင် အလိုအလျောက် ကန့်သတ်ပေးမည်",
+                                            "Caps output at 2:55 so it always qualifies as a Short",
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = uiState.shortsSafeCap,
+                                    onCheckedChange = onToggleShortsSafeCap,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = SuccessGreen,
+                                    ),
+                                    modifier = Modifier.testTag("hook_shorts_cap_switch"),
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(12.dp))
                         if (uiState.isAnalyzing) {
                             Row(
@@ -400,7 +457,7 @@ fun HookMakerScreen(
                                 color = EmberSoft,
                             ) {
                                 Text(
-                                    text = "${VideoMetadataHelper.formatDuration(selectedTotalMs)} / ${VideoMetadataHelper.formatDuration(targetTotalMs)}",
+                                    text = "${VideoMetadataHelper.formatDuration(effectiveExportMs)} / ${VideoMetadataHelper.formatDuration(effectiveTargetMs)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = EmberRed,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -418,6 +475,207 @@ fun HookMakerScreen(
                             onMoveUp = { onMoveClip(idx, idx - 1) },
                             onMoveDown = { onMoveClip(idx, idx + 1) },
                         )
+                    }
+
+                    // Ending Call-to-Action Card (auto-burned onto final seconds of Hook)
+                    item {
+                        DarkStudioCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tr("အဆုံးစာတန်း ထည့်မည် (Ending CTA)", "Ending Call-to-Action Text"),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary,
+                                    )
+                                    Text(
+                                        text = tr(
+                                            "Hook အဆုံး ${uiState.endingCtaDurationSec} စက္ကန့်မှာ Full Recap သွားကြည့်ရန် စာတန်းထိုးပေးမည်",
+                                            "Shows a banner in the last ${uiState.endingCtaDurationSec}s directing viewers to your Full Recap",
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = uiState.endingCtaEnabled,
+                                    onCheckedChange = onToggleEndingCta,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = EmberRed,
+                                    ),
+                                    modifier = Modifier.testTag("hook_ending_cta_switch"),
+                                )
+                            }
+
+                            AnimatedVisibility(visible = uiState.endingCtaEnabled) {
+                                Column(
+                                    modifier = Modifier.padding(top = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = uiState.endingCtaText,
+                                        onValueChange = onUpdateEndingCtaText,
+                                        label = { Text(tr("အဆုံးမှာ ပြမည့်စာသား", "Ending banner text")) },
+                                        singleLine = false,
+                                        maxLines = 2,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = EmberRed,
+                                            unfocusedBorderColor = SubtleBorder,
+                                            focusedTextColor = TextPrimary,
+                                            unfocusedTextColor = TextPrimary,
+                                            cursorColor = EmberRed,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("hook_ending_cta_input"),
+                                    )
+
+                                    // One-tap Burmese CTA presets
+                                    val presets = listOf(
+                                        tr("Channel ပေါ်နှိပ်", "Tap Channel") to "အပြည့်အစုံ ကြည့်ရန် Channel ပေါ်နှိပ်ပါ",
+                                        tr("Related Video", "Related Video") to "အပြည့်အစုံ ကြည့်ရန် အောက်က Related Video ကိုနှိပ်ပါ",
+                                        tr("Full Recap", "Full Recap") to "ဇာတ်လမ်းအပြည့်အစုံကို Channel ထဲမှာ တင်ထားပါတယ်",
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        presets.forEachIndexed { idx, (label, value) ->
+                                            val active = uiState.endingCtaText.trim() == value
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (active) EmberSoft else CardSurface,
+                                                border = BorderStroke(1.dp, if (active) EmberRed else SubtleBorder),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onUpdateEndingCtaText(value) }
+                                                    .testTag("hook_cta_preset_$idx"),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = if (active) EmberRed else TextSecondary,
+                                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = tr("ပြသချိန်:", "Duration:"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TextSecondary,
+                                        )
+                                        listOf(2, 3, 4, 5).forEach { sec ->
+                                            val active = uiState.endingCtaDurationSec == sec
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (active) EmberRed else CardSurface,
+                                                border = BorderStroke(1.dp, if (active) EmberRed else SubtleBorder),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onSelectEndingCtaDurationSec(sec) }
+                                                    .testTag("hook_cta_duration_$sec"),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "${sec}s",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (active) TextPrimary else TextSecondary,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Live cinematic preview matching exported gradient banner
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        Color(0xF0201016),
+                                                        Color(0xF2100E14),
+                                                        Color(0xF01C1012),
+                                                    )
+                                                )
+                                            )
+                                            .border(
+                                                width = 1.5.dp,
+                                                brush = Brush.horizontalGradient(
+                                                    listOf(EmberRed, WarningAmber, EmberRed)
+                                                ),
+                                                shape = RoundedCornerShape(16.dp),
+                                            )
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = Color(0xD7DC352F),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Text(
+                                                        text = "FULL RECAP",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        letterSpacing = 0.8.sp,
+                                                        color = WarningAmber,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = uiState.endingCtaText.ifBlank {
+                                                    tr("အပြည့်အစုံ ကြည့်ရန် Channel ပေါ်နှိပ်ပါ", "Tap channel to watch Full Recap")
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Export Action Card
@@ -452,10 +710,21 @@ fun HookMakerScreen(
                                     Text(tr("ရပ်နားရန်", "Cancel Export"), color = TextPrimary)
                                 }
                             } else {
+                                if (shortsCapActive && selectedTotalMs > 175_000L) {
+                                    Text(
+                                        text = tr(
+                                            "Shorts Safe ဖွင့်ထားသဖြင့် 2:55 အထိ အလိုအလျောက် ချုံ့ထုတ်ပေးမည်",
+                                            "Shorts Safe is ON — output will be trimmed cleanly to 2:55",
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = WarningAmber,
+                                        modifier = Modifier.padding(bottom = 8.dp),
+                                    )
+                                }
                                 EmberGradientButton(
                                     text = tr(
-                                        "Hook Trailer MP4 ထုတ်မည် (${VideoMetadataHelper.formatDuration(selectedTotalMs)})",
-                                        "Export Hook Trailer MP4 (${VideoMetadataHelper.formatDuration(selectedTotalMs)})",
+                                        "Hook Trailer MP4 ထုတ်မည် (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
+                                        "Export Hook Trailer MP4 (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
                                     ),
                                     icon = Icons.Rounded.MovieFilter,
                                     enabled = enabledClips.isNotEmpty(),
@@ -490,7 +759,56 @@ fun HookMakerScreen(
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(8.dp))
+                            val isShortsReady = result.totalDurationMs <= 180_000L
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isShortsReady) SuccessGreen.copy(alpha = 0.16f) else WarningAmber.copy(alpha = 0.16f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isShortsReady) SuccessGreenBorder else WarningAmber.copy(alpha = 0.5f),
+                                ),
+                            ) {
+                                Text(
+                                    text = if (isShortsReady) {
+                                        tr("YouTube Shorts Ready ✓ (3:00 အောက်)", "YouTube Shorts Ready ✓ (≤ 3:00)")
+                                    } else {
+                                        tr("Long Video (> 3:00) — Short တင်လိုလျှင် Shorts Safe ဖွင့်ထုတ်ပါ", "Long Video (> 3:00) — Enable Shorts Safe for Shorts")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isShortsReady) SuccessGreen else WarningAmber,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            val baseRecapTitle = uiState.sourceTitle.substringBeforeLast('.').ifBlank { "Full Recap" }
+                            val pinnedCommentText = tr(
+                                "ဇာတ်လမ်းအပြည့်အစုံ ($baseRecapTitle) ကို Channel ထဲမှာ ဝင်ကြည့်လို့ရပါတယ် 🎬🔥",
+                                "Watch the full recap ($baseRecapTitle) on our channel 🎬🔥",
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Pinned Comment", pinnedCommentText))
+                                    Toast.makeText(
+                                        context,
+                                        "Pinned Comment ကူးယူပြီးပါပြီ",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("hook_copy_pinned_comment_button"),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("Pinned Comment ကူးယူရန်", "Copy Pinned Comment"), color = TextPrimary)
+                            }
+                            Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 EmberGradientButton(
                                     text = tr("ဖွင့်ကြည့်မည်", "Play Trailer"),

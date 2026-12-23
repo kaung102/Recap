@@ -98,7 +98,18 @@ class BackgroundNotificationAndStudioTest {
             photoOverlays = listOf(PhotoOverlayItem("p1", "/tmp/logo.png", "logo.png", 0.2f, 0.3f, 0.25f, 0.8f)),
             textOverlays = listOf(TextOverlayItem("t1", "မြန်မာစာတန်း", 0.5f, 0.15f, 0.09f, 0.9f, 0xFFFFD54FL)),
             blurBox = BlurBoxSpec(enabled = true, left = 0.1f, top = 0.75f, width = 0.8f, height = 0.15f, blurStrength = 22),
-            watermark = WatermarkSpec(textEnabled = true, text = "azm", textOpacity = 0.55f, speed = 0.2f, textSizeScale = 1.1f, logoEnabled = true),
+            watermark = WatermarkSpec(
+                textEnabled = true,
+                text = "azm",
+                textOpacity = 0.55f,
+                speed = 0.2f,
+                textSizeScale = 1.1f,
+                logoEnabled = true,
+                logoMoving = false,
+                logoOpacity = 0.65f,
+                logoSpeed = 0.72f,
+                logoSizeScale = 1.4f,
+            ),
             lockOverlays = true,
             subtitleShortChunks = false,
             autoSaveSrt = true,
@@ -124,6 +135,10 @@ class BackgroundNotificationAndStudioTest {
         assertEquals(22, decoded.blurBox.blurStrength)
         assertTrue(decoded.watermark.textEnabled)
         assertEquals("azm", decoded.watermark.text)
+        assertFalse(decoded.watermark.logoMoving)
+        assertEquals(0.65f, decoded.watermark.logoOpacity, 0.001f)
+        assertEquals(0.72f, decoded.watermark.logoSpeed, 0.001f)
+        assertEquals(1.4f, decoded.watermark.logoSizeScale, 0.001f)
         assertTrue(decoded.lockOverlays)
         assertFalse(decoded.subtitleShortChunks)
         assertTrue(decoded.autoSaveSrt)

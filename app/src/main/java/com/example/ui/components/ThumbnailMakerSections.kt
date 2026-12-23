@@ -60,6 +60,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.remote.ThumbnailGenre
 import com.example.data.remote.ThumbnailTextPosition
+import com.example.data.remote.VideoThumbnailAnalysis
+import com.example.media.VideoMetadataHelper
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberDeep
@@ -250,6 +252,7 @@ fun ResultPosterCard(
     isGeneratingPoster: Boolean,
     isBusy: Boolean,
     selectedPosition: ThumbnailTextPosition,
+    resolutionLabel: String = "3D Donghua Poster",
     onSelectPosition: (ThumbnailTextPosition) -> Unit,
     onRegeneratePoster: () -> Unit,
     onUseOriginalFrame: () -> Unit = {},
@@ -280,7 +283,7 @@ fun ResultPosterCard(
                 border = BorderStroke(1.dp, SubtleBorder),
             ) {
                 Text(
-                    text = "3D Donghua Poster",
+                    text = resolutionLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = TextSecondary,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -853,3 +856,79 @@ fun YouTubeMetadataCard(
         }
     }
 }
+
+@Composable
+fun VideoAnalysisSummaryCard(
+    analysis: VideoThumbnailAnalysis,
+    timestampsMs: List<Long>,
+) {
+    val cyan = Color(0xFF00E5FF)
+    val gold = Color(0xFFFFD53D)
+    DarkStudioCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = cyan,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = "AI Video ခွဲခြမ်းစိတ်ဖြာမှု ရလဒ်",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
+            )
+        }
+        if (analysis.bestFrameIndices.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            val pickedLabels = analysis.bestFrameIndices.map { idx ->
+                val ts = timestampsMs.getOrNull(idx)?.let { VideoMetadataHelper.formatDuration(it) }
+                if (ts != null) "Frame #${idx + 1} ($ts)" else "Frame #${idx + 1}"
+            }
+            Text(
+                text = "ရွေးချယ်ထားသော အကောင်းဆုံး Frame: ${pickedLabels.joinToString(" • ")}",
+                style = MaterialTheme.typography.labelMedium,
+                color = cyan,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (analysis.protagonistAppearance.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "အဓိကဇာတ်ကောင် ပုံပန်းသွင်ပြင်",
+                style = MaterialTheme.typography.labelLarge,
+                color = gold,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = analysis.protagonistAppearance,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+            )
+        }
+        if (analysis.excitingScenes.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "ထူးခြားတဲ့ Scene များ",
+                style = MaterialTheme.typography.labelLarge,
+                color = gold,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                analysis.excitingScenes.take(4).forEach { scene ->
+                    Text(
+                        text = "▸ $scene",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                    )
+                }
+            }
+        }
+    }
+}
+

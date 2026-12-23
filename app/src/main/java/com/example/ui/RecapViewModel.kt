@@ -49,6 +49,7 @@ import com.example.data.remote.HookPlannerService
 import com.example.data.remote.ThumbnailGenre
 import com.example.data.remote.ThumbnailTextPosition
 import com.example.data.remote.TranslationBatchResult
+import com.example.data.remote.VideoThumbnailAnalysis
 import com.example.ui.theme.MyanmarSubtitleFont
 import com.example.media.AudioExtractor
 import com.example.media.CombineOutputResult
@@ -252,6 +253,15 @@ data class CombineClipsUiState(
 data class ThumbnailMakerUiState(
     val sourceBitmap: Bitmap? = null,
     val referencePhotos: List<Bitmap> = emptyList(),
+    val candidateVideoFrames: List<Bitmap> = emptyList(),
+    val candidateFrameTimestampsMs: List<Long> = emptyList(),
+    val bestFrameIndices: List<Int> = emptyList(),
+    val videoAnalysis: VideoThumbnailAnalysis? = null,
+    val isAnalyzingVideo: Boolean = false,
+    val statusPanelText: String = "",
+    val rewardPanelText: String = "",
+    val showSystemPanels: Boolean = true,
+    val showSystemHudRing: Boolean = false,
     val generatedPosterBitmap: Bitmap? = null,
     val renderedCoverBitmap: Bitmap? = null,
     val selectedGenre: ThumbnailGenre = ThumbnailGenre.MURIM,
@@ -260,6 +270,7 @@ data class ThumbnailMakerUiState(
     val suggestedTitles: List<String> = emptyList(),
     val selectedTitle: String = "",
     val bottomHookText: String = "",
+    val storySummary: String = "",
     val youtubeTitle: String = "",
     val youtubeDescription: String = "",
     val isGeneratingTitles: Boolean = false,
@@ -299,6 +310,10 @@ data class HookMakerUiState(
     val statusText: String = "",
     val planNote: String = "",
     val usedFallbackPlan: Boolean = false,
+    val endingCtaEnabled: Boolean = true,
+    val endingCtaText: String = FastVideoTools.DEFAULT_HOOK_CTA_TEXT,
+    val endingCtaDurationSec: Int = 3,
+    val shortsSafeCap: Boolean = true,
     val outputResult: CombineOutputResult? = null,
     val errorMessage: String? = null,
 ) {
@@ -3195,6 +3210,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     segments = segments,
                     settings = renderSettings,
                     outputFile = outFile,
+                    apiKeys = currentSettings.geminiApiKeys,
                 ) { prog ->
                     readBatteryTempC()?.let { t ->
                         if (peakTempC == null || t > (peakTempC ?: 0f)) peakTempC = t
@@ -3792,31 +3808,132 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pickThumbnailVideo(uri: Uri) {
         viewModelScope.launch {
-            _thumbnailState.update { it.copy(errorMessage = null, infoMessage = null) }
+            _thumbnailState.update {
+                it.copy(
+                    isBusy = true,
+                    errorMessage = null,
+                    infoMessage = null,
+                    videoAnalysis = null,
+                    bestFrameIndices = emptyList(),
+                )
+            }
             try {
                 val probe = VideoMetadataHelper.probeVideo(appContext, uri)
-                val firstThumb = probe.previewThumbnail
+                val durMs = probe.durationMs.coerceAtLeast(1000L)
+                val extracted = withContext(Dispatchers.IO) {
+                    val timestamps = VideoFrameExtractor.computeSampleTimestamps(durMs, frameCount = 8)
+                    val retriever = MediaMetadataRetriever()
+                    val pairs = mutableListOf<Pair<Long, Bitmap>>()
+                    try {
+                        retriever.setDataSource(appContext, uri)
+                        for (ms in timestamps) {
+                            val raw = retriever.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                ?: retriever.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                            if (raw != null) {
+                                val scaled = scaleBitmapForThumbnailRef(raw, maxWidthPx = 640)
+                                if (scaled !== raw) raw.recycle()
+                                pairs.add(ms to scaled)
+                            }
+                        }
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                    pairs
+                }
+
+                val frameBitmaps = extracted.map { it.second }
+                val frameTimes = extracted.map { it.first }
+                val initialRefs = when {
+                    frameBitmaps.size >= 4 -> listOf(
+                        frameBitmaps[0],
+                        frameBitmaps[frameBitmaps.size / 3],
+                        frameBitmaps[(frameBitmaps.size * 2) / 3],
+                        frameBitmaps.last(),
+                    )
+                    frameBitmaps.isNotEmpty() -> frameBitmaps
+                    probe.previewThumbnail != null -> listOf(probe.previewThumbnail)
+                    else -> emptyList()
+                }
+                val firstThumb = initialRefs.firstOrNull() ?: probe.previewThumbnail
+
                 _thumbnailState.update { prev ->
-                    val nextRefs = if (firstThumb != null) {
-                        (prev.referencePhotos + firstThumb).takeLast(4)
-                    } else prev.referencePhotos
                     prev.copy(
+                        isBusy = false,
                         sourceBitmap = firstThumb,
-                        referencePhotos = nextRefs,
+                        referencePhotos = initialRefs,
+                        candidateVideoFrames = frameBitmaps,
+                        candidateFrameTimestampsMs = frameTimes,
+                        bestFrameIndices = emptyList(),
+                        videoAnalysis = null,
+                        generatedPosterBitmap = null,
+                        renderedCoverBitmap = null,
+                        posterStyle = ThumbnailPosterStyle.DONGHUA_SYSTEM,
                         isVideoSource = true,
                         sourceDurationMs = probe.durationMs,
-                        durationLabel = VideoMetadataHelper.formatDuration(probe.durationMs.coerceAtLeast(1000L)),
+                        durationLabel = VideoMetadataHelper.formatDuration(durMs),
                         currentPositionMs = (probe.durationMs / 4L).coerceAtLeast(0L),
                         sourceUri = uri,
+                        infoMessage = if (frameBitmaps.isNotEmpty()) {
+                            "Video ထဲမှ Frame ${frameBitmaps.size} ပုံ ထုတ်ယူပြီးပါပြီ။ \"Video ခွဲခြမ်းပြီး Thumbnail ထုတ်မည်\" ကို နှိပ်ပါ။"
+                        } else {
+                            "Video ဖွင့်ပြီးပါပြီ။ Frame များကို ရွေးချယ်နိုင်ပါသည်။"
+                        },
                     )
                 }
             } catch (e: Exception) {
                 _thumbnailState.update {
-                    it.copy(errorMessage = e.localizedMessage ?: "Could not load video frame.")
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = e.localizedMessage ?: "Could not load video frame.",
+                    )
                 }
             }
         }
     }
+
+    private fun scaleBitmapForThumbnailRef(source: Bitmap, maxWidthPx: Int): Bitmap {
+        if (source.width <= maxWidthPx || maxWidthPx <= 0) return source
+        val ratio = maxWidthPx.toFloat() / source.width.toFloat()
+        val targetH = (source.height * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, maxWidthPx, targetH, true)
+    }
+
+    fun selectCandidateVideoFrameAsPrimary(index: Int) {
+        val prev = _thumbnailState.value
+        val frame = prev.candidateVideoFrames.getOrNull(index) ?: return
+        val tsMs = prev.candidateFrameTimestampsMs.getOrNull(index) ?: prev.currentPositionMs
+        val updatedRefs = buildList {
+            add(frame)
+            prev.referencePhotos.forEach { if (it !== frame && size < 4) add(it) }
+        }
+        _thumbnailState.update {
+            it.copy(
+                sourceBitmap = frame,
+                referencePhotos = updatedRefs,
+                currentPositionMs = tsMs,
+                infoMessage = "Frame #${index + 1} (${VideoMetadataHelper.formatDuration(tsMs)}) ကို အဓိက ကိုးကားပုံအဖြစ် ရွေးပြီးပါပြီ။",
+            )
+        }
+    }
+
+    fun updateThumbnailStatusPanelText(text: String) {
+        _thumbnailState.update { it.copy(statusPanelText = text) }
+    }
+
+    fun updateThumbnailRewardPanelText(text: String) {
+        _thumbnailState.update { it.copy(rewardPanelText = text) }
+    }
+
+    fun toggleThumbnailSystemPanels(show: Boolean) {
+        _thumbnailState.update { it.copy(showSystemPanels = show) }
+    }
+
+    fun toggleThumbnailSystemHudRing(show: Boolean) {
+        _thumbnailState.update { it.copy(showSystemHudRing = show) }
+    }
+
+    private fun parsePanelLines(raw: String): List<String> =
+        raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(4).toList()
 
     fun pickThumbnailImage(uri: Uri) {
         addThumbnailReferenceImages(listOf(uri))
@@ -3950,6 +4067,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         sizeTier: Int,
         position: ThumbnailTextPosition,
         style: ThumbnailPosterStyle,
+        statusPanelText: String = _thumbnailState.value.statusPanelText,
+        rewardPanelText: String = _thumbnailState.value.rewardPanelText,
+        showSystemPanels: Boolean = _thumbnailState.value.showSystemPanels,
+        showSystemHudRing: Boolean = _thumbnailState.value.showSystemHudRing,
     ) {
         val base = _thumbnailState.value.generatedPosterBitmap ?: return
         thumbnailPreviewJob?.cancel()
@@ -3970,9 +4091,151 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     position = position,
                     fontId = fontId,
                     style = style,
+                    statusPanelLines = parsePanelLines(statusPanelText),
+                    rewardPanelLines = parsePanelLines(rewardPanelText),
+                    showSystemPanels = showSystemPanels,
+                    showSystemHudRing = showSystemHudRing,
                 )
             }
             _thumbnailState.update { it.copy(renderedCoverBitmap = rendered) }
+        }
+    }
+
+    /**
+     * Full 3-step Video-to-Donghua-System Thumbnail workflow:
+     * 1. Analyzes extracted video frames to find protagonist appearance, best reference frames,
+     *    exciting scenes, status/reward panel lines, and Burmese Unicode headline + 15 titles.
+     * 2. Generates a fresh 16:9 (1536x864) Donghua System key-art poster using the AI-picked
+     *    reference frames and protagonist description.
+     * 3. Generates YouTube Title & Description in parallel.
+     */
+    fun runVideoToDonghuaThumbnailWorkflow() {
+        val current = _thumbnailState.value
+        val framesToAnalyze = current.candidateVideoFrames.ifEmpty {
+            current.referencePhotos.ifEmpty { listOfNotNull(current.sourceBitmap) }
+        }
+        if (framesToAnalyze.isEmpty()) {
+            _thumbnailState.update { it.copy(errorMessage = "Video ဖိုင် (သို့) Frame ပုံများကို အရင်ရွေးပေးပါ။") }
+            return
+        }
+
+        viewModelScope.launch {
+            val apiKey = settingsRepo.getCurrentSettings().geminiApiKeysRaw
+            if (apiKey.isBlank()) {
+                _thumbnailState.update { it.copy(errorMessage = "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။") }
+                return@launch
+            }
+            _thumbnailState.update {
+                it.copy(
+                    isAnalyzingVideo = true,
+                    isGeneratingTitles = true,
+                    isGeneratingPoster = true,
+                    isGeneratingMetadata = true,
+                    posterStyle = ThumbnailPosterStyle.DONGHUA_SYSTEM,
+                    errorMessage = null,
+                    infoMessage = null,
+                )
+            }
+
+            val analysis = try {
+                thumbnailAiService.analyzeVideoForDonghuaThumbnail(
+                    apiKey = apiKey,
+                    candidateFrames = framesToAnalyze,
+                    genre = current.selectedGenre,
+                    storyContext = current.storySummary,
+                )
+            } catch (e: Exception) {
+                _thumbnailState.update {
+                    it.copy(
+                        isAnalyzingVideo = false,
+                        isGeneratingTitles = false,
+                        isGeneratingPoster = false,
+                        isGeneratingMetadata = false,
+                        errorMessage = e.localizedMessage ?: "Video ကို ခွဲခြမ်းစိတ်ဖြာမရပါ။",
+                    )
+                }
+                return@launch
+            }
+
+            val pickedRefs = buildList {
+                analysis.bestFrameIndices.forEach { idx ->
+                    framesToAnalyze.getOrNull(idx)?.let { if (!contains(it)) add(it) }
+                }
+                if (isEmpty()) addAll(framesToAnalyze.take(3))
+            }.take(4)
+
+            val chosenHeadline = analysis.headline.ifBlank { analysis.titles.firstOrNull().orEmpty() }
+            val chosenHook = analysis.bottomHook.ifBlank { analysis.titles.getOrNull(1).orEmpty() }
+            val mergedStory = analysis.storySummary.ifBlank { current.storySummary }
+
+            _thumbnailState.update { prev ->
+                prev.copy(
+                    isAnalyzingVideo = false,
+                    isGeneratingTitles = false,
+                    videoAnalysis = analysis,
+                    bestFrameIndices = analysis.bestFrameIndices,
+                    referencePhotos = pickedRefs,
+                    sourceBitmap = pickedRefs.firstOrNull() ?: prev.sourceBitmap,
+                    storySummary = mergedStory,
+                    statusPanelText = analysis.leftStatusPanel.joinToString("\n"),
+                    rewardPanelText = analysis.rightRewardPanel.joinToString("\n"),
+                    suggestedTitles = analysis.titles,
+                    selectedTitle = chosenHeadline,
+                    bottomHookText = chosenHook,
+                    renderedCoverBitmap = null,
+                )
+            }
+
+            val posterDeferred = async {
+                runCatching {
+                    thumbnailAiService.generate3dDonghuaPosterResult(
+                        apiKey = apiKey,
+                        referenceBitmaps = pickedRefs,
+                        genre = current.selectedGenre,
+                        selectedTitle = chosenHeadline,
+                        storyContext = mergedStory,
+                        posterStyle = ThumbnailPosterStyle.DONGHUA_SYSTEM,
+                        protagonistDescription = analysis.protagonistAppearance,
+                    )
+                }
+            }
+            val metaDeferred = async {
+                runCatching {
+                    thumbnailAiService.generateYoutubeMetadata(
+                        apiKey = apiKey,
+                        referenceBitmaps = pickedRefs,
+                        genre = current.selectedGenre,
+                        selectedTitle = chosenHeadline,
+                        storyContext = mergedStory,
+                    )
+                }
+            }
+
+            val posterRes = posterDeferred.await()
+            val metaRes = metaDeferred.await()
+
+            _thumbnailState.update { prev ->
+                val posterResult = posterRes.getOrNull()
+                val posterErr = posterRes.exceptionOrNull()?.localizedMessage?.take(220)
+                val engineSuffix = if (posterResult?.usedFreeFallback == true) " (Free Flux AI)" else ""
+                prev.copy(
+                    isGeneratingPoster = false,
+                    isGeneratingMetadata = false,
+                    generatedPosterBitmap = posterResult?.bitmap,
+                    youtubeTitle = metaRes.getOrNull()?.title ?: chosenHeadline,
+                    youtubeDescription = metaRes.getOrNull()?.description ?: prev.youtubeDescription,
+                    errorMessage = if (posterRes.isFailure) {
+                        "AI Poster ဖန်တီးမရပါ: ${posterErr ?: "image model error"}"
+                    } else {
+                        null
+                    },
+                    infoMessage = when {
+                        posterRes.isSuccess && metaRes.isSuccess -> "Video ခွဲခြမ်းမှု၊ Status/Reward Panels၊ 1536×864 Donghua System Poster$engineSuffix နဲ့ မြန်မာခေါင်းစဉ် အားလုံး အဆင်သင့်ဖြစ်ပါပြီ။"
+                        posterRes.isFailure -> "Video ခွဲခြမ်းမှုနဲ့ မြန်မာခေါင်းစဉ်တွေ ထွက်လာပါပြီ။ Poster အတွက် Retry နှိပ်နိုင်သလို မူရင်း Frame ကိုလည်း သုံးနိုင်ပါသည်။"
+                        else -> "1536×864 Donghua System Thumbnail$engineSuffix အဆင်သင့်ဖြစ်ပါပြီ။"
+                    },
+                )
+            }
         }
     }
 
@@ -4001,7 +4264,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             val titles = try {
-                thumbnailAiService.generate15Titles(apiKey, photos, current.selectedGenre)
+                thumbnailAiService.generate15Titles(apiKey, photos, current.selectedGenre, current.storySummary)
             } catch (e: Exception) {
                 _thumbnailState.update {
                     it.copy(
@@ -4028,12 +4291,26 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             // Run 3D Donghua Poster + YouTube Title/Description in parallel
             val posterDeferred = async {
                 runCatching {
-                    thumbnailAiService.generate3dDonghuaPosterResult(apiKey, photos, current.selectedGenre, chosenTitle)
+                    thumbnailAiService.generate3dDonghuaPosterResult(
+                        apiKey = apiKey,
+                        referenceBitmaps = photos,
+                        genre = current.selectedGenre,
+                        selectedTitle = chosenTitle,
+                        storyContext = current.storySummary,
+                        posterStyle = current.posterStyle,
+                        protagonistDescription = current.videoAnalysis?.protagonistAppearance.orEmpty(),
+                    )
                 }
             }
             val metaDeferred = async {
                 runCatching {
-                    thumbnailAiService.generateYoutubeMetadata(apiKey, photos, current.selectedGenre, chosenTitle)
+                    thumbnailAiService.generateYoutubeMetadata(
+                        apiKey,
+                        photos,
+                        current.selectedGenre,
+                        chosenTitle,
+                        current.storySummary,
+                    )
                 }
             }
 
@@ -4091,10 +4368,13 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             _thumbnailState.update { it.copy(isGeneratingPoster = true, errorMessage = null) }
             val res = runCatching {
                 thumbnailAiService.generate3dDonghuaPosterResult(
-                    apiKey,
-                    photos,
-                    current.selectedGenre,
-                    current.selectedTitle.ifBlank { "Epic Donghua Recap" },
+                    apiKey = apiKey,
+                    referenceBitmaps = photos,
+                    genre = current.selectedGenre,
+                    selectedTitle = current.selectedTitle.ifBlank { "Epic Movie Recap" },
+                    storyContext = current.storySummary,
+                    posterStyle = current.posterStyle,
+                    protagonistDescription = current.videoAnalysis?.protagonistAppearance.orEmpty(),
                 )
             }
             _thumbnailState.update { prev ->
@@ -4134,7 +4414,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     apiKey,
                     photos,
                     current.selectedGenre,
-                    current.selectedTitle.ifBlank { "Epic Donghua Recap" },
+                    current.selectedTitle.ifBlank { "Epic Movie Recap" },
+                    current.storySummary,
                 )
             }
             _thumbnailState.update { prev ->
@@ -4158,6 +4439,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateThumbnailStorySummary(text: String) {
+        _thumbnailState.update { it.copy(storySummary = text) }
+    }
+
     fun burnBurmeseTextAndSaveThumbnail(
         headline: String,
         bottomHookText: String = "",
@@ -4168,6 +4453,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         sizeTier: Int,
         position: ThumbnailTextPosition,
         style: ThumbnailPosterStyle = _thumbnailState.value.posterStyle,
+        statusPanelText: String = _thumbnailState.value.statusPanelText,
+        rewardPanelText: String = _thumbnailState.value.rewardPanelText,
+        showSystemPanels: Boolean = _thumbnailState.value.showSystemPanels,
+        showSystemHudRing: Boolean = _thumbnailState.value.showSystemHudRing,
     ) {
         val state = _thumbnailState.value
         val base = state.generatedPosterBitmap ?: state.sourceBitmap ?: return
@@ -4189,6 +4478,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         position = position,
                         fontId = fontId,
                         style = style,
+                        statusPanelLines = parsePanelLines(statusPanelText),
+                        rewardPanelLines = parsePanelLines(rewardPanelText),
+                        showSystemPanels = showSystemPanels,
+                        showSystemHudRing = showSystemHudRing,
                     )
                 }
                 FastVideoTools.saveThumbnailBitmapToGallery(
@@ -4196,6 +4489,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     bitmap = rendered,
                     title = headline.take(24).ifBlank { "RecapCover" },
                 )
+                val resLabel = if (style == ThumbnailPosterStyle.DONGHUA_SYSTEM) "1536×864 Donghua System" else "1280×720 Epic Donghua"
                 _thumbnailState.update {
                     it.copy(
                         isBusy = false,
@@ -4203,7 +4497,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         textPosition = position,
                         posterStyle = style,
                         bottomHookText = bottomHookText,
-                        infoMessage = "Epic Donghua Thumbnail ကို Pictures/RecapStudio ထဲသို့ သိမ်းပြီးပါပြီ။",
+                        infoMessage = "$resLabel Thumbnail ကို Pictures/RecapStudio ထဲသို့ သိမ်းပြီးပါပြီ။",
                     )
                 }
             } catch (e: Exception) {
@@ -4586,6 +4880,22 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleHookEndingCta(enabled: Boolean) {
+        _hookState.update { it.copy(endingCtaEnabled = enabled) }
+    }
+
+    fun updateHookEndingCtaText(text: String) {
+        _hookState.update { it.copy(endingCtaText = text.take(80)) }
+    }
+
+    fun selectHookEndingCtaDurationSec(seconds: Int) {
+        _hookState.update { it.copy(endingCtaDurationSec = seconds.coerceIn(2, 6)) }
+    }
+
+    fun toggleHookShortsSafeCap(enabled: Boolean) {
+        _hookState.update { it.copy(shortsSafeCap = enabled) }
+    }
+
     fun exportHookTrailer() {
         val state = _hookState.value
         val sourceUri = state.sourceUri ?: return
@@ -4611,11 +4921,16 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 val baseTitle = state.sourceTitle.substringBeforeLast('.').ifBlank { "Recap" }
                 val outTitle = "${baseTitle}_Hook_${state.targetMinutes}m"
                 val ranges = enabled.map { it.startMs to it.endMs }
+                val ctaText = if (state.endingCtaEnabled) state.endingCtaText.trim() else ""
+                val applyShortsCap = state.shortsSafeCap && state.targetMinutes <= 3
                 val result = FastVideoTools.buildHookTrailer(
                     context = appContext,
                     sourceUri = sourceUri,
                     outputTitle = outTitle,
                     rangesMs = ranges,
+                    endingCtaText = ctaText,
+                    endingCtaDurationSec = state.endingCtaDurationSec,
+                    shortsSafeCap = applyShortsCap,
                 ) { prog ->
                     RecapBackgroundService.updateTask(appContext, taskKey, "Hook Trailer ${prog.percent}%")
                     _hookState.update {

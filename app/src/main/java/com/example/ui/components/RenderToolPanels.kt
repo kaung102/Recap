@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -55,6 +56,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -837,12 +839,19 @@ private fun ExtrasToolPanel(
         ) {
             Column {
                 Text(tr("Watermarks (စာ/လိုဂို)", "Watermarks (Text / Logo)"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                val statusParts = buildList {
+                    if (config.watermark.textEnabled && config.watermark.text.isNotBlank()) {
+                        add(tr("စာသား: ${config.watermark.text}", "Text: ${config.watermark.text}"))
+                    }
+                    if (config.watermark.logoEnabled && config.photoOverlays.isNotEmpty()) {
+                        add(
+                            if (config.watermark.logoMoving) tr("လိုဂို: ပြေး", "Logo: Moving")
+                            else tr("လိုဂို: ဖွင့်", "Logo: On")
+                        )
+                    }
+                }
                 Text(
-                    text = if (config.watermark.textEnabled && config.watermark.text.isNotBlank()) {
-                        tr("စာသား: ${config.watermark.text}", "Text: ${config.watermark.text}")
-                    } else {
-                        tr("ပိတ်ထားသည်", "Off")
-                    },
+                    text = if (statusParts.isEmpty()) tr("ပိတ်ထားသည်", "Off") else statusParts.joinToString(" • "),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted,
                 )
@@ -900,6 +909,9 @@ fun WatermarksBottomSheet(
         }
     }
     var wmTextDraft by remember { mutableStateOf(config.watermark.text) }
+    LaunchedEffect(config.watermark.text) {
+        if (wmTextDraft != config.watermark.text) wmTextDraft = config.watermark.text
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -910,6 +922,7 @@ fun WatermarksBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -965,12 +978,13 @@ fun WatermarksBottomSheet(
             SwitchSettingRow(
                 title = tr("လိုဂို Watermark", "Logo Watermark"),
                 subtitle = if (config.photoOverlays.isEmpty()) {
-                    tr("လိုဂိုပုံ ရွေးပြီး ကြိုက်တဲ့နေရာ ဆွဲရွှေ့နိုင်ပါသည်", "Pick a logo image and drag it anywhere")
+                    tr("လိုဂိုပုံ ရွေးပြီး ဟိုပြေးဒီပြေး သို့မဟုတ် တစ်နေရာထဲ ထားနိုင်ပါသည်", "Pick a logo image and roam or place it anywhere")
                 } else if (wm.logoEnabled) {
-                    tr(
-                        "Preview ပေါ်မှာ ဆွဲရွှေ့နိုင်သည်၊ ပိတ်ရင် Preview/Render နှစ်ခုလုံး ပျောက်မည်",
-                        "Draggable on Preview; turning off hides it in Preview & Render",
-                    )
+                    if (wm.logoMoving) {
+                        tr("ဗီဒီယိုထဲမှာ အလိုအလျောက် ဟိုပြေးဒီပြေး ရွေ့နေမည်", "Drifts across the video automatically")
+                    } else {
+                        tr("Preview ပေါ်မှာ ဆွဲရွှေ့နိုင်သည်", "Draggable on Preview")
+                    }
                 } else {
                     tr(
                         "Preview နဲ့ Render မှာ ဖျောက်ထားသည် (${config.photoOverlays.size} ပုံ သိမ်းထား)",
@@ -987,6 +1001,48 @@ fun WatermarksBottomSheet(
                     )
                 },
             )
+            AnimatedVisibility(visible = wm.logoEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SwitchSettingRow(
+                        title = tr("လိုဂို ဟိုပြေးဒီပြေး ရွေ့မည်", "Move logo around"),
+                        subtitle = if (wm.logoMoving) {
+                            tr("စာသား Watermark လို အလိုအလျောက် ရွေ့လျားနေမည်", "Bounces gently like Text Watermark")
+                        } else {
+                            tr("Preview ပေါ်မှာ ကိုယ်တိုင် ဆွဲချထားသည့် နေရာတွင် ရပ်နေမည်", "Stays fixed where you drag it")
+                        },
+                        checked = wm.logoMoving,
+                        onCheckedChange = { moving ->
+                            onUpdateConfig(config.copy(watermark = wm.copy(logoMoving = moving)))
+                        },
+                    )
+                    SliderLabeled(
+                        label = tr("လိုဂို အကြည်အထူ (Opacity)", "Logo opacity"),
+                        valueText = "${(wm.logoOpacity * 100).roundToInt()}%",
+                        value = wm.logoOpacity,
+                        range = 0.15f..1.0f,
+                    ) {
+                        onUpdateConfig(config.copy(watermark = wm.copy(logoOpacity = it)))
+                    }
+                    AnimatedVisibility(visible = wm.logoMoving) {
+                        SliderLabeled(
+                            label = tr("လိုဂို အမြန်နှုန်း (Speed)", "Logo speed"),
+                            valueText = "${(wm.logoSpeed * 100).roundToInt()}%",
+                            value = wm.logoSpeed,
+                            range = 0.05f..1.0f,
+                        ) {
+                            onUpdateConfig(config.copy(watermark = wm.copy(logoSpeed = it)))
+                        }
+                    }
+                    SliderLabeled(
+                        label = tr("လိုဂို အရွယ်အစား (Size)", "Logo size"),
+                        valueText = "${(wm.logoSizeScale * 100).roundToInt()}%",
+                        value = wm.logoSizeScale,
+                        range = 0.4f..2.0f,
+                    ) {
+                        onUpdateConfig(config.copy(watermark = wm.copy(logoSizeScale = it)))
+                    }
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = CardSurfaceElevated,

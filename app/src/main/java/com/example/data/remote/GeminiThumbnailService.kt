@@ -3,6 +3,8 @@ package com.example.data.remote
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import com.example.media.ThumbnailPosterRenderer
+import com.example.media.ThumbnailPosterStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -39,7 +41,7 @@ enum class ThumbnailGenre(
         "murim",
         "🐉",
         "သိုင်းလောက / Murim",
-        "bright vivid sunlit 3D Chinese Donghua Xianxia fantasy movie poster, radiant blue sky with luminous golden magic circle halo behind the hero, floating celestial palaces with waterfalls and pink cherry blossoms, majestic glowing blue-white dragon spiraling in clouds, vibrant high-saturation anime lighting",
+        "vivid high-detail 3D Chinese Donghua / Wuxia martial arts movie poster matching the exact setting, costumes, lighting, and characters shown in the story references",
     ),
     ROMANCE(
         "romance",
@@ -89,6 +91,18 @@ data class PosterGenerationResult(
     val bitmap: Bitmap,
     val engineLabel: String,
     val usedFreeFallback: Boolean,
+)
+
+data class VideoThumbnailAnalysis(
+    val bestFrameIndices: List<Int>,
+    val protagonistAppearance: String,
+    val storySummary: String,
+    val excitingScenes: List<String>,
+    val leftStatusPanel: List<String>,
+    val rightRewardPanel: List<String>,
+    val headline: String,
+    val bottomHook: String,
+    val titles: List<String>,
 )
 
 internal data class DiscoveredGeminiModels(
@@ -163,10 +177,12 @@ class GeminiThumbnailService {
         apiKey: String,
         referenceBitmaps: List<Bitmap>,
         genre: ThumbnailGenre,
+        storyContext: String = "",
     ): List<String> = withContext(Dispatchers.IO) {
         val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
         require(candidateKeys.isNotEmpty()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
         require(referenceBitmaps.isNotEmpty()) { "ပုံ (သို့) Video Frame အနည်းဆုံး ၁ ပုံ ရွေးပေးပါ။" }
+        val cleanStory = storyContext.trim().take(1200)
 
         val parts = JSONArray().apply {
             referenceBitmaps.take(4).forEach { bmp ->
@@ -178,12 +194,14 @@ class GeminiThumbnailService {
                     """
                     You are a viral Burmese YouTube Movie Recap / Donghua thumbnail copywriter.
                     Analyze the attached frames carefully (characters, weapons, aura, monsters, setting, conflict, emotion).
+                    ${if (cleanStory.isNotBlank()) "ACTUAL STORY SUMMARY (STRICTLY stay faithful to this — do NOT contradict it):\n$cleanStory\n" else ""}
                     Ignore any watermarks, logos, or existing subtitles in the frames.
                     Genre: ${genre.label} (${genre.promptStyle}).
 
-                    Generate EXACTLY 15 catchy, high-CTR Burmese thumbnail titles (ခေါင်းစဉ် ၁၅ ခု).
+                    Generate EXACTLY 15 catchy, high-CTR Burmese thumbnail titles (ခေါင်းစဉ် ၁၅ ခု) that ACCURATELY match this exact story.
                     Rules:
                     - Write in natural, exciting spoken Burmese (မြန်မာစကားပြော/ရုပ်ရှင်အကျဉ်းပုံစံ).
+                    - NEVER invent events, dragons, powers, or characters that are not in the frames or story summary.
                     - Short and punchy for thumbnails (about 6–14 Burmese words each).
                     - Return ONLY a JSON object in this exact shape (no markdown fences):
                     {"titles": ["...", "...", ...]}
@@ -229,6 +247,108 @@ class GeminiThumbnailService {
     }
 
     /**
+     * Step 1 & Step 3 Video Analysis Workflow:
+     * Inspects sampled frames extracted from the uploaded video (indexed 0..N-1),
+     * identifies the main protagonist's face/hairstyle/outfit, picks the best reference frame(s),
+     * extracts exciting scenes, system status & reward details, and generates accurate Burmese
+     * Unicode headline + 15 title suggestions grounded in the actual video.
+     */
+    suspend fun analyzeVideoForDonghuaThumbnail(
+        apiKey: String,
+        candidateFrames: List<Bitmap>,
+        genre: ThumbnailGenre,
+        storyContext: String = "",
+    ): VideoThumbnailAnalysis = withContext(Dispatchers.IO) {
+        val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
+        require(candidateKeys.isNotEmpty()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
+        require(candidateFrames.isNotEmpty()) { "Video ဖိုင်ထဲမှ Frame များ မရှိသေးပါ။" }
+
+        val framesToAnalyze = candidateFrames.take(8)
+        val cleanStory = storyContext.trim().take(1200)
+
+        val parts = JSONArray().apply {
+            framesToAnalyze.forEachIndexed { idx, bmp ->
+                put(JSONObject().put("text", "Frame $idx:"))
+                put(bitmapToInlinePart(bmp, maxDim = 512, quality = 74))
+            }
+            put(
+                JSONObject().put(
+                    "text",
+                    """
+                    You are a professional AI video analyzer and Chinese Donghua YouTube thumbnail designer.
+                    Inspect the ${framesToAnalyze.size} video frames labeled Frame 0 through Frame ${framesToAnalyze.lastIndex}.
+                    Ignore any subtitles, channel logos, timestamps, or watermarks inside the frames.
+                    ${if (cleanStory.isNotBlank()) "USER STORY HINT (stay consistent with this):\n$cleanStory\n" else ""}
+                    Genre: ${genre.label}.
+
+                    STEP 1 — VIDEO ANALYSIS:
+                    - Identify the main protagonist (face, hairstyle, clothing colors, cultivation/action appearance).
+                    - Select the BEST 1 to 3 frame indices (0..${framesToAnalyze.lastIndex}) that clearly show the protagonist or the most visually attractive, exciting moment (rank the single best hero-reference frame FIRST).
+                    - Find the most exciting scenes, powerful moments, special abilities, system upgrades, rewards, missions, and major plot events actually shown in these frames.
+
+                    STEP 2 — SYSTEM PANEL DATA (keep concise, accurate to the story — DO NOT fabricate random unrelated events):
+                    - leftStatusPanel: 3 short items for the Character Status holographic panel (e.g., "Role: ...", "Level/Power: ...", "Skill: ..."). Short enough to fit cleanly on a thumbnail panel (under 24 chars each).
+                    - rightRewardPanel: 3 short items for the System Rewards holographic panel (e.g., "Reward: ...", "Upgrade: ...", "Quest: ..."). Short enough to fit cleanly (under 24 chars each).
+
+                    STEP 3 — BURMESE UNICODE HEADLINE:
+                    - Write an exciting, natural Burmese Unicode headline based on the ACTUAL video events.
+                    - Zero spelling errors, zero meaningless Burmese words.
+                    - Provide bottomHook (1 short punchy Burmese line) and 15 varied catchy Burmese thumbnail titles (6–14 Burmese words each).
+
+                    Return ONLY valid JSON (no markdown fences):
+                    {
+                      "bestFrameIndices": [0, 2],
+                      "protagonistAppearance": "concise English description of face, hair, clothing colors, weapon/aura",
+                      "storySummary": "2-3 clear sentences in Burmese or English summarizing what actually happens in the video",
+                      "excitingScenes": ["short scene 1", "short scene 2", "short scene 3"],
+                      "leftStatusPanel": ["...", "...", "..."],
+                      "rightRewardPanel": ["...", "...", "..."],
+                      "headline": "punchy Burmese Unicode headline",
+                      "bottomHook": "short Burmese Unicode hook line",
+                      "titles": ["...", "...", "..."]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+        }
+
+        val body = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", 0.55)
+                    put("responseMimeType", "application/json")
+                },
+            )
+        }.toString()
+
+        var lastError: Throwable? = null
+        for (cleanKey in candidateKeys) {
+            val models = discoverModels(cleanKey).textModels
+            for (model in models.take(6)) {
+                try {
+                    val raw = postGenerateContent(cleanKey, model, body)
+                    val text = extractFirstText(raw)
+                    val parsed = parseVideoAnalysisResponse(text, frameCount = framesToAnalyze.size)
+                    if (parsed.headline.isNotBlank() || parsed.titles.isNotEmpty()) {
+                        GeminiKeyPool.markSuccess(cleanKey)
+                        return@withContext parsed
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    val msg = e.message.orEmpty()
+                    if (GeminiKeyPool.shouldFailoverToNextKey(msg)) {
+                        GeminiKeyPool.recordError(cleanKey, msg)
+                        break
+                    }
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("Video ကို ခွဲခြမ်းစိတ်ဖြာမရပါ။")
+    }
+
+    /**
      * Generates a brand-new, story-matched 16:9 3D Donghua Poster image using Gemini native
      * image generation. First extracts a clean visual story brief from the video frames
      * (explicitly discarding subtitles, timestamps, and watermarks), then paints a completely
@@ -239,13 +359,27 @@ class GeminiThumbnailService {
         referenceBitmaps: List<Bitmap>,
         genre: ThumbnailGenre,
         selectedTitle: String,
-    ): Bitmap = generate3dDonghuaPosterResult(apiKey, referenceBitmaps, genre, selectedTitle).bitmap
+        storyContext: String = "",
+        posterStyle: ThumbnailPosterStyle = ThumbnailPosterStyle.EPIC_DONGHUA,
+        protagonistDescription: String = "",
+    ): Bitmap = generate3dDonghuaPosterResult(
+        apiKey = apiKey,
+        referenceBitmaps = referenceBitmaps,
+        genre = genre,
+        selectedTitle = selectedTitle,
+        storyContext = storyContext,
+        posterStyle = posterStyle,
+        protagonistDescription = protagonistDescription,
+    ).bitmap
 
     suspend fun generate3dDonghuaPosterResult(
         apiKey: String,
         referenceBitmaps: List<Bitmap>,
         genre: ThumbnailGenre,
         selectedTitle: String,
+        storyContext: String = "",
+        posterStyle: ThumbnailPosterStyle = ThumbnailPosterStyle.EPIC_DONGHUA,
+        protagonistDescription: String = "",
     ): PosterGenerationResult = withContext(Dispatchers.IO) {
         val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
         require(candidateKeys.isNotEmpty()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
@@ -254,10 +388,20 @@ class GeminiThumbnailService {
         val firstKey = candidateKeys.first()
         val discovered = discoverModels(firstKey)
         val storySceneBrief = runCatching {
-            buildStoryScenePrompt(firstKey, discovered.textModels, referenceBitmaps, genre, selectedTitle)
+            buildStoryScenePrompt(firstKey, discovered.textModels, referenceBitmaps, genre, selectedTitle, storyContext)
         }.getOrDefault("")
 
-        val effectivePrompt = buildPosterGenerationPrompt(genre, selectedTitle, storySceneBrief)
+        val isSystemStyle = posterStyle == ThumbnailPosterStyle.DONGHUA_SYSTEM
+        val effectivePrompt = if (isSystemStyle) {
+            buildDonghuaSystemPosterPrompt(
+                selectedTitle = selectedTitle,
+                storySceneBrief = storySceneBrief,
+                storyContext = storyContext,
+                protagonistDescription = protagonistDescription,
+            )
+        } else {
+            buildPosterGenerationPrompt(genre, selectedTitle, storySceneBrief, storyContext)
+        }
 
         val parts = JSONArray().apply {
             referenceBitmaps.take(3).forEach { bmp ->
@@ -324,9 +468,15 @@ class GeminiThumbnailService {
 
         // Gemini free-tier keys return HTTP 429 (limit: 0) for image models.
         // Fall back automatically to Pollinations.ai Flux using Gemini Vision's story scene brief!
-        val fluxPrompt = buildFluxPosterPrompt(genre, storySceneBrief)
+        val fluxPrompt = if (isSystemStyle) {
+            buildDonghuaSystemFluxPrompt(storySceneBrief, protagonistDescription)
+        } else {
+            buildFluxPosterPrompt(genre, storySceneBrief)
+        }
+        val targetW = if (isSystemStyle) ThumbnailPosterRenderer.SYSTEM_OUT_W else 1280
+        val targetH = if (isSystemStyle) ThumbnailPosterRenderer.SYSTEM_OUT_H else 720
         val fallbackBmp = runCatching {
-            fetchPollinationsPoster(fluxPrompt)
+            fetchPollinationsPoster(fluxPrompt, width = targetW, height = targetH)
         }.getOrElse { fluxErr ->
             val geminiMsg = lastGeminiError?.localizedMessage?.take(160)
             val isQuota = geminiMsg?.contains("429") == true || geminiMsg?.contains("quota", ignoreCase = true) == true
@@ -346,12 +496,16 @@ class GeminiThumbnailService {
         )
     }
 
-    private fun fetchPollinationsPoster(prompt: String): Bitmap {
+    private fun fetchPollinationsPoster(
+        prompt: String,
+        width: Int = 1280,
+        height: Int = 720,
+    ): Bitmap {
         val seed = Random.nextInt(1, 999_999)
         val candidates = listOf(
-            buildPollinationsImageUrl(prompt, seed = seed, model = "flux"),
-            buildPollinationsImageUrl(prompt, seed = seed + 1, model = null),
-            buildPollinationsImageUrl(prompt, seed = seed + 2, model = "turbo"),
+            buildPollinationsImageUrl(prompt, seed = seed, model = "flux", width = width, height = height),
+            buildPollinationsImageUrl(prompt, seed = seed + 1, model = null, width = width, height = height),
+            buildPollinationsImageUrl(prompt, seed = seed + 2, model = "turbo", width = width, height = height),
         )
         var lastError: Throwable? = null
         for (url in candidates) {
@@ -385,7 +539,9 @@ class GeminiThumbnailService {
         referenceBitmaps: List<Bitmap>,
         genre: ThumbnailGenre,
         selectedTitle: String,
+        storyContext: String = "",
     ): String {
+        val cleanStory = storyContext.trim().take(1200)
         val parts = JSONArray().apply {
             referenceBitmaps.take(4).forEach { bmp ->
                 put(bitmapToInlinePart(bmp, maxDim = 640, quality = 75))
@@ -394,21 +550,22 @@ class GeminiThumbnailService {
                 JSONObject().put(
                     "text",
                     """
-                    Analyze these video frames and describe ONE epic, dramatic movie-poster scene in English that captures the STORY and main characters (NOT copying any frame layout).
+                    Carefully inspect these actual video frames and describe ONE dramatic 16:9 movie-poster scene in English that is 100% FAITHFUL to THIS exact story.
+                    ${if (cleanStory.isNotBlank()) "ACTUAL STORY SUMMARY (must match this closely):\n$cleanStory\n" else ""}
                     Ignore all subtitles, Chinese/Burmese text, UI icons, and watermarks completely.
-                    Genre: ${genre.label}. Title mood: "$selectedTitle".
-                    Describe in 2-3 vivid sentences:
-                    - Main protagonist(s) appearance, clothing, weapon/power, dynamic pose, facial emotion
-                    - Supporting hero/heroine or villain/monster silhouette in the background
-                    - Epic environment, dramatic lighting, glowing energy/effects, color palette
-                    Return ONLY the English scene description, no preamble.
+                    Genre hint: ${genre.label}. Title: "$selectedTitle".
+                    STRICT FIDELITY RULES:
+                    - Describe ONLY the real main character(s), actual hair/face/clothing/colors, actual weapon or power, actual creature/enemy (if visible), and actual setting/time-of-day/weather shown in the reference frames or story summary.
+                    - DO NOT invent dragons, floating celestial palaces, cherry blossoms, magic circles, or unrelated characters unless they ACTUALLY appear in the frames or story summary!
+                    - Match the story's real mood and lighting (day/night/modern/ancient/dark/bright).
+                    Describe in 2-3 clear vivid English sentences. Return ONLY the English scene description, no preamble.
                     """.trimIndent(),
                 )
             )
         }
         val body = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            put("generationConfig", JSONObject().put("temperature", 0.7))
+            put("generationConfig", JSONObject().put("temperature", 0.35))
         }.toString()
 
         for (model in textModels.take(3)) {
@@ -425,9 +582,11 @@ class GeminiThumbnailService {
         referenceBitmaps: List<Bitmap>,
         genre: ThumbnailGenre,
         selectedTitle: String,
+        storyContext: String = "",
     ): YouTubeMetadataResult = withContext(Dispatchers.IO) {
         val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
         require(candidateKeys.isNotEmpty()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
+        val cleanStory = storyContext.trim().take(1200)
 
         val parts = JSONArray().apply {
             referenceBitmaps.take(2).forEach { bmp ->
@@ -439,11 +598,12 @@ class GeminiThumbnailService {
                     """
                     Write a ready-to-upload Burmese YouTube video Title and SEO Description with hashtags for a ${genre.label} movie/donghua recap video.
                     Chosen hook/title: "$selectedTitle"
+                    ${if (cleanStory.isNotBlank()) "ACTUAL STORY SUMMARY (stay strictly faithful):\n$cleanStory\n" else ""}
 
                     Return ONLY a JSON object (no markdown fences):
                     {
                       "title": "catchy Burmese YouTube video title (under 95 chars)",
-                      "description": "engaging 3-5 line Burmese summary, call-to-action to Like/Subscribe/Comment, followed by 5-8 relevant hashtags"
+                      "description": "engaging 3-5 line Burmese summary accurately matching this story, call-to-action to Like/Subscribe/Comment, followed by 5-8 relevant hashtags"
                     }
                     """.trimIndent(),
                 )
@@ -529,25 +689,76 @@ class GeminiThumbnailService {
             genre: ThumbnailGenre,
             selectedTitle: String,
             storySceneBrief: String,
+            storyContext: String = "",
         ): String = buildString {
-            appendLine("Generate a BRAND-NEW, ORIGINAL 16:9 widescreen cinematic YouTube movie poster illustration inspired by the characters and story in the attached reference frames.")
-            appendLine("DO NOT copy, paste, or lightly edit a raw video screenshot! Re-imagine and re-compose a completely fresh, dramatic key-art poster matching the story.")
+            appendLine("Generate a BRAND-NEW, ORIGINAL 16:9 widescreen cinematic YouTube movie poster illustration that is 100% FAITHFUL to the characters, outfits, setting, and story in the attached reference frames.")
+            appendLine("DO NOT copy, paste, or lightly edit a raw video screenshot — re-compose a crisp, high-impact key-art poster showing the REAL story scene.")
             appendLine("Art style: ${genre.promptStyle}.")
+            if (storyContext.isNotBlank()) {
+                appendLine("Actual story summary (STRICTLY match): ${storyContext.trim().take(800)}")
+            }
             if (storySceneBrief.isNotBlank()) {
-                appendLine("Story scene to paint: $storySceneBrief")
+                appendLine("Verified story scene to paint: $storySceneBrief")
             }
             if (selectedTitle.isNotBlank()) {
                 appendLine("Theme / emotion inspired by title: \"$selectedTitle\".")
             }
-            appendLine("Strict composition & visual rules (bright high-CTR YouTube recap poster):")
-            appendLine("- BRIGHT, VIVID, SUNLIT daytime sky with rich saturated blues, radiant warm gold sunlight, and glowing magic rays — NOT dark, NOT muddy, NOT brown or gloomy!")
-            appendLine("- Place the heroic main character prominently in the CENTER foreground (facing forward or dramatic 3/4 view toward floating palaces), backed by a huge radiant glowing golden magic circle halo.")
-            appendLine("- Surround the world with breathtaking floating celestial palaces, cascading waterfalls, blooming pink cherry blossoms, swirling fluffy white clouds, and a majestic mythical dragon or spirit creatures for wonder and scale.")
-            appendLine("- Leave clean open bright sky space across the UPPER-MIDDLE band for a bold centered horizontal title banner, and clear space at the very bottom edge for a 2-line punchy hook caption.")
-            appendLine("- Ultra-detailed crisp 3D Donghua / anime key-art rendering, high clarity, sharp vibrant rim lighting, magical sparkles.")
-            appendLine("- Keep character faces, hair, and outfits consistent with the story references.")
+            appendLine("Strict story-fidelity & composition rules:")
+            appendLine("- ONLY depict characters, costumes, hairstyles, weapons, creatures, environment, lighting, and time-of-day that ACTUALLY belong to this story / appear in the reference frames.")
+            appendLine("- NEVER invent random dragons, floating celestial palaces, cherry blossoms, golden magic circles, or unrelated characters unless they are explicitly in the reference frames or story summary!")
+            appendLine("- Match the authentic mood and palette of the source story (crisp, vivid, cinematic contrast — clear subject separation).")
+            appendLine("- Place the main protagonist(s) prominently so their face/action is unmistakable, leaving clean breathing room across the upper-middle or bottom edge for Burmese headline text.")
+            appendLine("- Keep character faces, hair, age, gender, and outfits strictly consistent with the attached reference frames.")
+            appendLine("- Ultra-detailed sharp cinematic key-art rendering, clean rim lighting, high clarity.")
             appendLine("- ABSOLUTELY NO text, NO Chinese characters, NO Burmese text, NO subtitles, NO channel logos, NO watermarks, NO timestamps anywhere in the generated artwork.")
         }.trim()
+
+        fun buildDonghuaSystemPosterPrompt(
+            selectedTitle: String,
+            storySceneBrief: String,
+            storyContext: String = "",
+            protagonistDescription: String = "",
+        ): String = buildString {
+            appendLine("Create a premium 16:9 widescreen (1536x864) Chinese Donghua cultivation-system YouTube thumbnail illustration inspired strictly by the attached video reference frames.")
+            appendLine("DO NOT copy, paste, or directly reuse a raw video frame — paint an ultra-detailed, cinematic 3D Donghua key-art poster preserving the main protagonist's actual appearance from the video.")
+            if (protagonistDescription.isNotBlank()) {
+                appendLine("Main protagonist appearance from video (MUST preserve face, hair, identity): ${protagonistDescription.trim().take(400)}")
+            }
+            if (storyContext.isNotBlank()) {
+                appendLine("Actual video story context: ${storyContext.trim().take(600)}")
+            }
+            if (storySceneBrief.isNotBlank()) {
+                appendLine("Reference scene mood and elements: $storySceneBrief")
+            }
+            if (selectedTitle.isNotBlank()) {
+                appendLine("Dramatic theme inspired by title: \"$selectedTitle\".")
+            }
+            appendLine("Composition & visual direction:")
+            appendLine("- Main protagonist in the center, large, sharp, and highly detailed, preserving their face and hairstyle from the reference video frames.")
+            appendLine("- Dynamic hand-reaching-toward-camera pose full of energy and charisma.")
+            appendLine("- Black, silver, and gold ancient cultivation outfit accents blending naturally with the protagonist's real outfit from the video.")
+            appendLine("- Epic fantasy cultivation background with glowing floating palaces, mystical mountain peaks, and dramatic energy wisps matching the story tone.")
+            appendLine("- Glowing electric-blue circular holographic system interface ring behind the protagonist.")
+            appendLine("- Subtle secondary characters positioned slightly blurred on the far left and right edges, leaving clean breathing space on the left and right sides for crisp status/reward overlay panels and clean space across the bottom for a bold Burmese headline.")
+            appendLine("- Intense blue and golden cinematic rim lighting, ultra-sharp 3D Chinese Donghua illustration.")
+            appendLine("- ABSOLUTELY NO text, NO letters, NO numbers, NO Chinese characters, NO Burmese text, NO UI words inside boxes, NO subtitles, NO watermarks, NO unrelated logos anywhere in the artwork.")
+        }.trim()
+
+        internal fun buildDonghuaSystemFluxPrompt(
+            storySceneBrief: String,
+            protagonistDescription: String = "",
+        ): String {
+            val hero = protagonistDescription.replace(Regex("\\s+"), " ").trim().take(180)
+            val scene = storySceneBrief.replace(Regex("\\s+"), " ").trim().take(200)
+            return buildString {
+                append("premium Chinese Donghua cultivation-system 16:9 poster, ")
+                if (hero.isNotBlank()) append("$hero, ")
+                append("central hero dynamic hand-reaching-toward-camera pose, black silver gold ancient cultivation outfit, glowing blue circular system interface ring behind hero, ")
+                if (scene.isNotBlank()) append("$scene, ")
+                else append("epic fantasy city floating palaces magical mountains, ")
+                append("blue and golden cinematic lighting, secondary silhouettes on sides, clean lower edge for title, ultra detailed 3D donghua art, no text, no watermark, no logo, no letters")
+            }.take(640)
+        }
 
         internal fun buildFluxPosterPrompt(
             genre: ThumbnailGenre,
@@ -556,9 +767,9 @@ class GeminiThumbnailService {
             val scene = storySceneBrief
                 .replace(Regex("\\s+"), " ")
                 .trim()
-                .take(320)
-                .ifBlank { "young fantasy hero in flowing white-gold robe centered before a glowing golden magic halo, floating celestial palaces with waterfalls and cherry blossoms, giant mystical blue-white dragon in clouds" }
-            return "$scene, ${genre.promptStyle}, bright sunlit vivid blue sky, radiant golden halo glow behind centered hero, floating palaces waterfalls cherry blossoms, soaring mythical dragon, crisp high saturation 3D donghua anime key art, clean upper sky for title, ultra sharp masterpiece, no text, no watermark, no logo, no subtitles".take(640)
+                .take(400)
+                .ifBlank { "dramatic cinematic movie poster of the main character in action matching the story mood and setting" }
+            return "$scene, ${genre.promptStyle}, faithful to scene details, crisp high-contrast cinematic key art, clear focal hero, clean space for title banner, ultra sharp masterpiece, no invented fantasy dragons or palaces, no text, no watermark, no logo, no subtitles".take(640)
         }
 
         internal fun buildPollinationsImageUrl(
@@ -690,6 +901,71 @@ class GeminiThumbnailService {
                 .filter { it.length >= 4 }
                 .take(15)
                 .toList()
+        }
+
+        fun parseVideoAnalysisResponse(
+            rawText: String,
+            frameCount: Int,
+        ): VideoThumbnailAnalysis {
+            val cleaned = stripMarkdownFences(rawText)
+            val safeMax = (frameCount - 1).coerceAtLeast(0)
+            return runCatching {
+                val obj = JSONObject(cleaned)
+                val idxArr = obj.optJSONArray("bestFrameIndices") ?: JSONArray()
+                val indices = buildList {
+                    for (i in 0 until idxArr.length()) {
+                        val v = idxArr.optInt(i, -1)
+                        if (v in 0..safeMax && !contains(v)) add(v)
+                    }
+                    if (isEmpty() && frameCount > 0) add(0)
+                }.take(4)
+
+                fun readStringList(key: String, limit: Int): List<String> {
+                    val arr = obj.optJSONArray(key) ?: return emptyList()
+                    return buildList {
+                        for (i in 0 until arr.length()) {
+                            val s = arr.optString(i).trim()
+                            if (s.isNotBlank()) add(s)
+                            if (size >= limit) break
+                        }
+                    }
+                }
+
+                val parsedTitles = readStringList("titles", 15)
+                val headline = obj.optString("headline").trim()
+                    .ifBlank { parsedTitles.firstOrNull().orEmpty() }
+                val bottomHook = obj.optString("bottomHook").trim()
+                    .ifBlank { parsedTitles.getOrNull(1).orEmpty() }
+                val finalTitles = buildList {
+                    if (headline.isNotBlank()) add(headline)
+                    parsedTitles.forEach { if (!contains(it)) add(it) }
+                }.take(15)
+
+                VideoThumbnailAnalysis(
+                    bestFrameIndices = indices,
+                    protagonistAppearance = obj.optString("protagonistAppearance").trim(),
+                    storySummary = obj.optString("storySummary").trim(),
+                    excitingScenes = readStringList("excitingScenes", 5),
+                    leftStatusPanel = readStringList("leftStatusPanel", 4),
+                    rightRewardPanel = readStringList("rightRewardPanel", 4),
+                    headline = headline,
+                    bottomHook = bottomHook,
+                    titles = finalTitles,
+                )
+            }.getOrElse {
+                val fallbackTitles = parseTitlesResponse(cleaned)
+                VideoThumbnailAnalysis(
+                    bestFrameIndices = if (frameCount > 0) listOf(0) else emptyList(),
+                    protagonistAppearance = "",
+                    storySummary = "",
+                    excitingScenes = emptyList(),
+                    leftStatusPanel = emptyList(),
+                    rightRewardPanel = emptyList(),
+                    headline = fallbackTitles.firstOrNull().orEmpty(),
+                    bottomHook = fallbackTitles.getOrNull(1).orEmpty(),
+                    titles = fallbackTitles,
+                )
+            }
         }
 
         fun parseMetadataResponse(rawText: String, fallbackTitle: String): YouTubeMetadataResult {
