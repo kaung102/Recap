@@ -1103,7 +1103,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startAutoTranslation(projectId: Long) {
+    fun startAutoTranslation(projectId: Long, forceRestart: Boolean = false) {
         if (translationJobs[projectId]?.isActive == true) return
         val taskKey = "translate_$projectId"
         val job = viewModelScope.launch {
@@ -1124,13 +1124,21 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 val style = TranslationStyle.valueOf(project.translationStyle)
                 val partSize = GeminiTranslationService.autoBatchSizeFor(style)
 
-                // Exact per-line resume: skips every already-clean line even inside a half-finished part!
-                val missingBatches = GeminiTranslationService.findContiguousMissingBatches(
-                    segments = segments,
-                    targetLanguage = targetLang,
-                    maxBatchSize = partSize,
-                )
-                val alreadyCleanCount = segments.size - missingBatches.sumOf { it.size }
+                // Exact per-line resume unless user explicitly asks to re-translate all from start
+                val missingBatches = if (forceRestart) {
+                    segments.indices.chunked(partSize)
+                } else {
+                    GeminiTranslationService.findContiguousMissingBatches(
+                        segments = segments,
+                        targetLanguage = targetLang,
+                        maxBatchSize = partSize,
+                    )
+                }
+                val alreadyCleanCount = if (forceRestart) {
+                    0
+                } else {
+                    segments.size - missingBatches.sumOf { it.size }
+                }
                 latestSavedCount = alreadyCleanCount
 
                 if (missingBatches.isEmpty()) {

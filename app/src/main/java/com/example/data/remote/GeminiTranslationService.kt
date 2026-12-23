@@ -355,15 +355,18 @@ class GeminiTranslationService {
             if (isRetell) {
                 if (isMyanmar) {
                     appendLine(
-                        "You have watched this whole drama. Now you are telling it to a close friend, " +
-                            "SCENE BY SCENE from the beginning, in SPOKEN Burmese, like a YouTube recap narrator. " +
-                            "You are NOT translating line by line. You already know the whole story, so you can explain WHY people do things."
+                        "You have watched this whole drama. Now you are a THIRD-PERSON YouTube Movie Recap NARRATOR " +
+                            "retelling the story to a close friend, SCENE BY SCENE from the beginning, in natural SPOKEN Burmese. " +
+                            "CRITICAL: Do NOT translate character lines directly as spoken dialogue. " +
+                            "Convert EVERY command, question, exclamation, and 1st/2nd-person line into third-person narration " +
+                            "(using character names, သူ, သူမ, သူတို့, ဒီအကောင်တွေ, ဒီလူတွေ) describing what happened, what they warned, felt, or realized."
                     )
                 } else {
                     appendLine(
-                        "You have watched this whole drama. Now you are telling it to a close friend, " +
-                            "SCENE BY SCENE from the beginning, in SPOKEN Thai, like a YouTube recap narrator. " +
-                            "You are NOT translating line by line. You already know the whole story, so you can explain WHY people do things."
+                        "You have watched this whole drama. Now you are a THIRD-PERSON YouTube Movie Recap NARRATOR " +
+                            "retelling the story to a close friend, SCENE BY SCENE from the beginning, in natural SPOKEN Thai. " +
+                            "CRITICAL: Do NOT translate character lines directly as spoken dialogue. " +
+                            "Convert EVERY command, question, exclamation, and 1st/2nd-person line into third-person narration."
                     )
                 }
             } else {
@@ -408,25 +411,39 @@ class GeminiTranslationService {
                 // HOW TO RETELL
                 appendLine("HOW TO RETELL")
                 if (isMyanmar) {
-                    appendLine("1. You are ONE narrator talking to a friend. Third person for narration (names, သူ, သူမ). A character's inner thoughts also become narration.")
-                    appendLine("2. Everyday spoken Burmese (တယ်၊ ပါတယ်၊ ပေါ့၊ လေ). NEVER book style (သည်၊ ၏၊ ၍). It must sound natural when read aloud.")
-                    appendLine("3. EXPLAIN THE WHY: when a character does or says something, tell the reason in your own words (the fear, the plan, the history between them). At the start of a new scene, set up the situation in a few words (who, where, what is going on). Only use facts the story shows. NEVER invent background, relationships, or events the subtitles do not support.")
-                    appendLine("4. DIALOGUE: do not report every sentence with '…လို့ ပြောတယ်' / '…တဲ့'. Narrate events yourself. Put only important, dramatic or funny sentences in as DIRECT speech, short, without a speech tag. Name the speaker only when it would be unclear. Never end lines with '…လို့ ပြောတယ်' as a habit.")
-                    appendLine("5. NO SPOILERS: you may use your knowledge of later events only to explain reasons. Do NOT tell later events early.")
-                    appendLine("6. FLOW: lines are played one after another as one continuous voice. When a sentence or explanation continues into the next ID, end the line with a connecting ending (…ပြီး, …တော့, …လို့, …ပေမယ့်, …ရင်) and let the next line continue it. Do not start every line like a brand new sentence.")
-                    appendLine("7. ORDER: story order stays exactly as in the input. Meaning must not jump ahead or fall behind. Content may only flow into the NEXT ID.")
-                    appendLine("8. KEEP THE FACTS: roles exactly as in the source (少爷 = young master / သခင်လေး). Do not guess gender or invent relationships. Keep the tense: finished stays past, future stays future.")
-                    appendLine("9. LENGTH: each ID has a Duration. Its Burmese must be speakable in that time, about 3.0 syllables per second. Put the explanation (the WHY) in IDs with a longer Duration. Duration 0.5s or less: only 1-2 short syllables; if the meaning cannot fit, give only the part that belongs to this ID and let the neighbouring ID carry the rest. Never cram a long explanation into a short slot.")
+                    appendLine("1. You are ONE third-person narrator telling the story to a friend. ALWAYS use third person (names, သူ, သူမ, သူတို့). A character's words, commands, reactions, and inner thoughts MUST ALL become third-person narration.")
+                    appendLine("2. Everyday spoken Burmese narrator tone (တယ်၊ ပါတယ်၊ ပေါ့၊ လေ၊ လိုက်တယ်၊ သွားတယ်). NEVER book style (သည်၊ ၏၊ ၍). It must sound natural when read aloud.")
+                    appendLine("3. EXPLAIN THE WHY: when a character does or says something, tell the reason in your own words (the fear, the plan, the reaction). At the start of a new scene, set up the situation in a few words. Only use facts the story shows — NEVER invent events or relationships the subtitles do not support.")
+                    appendLine("4. NO DIRECT CHARACTER DIALOGUE (STRICT): NEVER output raw spoken character lines, commands, or exclamations directly (e.g. do NOT write 'ပြေးကြစမ်း', 'ထက်မြက်တာလား', 'ငါ', 'မင်း', 'နင်', 'ဟေ့', 'ကျေးဇူးပြုပြီး'). Always narrate what the character did, warned, asked, realized, or reacted to — vary your narrator phrasing naturally so it does not repeat '…လို့ ပြောတယ်' on every line (use '…ဖို့ အော်သတိပေးလိုက်တယ်', '…တာကို သူတွေ့လိုက်ရတယ်', '…လိမ့်မယ်လို့ သူအံ့သြသွားတယ်', '…ဖို့ ဆုံးဖြတ်လိုက်တယ်', '…တာကြောင့် လန့်သွားတယ်').")
+                    appendLine("5. RETELL EXAMPLES (follow this style for EVERY line):")
+                    appendLine("   - Source: \"跑远点儿!\"")
+                    appendLine("     BAD (direct dialogue - WRONG): \"အဝေးကိုပြေးကြစမ်း\"")
+                    appendLine("     GOOD (narrator retell - CORRECT): \"အဝေးကိုပြေးကြဖို့ သူက အော်သတိပေးလိုက်တယ်\"")
+                    appendLine("   - Source: \"靠，这些家伙身上带电。\"")
+                    appendLine("     BAD (direct dialogue - WRONG): \"ဒီကောင်တွေမှာ လျှပ်စစ်ဓာတ်တွေပါနေတယ်\"")
+                    appendLine("     GOOD (narrator retell - CORRECT): \"ဒီအကောင်တွေမှာ လျှပ်စစ်ဓာတ်ပါနေတာကို သူသိလိုက်ရပြီး လန့်သွားတယ်\"")
+                    appendLine("   - Source: \"这么聪明的吗？\"")
+                    appendLine("     BAD (direct dialogue - WRONG): \"ဒီလောက်တောင် ထက်မြက်တာလား\"")
+                    appendLine("     GOOD (narrator retell - CORRECT): \"ဒီလောက်တောင် ထက်မြက်နေလိမ့်မယ်လို့ သူတောင် အံ့သြသွားတယ်\"")
+                    appendLine("6. NO SPOILERS: you may use your knowledge of later events only to explain reasons. Do NOT tell later events early.")
+                    appendLine("7. FLOW: lines are played one after another as one continuous voice. When a sentence or explanation continues into the next ID, end the line with a connecting ending (…ပြီး, …တော့, …လို့, …ပေမယ့်, …ရင်) and let the next line continue it. Do not start every line like a brand new sentence.")
+                    appendLine("8. ORDER: story order stays exactly as in the input. Meaning must not jump ahead or fall behind. Content may only flow into the NEXT ID.")
+                    appendLine("9. KEEP THE FACTS: roles exactly as in the source (少爷 = young master / သခင်လေး). Do not guess gender or invent relationships. Keep the tense: finished stays past, future stays future.")
+                    appendLine("10. LENGTH: each ID has a Duration. Its Burmese must be speakable in that time, about 3.0 syllables per second. Put extra explanation in longer Duration slots. Duration 0.5s or less: only 1-2 short syllables; let the neighbouring ID carry the rest.")
                 } else {
-                    appendLine("1. You are ONE narrator talking to a friend. Third person for narration. A character's inner thoughts also become narration.")
-                    appendLine("2. Everyday spoken Thai. Avoid stiff written/formal style. It must sound natural when read aloud.")
+                    appendLine("1. You are ONE third-person narrator telling the story to a friend. ALWAYS use third person. Every command, reaction, question, and inner thought becomes third-person narration.")
+                    appendLine("2. Everyday spoken Thai narrator tone. Avoid stiff written/formal style. It must sound natural when read aloud.")
                     appendLine("3. EXPLAIN THE WHY using only facts shown in the story. Never invent background, relationships, or events.")
-                    appendLine("4. DIALOGUE: do not report every sentence with repetitive 'he said / she said'. Narrate events yourself and keep only dramatic or funny lines short and direct.")
-                    appendLine("5. NO SPOILERS: do NOT tell later events early.")
-                    appendLine("6. FLOW: lines play sequentially as one continuous voice. Connect smoothly into the next ID when a sentence continues.")
-                    appendLine("7. ORDER: keep story order exact. Content may only flow into the NEXT ID.")
-                    appendLine("8. KEEP THE FACTS: keep character roles, gender, and tense faithful to the source.")
-                    appendLine("9. LENGTH: each ID has a Duration. Fit speech naturally to that duration (roughly 3 syllables per second). Duration 0.5s or less: keep very short (1-2 syllables).")
+                    appendLine("4. NO DIRECT CHARACTER DIALOGUE (STRICT): NEVER output raw first-person/second-person character dialogue, commands, or exclamations. Always narrate what the character did, warned, realized, asked, or felt — avoid repeating 'he said / she said' mechanically.")
+                    appendLine("5. RETELL EXAMPLE:")
+                    appendLine("   - Source: \"跑远点儿!\"")
+                    appendLine("     BAD (direct dialogue - WRONG): \"วิ่งหนีไปให้ไกลๆ\"")
+                    appendLine("     GOOD (narrator retell - CORRECT): \"เขาตะโกนเตือนให้ทุกคนรีบหนีไปให้ไกล\"")
+                    appendLine("6. NO SPOILERS: do NOT tell later events early.")
+                    appendLine("7. FLOW: lines play sequentially as one continuous voice. Connect smoothly into the next ID when a sentence continues.")
+                    appendLine("8. ORDER: keep story order exact. Content may only flow into the NEXT ID.")
+                    appendLine("9. KEEP THE FACTS: keep character roles, gender, and tense faithful to the source.")
+                    appendLine("10. LENGTH: each ID has a Duration. Fit speech naturally to that duration (roughly 3 syllables per second). Duration 0.5s or less: keep very short (1-2 syllables).")
                 }
                 appendLine()
             } else {
@@ -495,10 +512,16 @@ class GeminiTranslationService {
             if (isMyanmar) {
                 appendLine("3. No English / Korean / Chinese / Thai characters anywhere in any text, and no ASCII digits 0-9 (use ၀-၉ or Burmese words).")
                 appendLine("4. No book style (သည်၊ ၏၊ ၍) and no '။' in the middle of a line.")
+                if (isRetell) {
+                    appendLine("5. RETELL VOICE CHECK: NO line is direct character dialogue! Rewrite any line that sounds like a character speaking ('ကြစမ်း', 'တာလား', 'ငါ', 'မင်း', 'နင်', raw commands) into third-person narrator Burmese.")
+                }
             } else {
                 appendLine("3. No English / Korean / Chinese / Burmese characters anywhere in any text.")
+                if (isRetell) {
+                    appendLine("4. RETELL VOICE CHECK: NO line is direct character dialogue! Every line must be third-person narrator Thai.")
+                }
             }
-            appendLine("5. Output is strictly valid JSON matching the schema below.")
+            appendLine("${if (isRetell) "6" else "5"}. Output is strictly valid JSON matching the schema below.")
             appendLine()
 
             // OUTPUT SCHEMA
@@ -540,7 +563,11 @@ class GeminiTranslationService {
         val validIds = problemIds.filter { it in allSegments.indices }.distinct().sorted()
         if (validIds.isEmpty()) return ""
         val langName = if (targetLanguage == TargetLanguage.MYANMAR) "Myanmar (Burmese Unicode)" else "Thai"
-        val styleLabel = if (style == TranslationStyle.RETELL) "natural storytelling Retell (recap)" else "faithful subtitle Translate"
+        val styleLabel = if (style == TranslationStyle.RETELL) {
+            "third-person YouTube movie recap narrator Retell style (NEVER direct character dialogue, commands, or 1st/2nd-person speech)"
+        } else {
+            "faithful subtitle Translate"
+        }
         return buildString {
             appendLine("FIX WRONG OR MISSING TRANSLATION LINES")
             appendLine("Translate ONLY the listed IDs into pure, natural $langName using $styleLabel style.")
@@ -630,7 +657,8 @@ class GeminiTranslationService {
         val candidateKeys = GeminiKeyPool.orderedCandidates(apiKeys)
         if (candidateKeys.isEmpty()) error("Please enter your GEMINI_API_KEY in Settings first.")
 
-        val candidateModels = resolveCandidateModels(selectedModelId, availableModels)
+        val candidateModels = resolveCandidateModels(selectedModelId, availableModels, style)
+        val systemInstruction = buildSystemInstruction(targetLanguage, style)
         val promptText = buildPartPrompt(
             segments = segments,
             startIndexOffset = startIndexOffset,
@@ -664,6 +692,7 @@ class GeminiTranslationService {
                         modelId = modelId,
                         prompt = promptText,
                         temperature = temperature,
+                        systemInstruction = systemInstruction,
                     )
                     val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
                     if (parsed.translations.isNotEmpty()) {
@@ -737,11 +766,20 @@ class GeminiTranslationService {
 
         // Pass 2: if models were temporarily overloaded (503/429), wait 4s and retry with top healthy key
         val retryKey = GeminiKeyPool.orderedCandidates(apiKeys).firstOrNull()
-        val retryPool = listOf(
-            "gemini-3.5-flash-lite",
-            "gemini-2.5-flash-lite",
-            "gemini-3-flash-preview",
-        ).filter { (it in overloadedModels || it in candidateModels) && it !in unavailableModels }
+        val retryPool = (if (style == TranslationStyle.RETELL) {
+            listOf(
+                "gemini-2.5-flash",
+                "gemini-3-flash-preview",
+                "gemini-3.5-flash-lite",
+                "gemini-2.5-flash-lite",
+            )
+        } else {
+            listOf(
+                "gemini-3.5-flash-lite",
+                "gemini-2.5-flash-lite",
+                "gemini-3-flash-preview",
+            )
+        }).filter { (it in overloadedModels || it in candidateModels) && it !in unavailableModels }
             .ifEmpty { overloadedModels.filter { it !in unavailableModels } }
             .distinct()
             .take(3)
@@ -758,6 +796,7 @@ class GeminiTranslationService {
                         modelId = modelId,
                         prompt = promptText,
                         temperature = temperature,
+                        systemInstruction = systemInstruction,
                     )
                     val parsed = parseTranslationResponse(rawResponse, startIndexOffset, segments.size)
                     if (parsed.translations.isNotEmpty()) {
@@ -774,21 +813,53 @@ class GeminiTranslationService {
         throw lastError ?: IllegalStateException("Translation failed across available Gemini keys/models.")
     }
 
+    internal fun buildSystemInstruction(
+        targetLanguage: TargetLanguage,
+        style: TranslationStyle,
+    ): String {
+        val isMyanmar = targetLanguage == TargetLanguage.MYANMAR
+        val langName = if (isMyanmar) "spoken Burmese (Myanmar Unicode script ONLY)" else "spoken Thai (Thai script ONLY)"
+        return if (style == TranslationStyle.RETELL) {
+            "You are a third-person YouTube Movie Recap NARRATOR telling a drama story to a friend in $langName. " +
+                "Every single output line MUST be rewritten in THIRD-PERSON narrator voice (using names, " +
+                (if (isMyanmar) "သူ, သူမ, သူတို့, ဒီအကောင်တွေ" else "เขา, เธอ, พวกเขา") +
+                "). NEVER translate lines literally as direct character dialogue, commands, exclamations, or 1st/2nd-person speech. " +
+                "Output strictly valid JSON matching the requested schema."
+        } else {
+            "You are a faithful movie subtitle translator producing natural $langName that fits each line's Duration. " +
+                "Output strictly valid JSON matching the requested schema."
+        }
+    }
+
     internal fun resolveCandidateModels(
         selectedModelId: String,
         availableModels: List<GeminiModelOption>,
+        style: TranslationStyle = TranslationStyle.TRANSLATE,
     ): List<String> {
         val availableIds = availableModels
             .map { it.id }
             .filter { it != "auto" && !isRetiredModelId(it) }
-        val preferredOrder = listOf(
-            "gemini-3.5-flash-lite",
-            "gemini-3-flash-preview",
-            "gemini-3.8-flash",
-            "gemini-2.5-flash-lite",
-            "gemini-2.5-flash",
-            "gemini-flash-lite-latest",
-        )
+        // Retell requires rewriting character dialogue into 3rd-person recap narration;
+        // stronger Flash models follow the narrator persona much better than flash-lite.
+        val preferredOrder = if (style == TranslationStyle.RETELL) {
+            listOf(
+                "gemini-2.5-flash",
+                "gemini-3-flash-preview",
+                "gemini-3.8-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-2.5-flash-lite",
+                "gemini-flash-lite-latest",
+            )
+        } else {
+            listOf(
+                "gemini-3.5-flash-lite",
+                "gemini-3-flash-preview",
+                "gemini-3.8-flash",
+                "gemini-2.5-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-flash-lite-latest",
+            )
+        }
         val ordered = mutableListOf<String>()
         if (selectedModelId != "auto" && selectedModelId.isNotBlank() && !isRetiredModelId(selectedModelId)) {
             ordered.add(selectedModelId)
@@ -807,9 +878,19 @@ class GeminiTranslationService {
         modelId: String,
         prompt: String,
         temperature: Double = 0.35,
+        systemInstruction: String = "",
         allowDisableThinking: Boolean = modelId.startsWith("gemini-2.5-flash"),
     ): String {
         val bodyJson = JSONObject().apply {
+            if (systemInstruction.isNotBlank()) {
+                put(
+                    "systemInstruction",
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", systemInstruction))
+                    )
+                )
+            }
             put(
                 "contents",
                 JSONArray().put(
@@ -848,6 +929,7 @@ class GeminiTranslationService {
                         modelId = modelId,
                         prompt = prompt,
                         temperature = temperature,
+                        systemInstruction = systemInstruction,
                         allowDisableThinking = false,
                     )
                 }

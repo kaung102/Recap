@@ -452,6 +452,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     },
                     onRefreshModels = { viewModel.refreshGeminiModels(projectId) },
                     onStartAutoTranslate = { viewModel.startAutoTranslation(projectId) },
+                    onForceRetranslateAll = { viewModel.startAutoTranslation(projectId, forceRestart = true) },
                     onCancelAutoTranslate = { viewModel.cancelAutoTranslation(projectId) },
                     onBuildManualPrompt = { partIndex -> viewModel.generateManualPrompt(proj, segments, partIndex) },
                     onBuildFixWrongLinesPrompt = { ids -> viewModel.generateFixWrongLinesPrompt(proj, segments, ids) },

@@ -129,4 +129,32 @@ class GeminiPromptParserTest {
         assertEquals("ပထမစာကြောင်း", result.translations[1])
         assertEquals("ဒုတိယစာကြောင်း", result.translations[2])
     }
+
+    @Test
+    fun `retell enforces third-person narration forbids direct dialogue and prefers non-lite flash`() {
+        val segments = listOf(seg(0, 0L, 2000L, "跑远点儿!"))
+        val prompt = service.buildPartPrompt(
+            segments = segments,
+            startIndexOffset = 0,
+            partNumber = 1,
+            totalParts = 1,
+            targetLanguage = TargetLanguage.MYANMAR,
+            style = TranslationStyle.RETELL,
+        )
+        assertTrue(prompt.contains("NO DIRECT CHARACTER DIALOGUE"))
+        assertTrue(prompt.contains("BAD (direct dialogue - WRONG)"))
+        assertTrue(prompt.contains("GOOD (narrator retell - CORRECT)"))
+        assertTrue(prompt.contains("အဝေးကိုပြေးကြဖို့ သူက အော်သတိပေးလိုက်တယ်"))
+        assertFalse(prompt.contains("as DIRECT speech"))
+
+        val sys = service.buildSystemInstruction(TargetLanguage.MYANMAR, TranslationStyle.RETELL)
+        assertTrue(sys.contains("THIRD-PERSON"))
+        assertTrue(sys.contains("NEVER translate lines literally"))
+
+        val retellModels = service.resolveCandidateModels("auto", emptyList(), TranslationStyle.RETELL)
+        assertTrue(retellModels.indexOf("gemini-2.5-flash") < retellModels.indexOf("gemini-3.5-flash-lite"))
+
+        val translateModels = service.resolveCandidateModels("auto", emptyList(), TranslationStyle.TRANSLATE)
+        assertTrue(translateModels.indexOf("gemini-3.5-flash-lite") < translateModels.indexOf("gemini-2.5-flash"))
+    }
 }

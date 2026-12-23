@@ -41,11 +41,13 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -118,6 +120,7 @@ fun TranslationScreen(
     onUpdateStyle: (TranslationStyle) -> Unit,
     onRefreshModels: () -> Unit,
     onStartAutoTranslate: () -> Unit,
+    onForceRetranslateAll: () -> Unit = onStartAutoTranslate,
     onCancelAutoTranslate: () -> Unit = {},
     onBuildManualPrompt: (Int) -> String,
     onBuildFixWrongLinesPrompt: (List<Int>) -> String = { "" },
@@ -743,14 +746,38 @@ fun TranslationScreen(
                                         translatedCount > 0 -> tr("ပြန်လည်ဘာသာပြန်ရန်", "Re-translate All")
                                         else -> tr("Gemini ဖြင့် ဘာသာပြန်ရန်", "Translate with Gemini")
                                     },
-                                    onClick = onStartAutoTranslate,
+                                    onClick = if (hasPartial || translatedCount == 0) onStartAutoTranslate else onForceRetranslateAll,
                                     testTag = "translate_cta_button",
                                 )
                                 if (hasPartial) {
+                                    OutlinedButton(
+                                        onClick = onForceRetranslateAll,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, SubtleBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("retranslate_all_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "Re-translate all from start",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            tr(
+                                                "အစကနေ အကုန်ပြန်ပြန်ရန် (${style.displayName})",
+                                                "Re-translate All from Start (${style.displayName})",
+                                            ),
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
                                     Text(
                                         text = tr(
-                                            "စက်ရှင်းမိတာ / လိုင်းပြတ်တာဖြစ်လည်း ပြီးသားတွေကို မဖျက်ဘဲ ရောက်တဲ့နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။",
-                                            "Completed lines are kept safe — resuming continues from where you left off.",
+                                            "စက်ရှင်းမိတာ / လိုင်းပြတ်တာဖြစ်လည်း ပြီးသားတွေကို မဖျက်ဘဲ ရောက်တဲ့နေရာကနေ ဆက်ဘာသာပြန်ပေးပါမယ်။ Style ပြောင်းထားရင် အစကနေ ပြန်ပြန်ရန်ကို နှိပ်ပါ။",
+                                            "Resume keeps completed lines safe. After switching style, tap Re-translate All from Start.",
                                         ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary,
