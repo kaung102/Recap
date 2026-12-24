@@ -109,6 +109,8 @@ data class PhotoOverlayItem(
     val centerY: Float = 0.22f,
     val sizeFraction: Float = 0.22f,
     val opacity: Float = 1.0f,
+    /** True ONLY for images added via Watermarks -> Logo Watermark; false for static Overlay images. */
+    val isWatermarkLogo: Boolean = false,
 )
 
 data class TextOverlayItem(
@@ -250,8 +252,8 @@ data class OverlaySpec(
 ) {
     val hasLegacyLogo: Boolean get() = watermark.logoEnabled && logoPath.isNotBlank()
     val effectivePhotoOverlays: List<PhotoOverlayItem>
-        get() = if (watermark.logoEnabled) photoOverlays else emptyList()
-    val hasLogo: Boolean get() = watermark.logoEnabled && (logoPath.isNotBlank() || photoOverlays.isNotEmpty())
+        get() = photoOverlays.filter { !it.isWatermarkLogo || watermark.logoEnabled }
+    val hasLogo: Boolean get() = watermark.logoEnabled && (logoPath.isNotBlank() || photoOverlays.any { it.isWatermarkLogo })
     val hasWatermark: Boolean get() = (watermark.textEnabled && watermark.text.isNotBlank()) || watermarkText.isNotBlank()
     val effectiveWatermarkText: String
         get() = if (watermark.textEnabled && watermark.text.isNotBlank()) watermark.text else watermarkText
@@ -315,7 +317,9 @@ data class RenderStudioConfig(
     val subtitleColorArgb: Long = 0xFFFFFFFFL,
 ) {
     val visiblePhotoOverlays: List<PhotoOverlayItem>
-        get() = if (watermark.logoEnabled) photoOverlays else emptyList()
+        get() = photoOverlays.filter { !it.isWatermarkLogo || watermark.logoEnabled }
+    val watermarkLogos: List<PhotoOverlayItem>
+        get() = photoOverlays.filter { it.isWatermarkLogo }
 
     fun toJson(): String {
         val obj = JSONObject().apply {
@@ -369,6 +373,7 @@ data class RenderStudioConfig(
                         put("centerY", p.centerY.toDouble())
                         put("sizeFraction", p.sizeFraction.toDouble())
                         put("opacity", p.opacity.toDouble())
+                        put("isWatermarkLogo", p.isWatermarkLogo)
                     })
                 }
             })
@@ -437,6 +442,7 @@ data class RenderStudioConfig(
                                     centerY = p.optDouble("centerY", 0.22).toFloat(),
                                     sizeFraction = p.optDouble("sizeFraction", 0.22).toFloat(),
                                     opacity = p.optDouble("opacity", 1.0).toFloat(),
+                                    isWatermarkLogo = p.optBoolean("isWatermarkLogo", false),
                                 )
                             )
                         }

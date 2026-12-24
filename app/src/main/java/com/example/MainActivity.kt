@@ -41,6 +41,8 @@ import com.example.ui.screens.SubtitleModeScreen
 import com.example.ui.screens.ThumbnailMakerScreen
 import com.example.ui.screens.TranscriptionScreen
 import com.example.ui.screens.TranslationScreen
+import com.example.ui.StoryboardRecapViewModel
+import com.example.ui.screens.StoryboardRecapScreen
 import com.example.ui.screens.VoiceOverScreen
 import com.example.ui.theme.RecapStudioTheme
 
@@ -60,12 +62,14 @@ private object Routes {
     const val TRANSLATION = "translation/{projectId}"
     const val VOICEOVER = "voiceover/{projectId}"
     const val RENDER = "render/{projectId}"
+    const val STORYBOARD = "storyboard?projectId={projectId}"
 
     fun pipeline(id: Long) = "pipeline/$id"
     fun transcription(id: Long) = "transcription/$id"
     fun translation(id: Long) = "translation/$id"
     fun voiceover(id: Long) = "voiceover/$id"
     fun render(id: Long) = "render/$id"
+    fun storyboard(projectId: Long = 0L) = "storyboard?projectId=$projectId"
 }
 
 class MainActivity : ComponentActivity() {
@@ -103,6 +107,8 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
     val hookState by viewModel.hookState.collectAsStateWithLifecycle()
     val thumbnailState by viewModel.thumbnailState.collectAsStateWithLifecycle()
     val subtitleModeState by viewModel.subtitleModeState.collectAsStateWithLifecycle()
+    val storyboardViewModel: StoryboardRecapViewModel = viewModel()
+    val storyboardState by storyboardViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -143,6 +149,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                         navController.navigate(Routes.IMPORT)
                     },
                     onOpenHookMaker = { navController.navigate(Routes.HOOK_MAKER) },
+                    onOpenStoryboard = { navController.navigate(Routes.storyboard(0L)) },
                     onOpenHistory = { navController.navigate(Routes.HISTORY) },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 )
@@ -252,6 +259,9 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onUpdateEndingCtaText = { text -> viewModel.updateHookEndingCtaText(text) },
                     onSelectEndingCtaDurationSec = { sec -> viewModel.selectHookEndingCtaDurationSec(sec) },
                     onToggleShortsSafeCap = { enabled -> viewModel.toggleHookShortsSafeCap(enabled) },
+                    onSelectHookMode = { mode -> viewModel.selectHookMode(mode) },
+                    onToggleShortsVertical = { enabled -> viewModel.toggleHookShortsVertical(enabled) },
+                    onTogglePopCaptions = { enabled -> viewModel.toggleHookPopCaptions(enabled) },
                     onExportTrailer = { viewModel.exportHookTrailer() },
                     onCancelExport = { viewModel.cancelHookExport() },
                     onReset = { viewModel.resetHookMaker() },
@@ -280,6 +290,9 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 onUpdateRewardPanelText = { txt -> viewModel.updateThumbnailRewardPanelText(txt) },
                 onToggleSystemPanels = { show -> viewModel.toggleThumbnailSystemPanels(show) },
                 onToggleSystemHudRing = { show -> viewModel.toggleThumbnailSystemHudRing(show) },
+                onUpdateCustomPosterPrompt = { prompt -> viewModel.updateThumbnailCustomPosterPrompt(prompt) },
+                onPickStyleReference = { uri -> viewModel.setThumbnailStyleReference(uri) },
+                onClearStyleReference = { viewModel.clearThumbnailStyleReference() },
                 onRefreshLivePreview = { headline, hook, badge, channel, accent, scrim, tier, position, style ->
                     viewModel.refreshThumbnailLivePreview(
                         headline = headline,
@@ -387,15 +400,40 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
             val segments by viewModel.observeSegments(projectId).collectAsStateWithLifecycle(initialValue = emptyList())
 
             project?.let { proj ->
+                val trState = transcriptionStates[projectId]
+                val tlState = translationStates[projectId]
+                val voState = voiceOverStates[projectId]
+                val rState = renderStates[projectId]
+                val voFraction = if (voState != null && voState.totalSegments > 0) {
+                    (voState.currentSegmentIndex.toFloat() / voState.totalSegments.toFloat()).coerceIn(0f, 1f)
+                } else 0f
                 ProjectPipelineScreen(
                     project = proj,
                     segmentCount = segments.size,
-                    transcriptionStatusText = transcriptionStates[projectId]?.statusMessage.orEmpty(),
+                    transcriptionStatusText = trState?.statusMessage.orEmpty(),
+                    transcriptionError = trState?.errorMessage,
+                    isTranscribing = trState?.isRunning == true,
+                    translationStatusText = tlState?.progressText.orEmpty(),
+                    translationError = tlState?.errorMessage,
+                    isTranslating = tlState?.isRunning == true,
+                    voiceOverStatusText = voState?.generationProgressText.orEmpty(),
+                    voiceOverProgressFraction = voFraction,
+                    voiceOverError = voState?.errorMessage,
+                    isGeneratingVoice = voState?.isGenerating == true,
+                    renderPercent = rState?.progress?.percentage ?: 0,
+                    renderStatusText = rState?.progress?.stageLabel.orEmpty(),
+                    renderError = rState?.errorMessage,
+                    isRendering = rState?.isRendering == true,
                     onBack = { navController.popBackStack() },
                     onOpenTranscription = { navController.navigate(Routes.transcription(projectId)) },
                     onOpenTranslation = { navController.navigate(Routes.translation(projectId)) },
                     onOpenVoiceOver = { navController.navigate(Routes.voiceover(projectId)) },
                     onOpenRender = { navController.navigate(Routes.render(projectId)) },
+                    onCancelTranscription = { viewModel.cancelTranscription(projectId) },
+                    onCancelTranslation = { viewModel.cancelTranslation(projectId) },
+                    onCancelVoiceOver = { viewModel.cancelVoiceGeneration(projectId) },
+                    onCancelRender = { viewModel.cancelRender(projectId) },
+                    onOpenStoryboard = { navController.navigate(Routes.storyboard(projectId)) },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 )
             }
@@ -601,6 +639,48 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onClearMessages = { viewModel.clearRenderMessages(projectId) },
                 )
             }
+        }
+
+        composable(
+            route = Routes.STORYBOARD,
+            arguments = listOf(
+                navArgument("projectId") {
+                    type = NavType.LongType
+                    defaultValue = 0L
+                }
+            )
+        ) { entry ->
+            val projectId = entry.arguments?.getLong("projectId") ?: 0L
+            LaunchedEffect(projectId) {
+                storyboardViewModel.ensureDefaultProjectLoaded(projectId)
+            }
+            StoryboardRecapScreen(
+                uiState = storyboardState,
+                onBack = { navController.popBackStack() },
+                onSelectProject = { id -> storyboardViewModel.selectProject(id) },
+                onSelectAspect = { aspect -> storyboardViewModel.setAspect(aspect) },
+                onSelectArtStyle = { style -> storyboardViewModel.setArtStyle(style) },
+                onSelectSlideCount = { count -> storyboardViewModel.setTargetSlideCount(count) },
+                onToggleBurnSubtitles = { enabled -> storyboardViewModel.setBurnSubtitles(enabled) },
+                onToggleKenBurns = { enabled -> storyboardViewModel.setKenBurnsMotion(enabled) },
+                onPickStyleReference = { uri -> storyboardViewModel.setStyleReference(uri) },
+                onClearStyleReference = { storyboardViewModel.clearStyleReference() },
+                onPickBgm = { uri -> storyboardViewModel.setBgmFromUri(uri) },
+                onClearBgm = { storyboardViewModel.clearBgm() },
+                onChangeBgmVolume = { vol -> storyboardViewModel.setBgmVolume(vol) },
+                onAddUserImages = { uris -> storyboardViewModel.addUserImages(uris) },
+                onReplaceSlideImage = { id, uri -> storyboardViewModel.replaceSlideImage(id, uri) },
+                onUpdateSlidePrompt = { id, txt -> storyboardViewModel.updateSlidePrompt(id, txt) },
+                onMoveSlide = { id, delta -> storyboardViewModel.moveSlide(id, delta) },
+                onRemoveSlide = { id -> storyboardViewModel.removeSlide(id) },
+                onClearSlides = { storyboardViewModel.clearAllSlides() },
+                onGenerateAiSlides = { storyboardViewModel.generateAiStoryboard() },
+                onCancelGeneration = { storyboardViewModel.cancelGeneration() },
+                onRegenerateSlide = { id -> storyboardViewModel.regenerateSingleSlide(id) },
+                onExportVideo = { storyboardViewModel.exportStoryboardVideo() },
+                onCancelExport = { storyboardViewModel.cancelExport() },
+                onClearMessages = { storyboardViewModel.clearMessages() },
+            )
         }
     }
     }

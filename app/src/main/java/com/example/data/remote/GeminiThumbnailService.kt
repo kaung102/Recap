@@ -380,6 +380,8 @@ class GeminiThumbnailService {
         storyContext: String = "",
         posterStyle: ThumbnailPosterStyle = ThumbnailPosterStyle.EPIC_DONGHUA,
         protagonistDescription: String = "",
+        customPrompt: String = "",
+        hasStyleReference: Boolean = false,
     ): PosterGenerationResult = withContext(Dispatchers.IO) {
         val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
         require(candidateKeys.isNotEmpty()) { "GEMINI_API_KEY မရှိသေးပါ။ Settings မှာ အရင်ထည့်ပေးပါ။" }
@@ -387,20 +389,42 @@ class GeminiThumbnailService {
 
         val firstKey = candidateKeys.first()
         val discovered = discoverModels(firstKey)
-        val storySceneBrief = runCatching {
-            buildStoryScenePrompt(firstKey, discovered.textModels, referenceBitmaps, genre, selectedTitle, storyContext)
-        }.getOrDefault("")
+        val trimmedCustom = customPrompt.trim()
+        val storySceneBrief = if (trimmedCustom.isNotBlank() && !hasStyleReference) {
+            ""
+        } else {
+            runCatching {
+                buildStoryScenePrompt(firstKey, discovered.textModels, referenceBitmaps, genre, selectedTitle, storyContext)
+            }.getOrDefault("")
+        }
 
         val isSystemStyle = posterStyle == ThumbnailPosterStyle.DONGHUA_SYSTEM
-        val effectivePrompt = if (isSystemStyle) {
-            buildDonghuaSystemPosterPrompt(
-                selectedTitle = selectedTitle,
-                storySceneBrief = storySceneBrief,
-                storyContext = storyContext,
-                protagonistDescription = protagonistDescription,
-            )
+        val styleRefClause = if (hasStyleReference) {
+            "IMPORTANT: The FIRST attached image is the user's chosen STYLE REFERENCE IMAGE. Strictly match its lighting, color palette, rendering fidelity, contrast, brush/3D shading style, and composition mood. Remaining images show the video character/scene to preserve."
         } else {
-            buildPosterGenerationPrompt(genre, selectedTitle, storySceneBrief, storyContext)
+            ""
+        }
+        val effectivePrompt = when {
+            trimmedCustom.isNotBlank() -> buildString {
+                if (styleRefClause.isNotBlank()) appendLine(styleRefClause)
+                appendLine(trimmedCustom)
+                append("Render as an ultra-sharp 16:9 widescreen cinematic poster matching the reference style and character. ABSOLUTELY NO text, NO letters, NO numbers, NO subtitles, NO channel logos, NO watermarks.")
+            }.trim()
+            isSystemStyle -> buildString {
+                if (styleRefClause.isNotBlank()) appendLine(styleRefClause)
+                append(
+                    buildDonghuaSystemPosterPrompt(
+                        selectedTitle = selectedTitle,
+                        storySceneBrief = storySceneBrief,
+                        storyContext = storyContext,
+                        protagonistDescription = protagonistDescription,
+                    )
+                )
+            }.trim()
+            else -> buildString {
+                if (styleRefClause.isNotBlank()) appendLine(styleRefClause)
+                append(buildPosterGenerationPrompt(genre, selectedTitle, storySceneBrief, storyContext))
+            }.trim()
         }
 
         val parts = JSONArray().apply {
@@ -467,11 +491,14 @@ class GeminiThumbnailService {
         }
 
         // Gemini free-tier keys return HTTP 429 (limit: 0) for image models.
-        // Fall back automatically to Pollinations.ai Flux using Gemini Vision's story scene brief!
-        val fluxPrompt = if (isSystemStyle) {
-            buildDonghuaSystemFluxPrompt(storySceneBrief, protagonistDescription)
-        } else {
-            buildFluxPosterPrompt(genre, storySceneBrief)
+        // Fall back automatically to Pollinations.ai Flux using customPrompt or Gemini Vision's story scene brief!
+        val fluxPrompt = when {
+            trimmedCustom.isNotBlank() ->
+                "$trimmedCustom, ultra detailed 16:9 widescreen cinematic poster, dramatic lighting, crisp sharp focus, no text, no watermark, no logo, no letters".take(640)
+            isSystemStyle ->
+                buildDonghuaSystemFluxPrompt(storySceneBrief, protagonistDescription)
+            else ->
+                buildFluxPosterPrompt(genre, storySceneBrief)
         }
         val targetW = if (isSystemStyle) ThumbnailPosterRenderer.SYSTEM_OUT_W else 1280
         val targetH = if (isSystemStyle) ThumbnailPosterRenderer.SYSTEM_OUT_H else 720
@@ -524,13 +551,37 @@ class GeminiThumbnailService {
                     if (bytes.size < 2048) error("Invalid image payload (${bytes.size} bytes)")
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                         ?: error("Could not decode generated poster image")
-                    return bmp
+                    return stripPollinationsWatermark(bmp, targetWidth = width, targetHeight = height)
                 }
             } catch (e: Exception) {
                 lastError = e
             }
         }
         throw lastError ?: IllegalStateException("Free Flux image generator unavailable")
+    }
+
+    /**
+     * Pollinations' free tier appends a small `pollinations.ai` stamp inside the bottom ~5% strip
+     * even when `nologo=true`. Crop off the bottom 6.5% and center-crop back to 16:9 so zero
+     * third-party branding ever appears on the user's YouTube thumbnail.
+     */
+    private fun stripPollinationsWatermark(
+        source: Bitmap,
+        targetWidth: Int,
+        targetHeight: Int,
+    ): Bitmap {
+        val srcW = source.width
+        val srcH = source.height
+        if (srcW < 64 || srcH < 64) return source
+        val safeH = (srcH * 0.935f).toInt().coerceAtLeast(32)
+        val targetAspect = targetWidth.toFloat() / targetHeight.coerceAtLeast(1).toFloat()
+        val cropW = (safeH * targetAspect).toInt().coerceIn(32, srcW)
+        val cropX = ((srcW - cropW) / 2).coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(source, cropX, 0, cropW, safeH)
+        if (cropped !== source) source.recycle()
+        val scaled = Bitmap.createScaledBitmap(cropped, targetWidth, targetHeight, true)
+        if (scaled !== cropped) cropped.recycle()
+        return scaled
     }
 
     private fun buildStoryScenePrompt(
@@ -646,6 +697,199 @@ class GeminiThumbnailService {
         throw lastError ?: IllegalStateException("YouTube Title & Description ထုတ်လုပ်မရပါ။")
     }
 
+    /**
+     * Converts chronological Burmese/English story excerpts into cohesive, text-free English
+     * illustration prompts (one per slide) keeping protagonist traits consistent across slides.
+     */
+    suspend fun buildStoryboardScenePrompts(
+        apiKey: String,
+        sceneExcerpts: List<String>,
+        styleLabel: String,
+    ): List<String> = withContext(Dispatchers.IO) {
+        if (sceneExcerpts.isEmpty()) return@withContext emptyList()
+        val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
+        if (candidateKeys.isEmpty()) {
+            return@withContext sceneExcerpts.mapIndexed { idx, txt ->
+                "Cinematic scene ${idx + 1}, $styleLabel, dramatic fantasy lighting, depicting: ${txt.take(120)}"
+            }
+        }
+
+        val numbered = sceneExcerpts.mapIndexed { idx, s ->
+            "Scene ${idx + 1}: ${s.trim().take(280)}"
+        }.joinToString("\n")
+        val prompt = """
+            You are an art director planning ORIGINAL, copyright-free illustrated storyboard panels for a Burmese story recap video.
+            Art Style: $styleLabel.
+            Read these ${sceneExcerpts.size} chronological story excerpts (may be Burmese or English):
+            $numbered
+
+            Write EXACTLY ${sceneExcerpts.size} concise, vivid English visual scene descriptions (18-32 words each) — one for each scene in order.
+            Rules:
+            - Describe concrete visual action, camera angle, setting, lighting, mood, and emotion.
+            - Keep the protagonist's hair/outfit style visually consistent across ALL scenes (pick an original, distinctive fantasy look — DO NOT name copyrighted franchises, studios, or characters).
+            - ZERO text, ZERO subtitles, ZERO UI boxes, ZERO logos, ZERO watermarks.
+            - Return ONLY valid JSON: {"prompts": ["...", "..."]}
+        """.trimIndent()
+
+        val body = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", 0.7)
+                    put("responseMimeType", "application/json")
+                }
+            )
+        }.toString()
+
+        for (cleanKey in candidateKeys) {
+            val models = discoverModels(cleanKey).textModels
+            for (model in models.take(5)) {
+                try {
+                    val raw = postGenerateContent(cleanKey, model, body)
+                    val text = extractFirstText(raw)
+                    val arr = runCatching {
+                        JSONObject(text.removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
+                            .optJSONArray("prompts")
+                    }.getOrNull()
+                    if (arr != null && arr.length() > 0) {
+                        GeminiKeyPool.markSuccess(cleanKey)
+                        val list = (0 until arr.length()).mapNotNull { i ->
+                            arr.optString(i).trim().takeIf { it.isNotEmpty() }
+                        }
+                        if (list.isNotEmpty()) {
+                            return@withContext sceneExcerpts.indices.map { idx ->
+                                list.getOrElse(idx) { list.last() }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    val msg = e.message.orEmpty()
+                    if (GeminiKeyPool.shouldFailoverToNextKey(msg)) {
+                        GeminiKeyPool.recordError(cleanKey, msg)
+                        break
+                    }
+                }
+            }
+        }
+        return@withContext sceneExcerpts.mapIndexed { idx, txt ->
+            "Dramatic fantasy scene ${idx + 1}, $styleLabel, expressive lighting, original character illustration, inspired by: ${txt.take(120)}"
+        }
+    }
+
+    /**
+     * Generates a single original, text-free illustration for a storyboard slide.
+     * Uses Gemini image models when available (with optional style reference image) and
+     * automatically falls back to watermark-cropped Pollinations Flux when quota is exhausted.
+     */
+    suspend fun generateStoryboardIllustration(
+        apiKey: String,
+        scenePrompt: String,
+        styleSuffix: String,
+        width: Int,
+        height: Int,
+        apiAspectRatio: String,
+        styleReferenceBitmap: Bitmap? = null,
+    ): PosterGenerationResult = withContext(Dispatchers.IO) {
+        val cleanPrompt = scenePrompt.trim().ifBlank { "epic fantasy hero looking over misty mountains at sunset" }
+        val fullPrompt = buildString {
+            if (styleReferenceBitmap != null) {
+                appendLine("Match the visual rendering style, lighting mood, color palette, and character art fidelity of the attached STYLE REFERENCE IMAGE.")
+            }
+            appendLine("Create a completely ORIGINAL illustration:")
+            appendLine(cleanPrompt)
+            appendLine("Style: $styleSuffix.")
+            append("Framing: $apiAspectRatio composition with clear subject focus and open lower third for subtitles. ABSOLUTELY NO text, NO letters, NO numbers, NO subtitles, NO speech bubbles, NO watermarks, NO logos.")
+        }.trim()
+
+        val candidateKeys = GeminiKeyPool.orderedCandidates(GeminiKeyPool.parseKeys(apiKey))
+        var lastError: Throwable? = null
+
+        if (candidateKeys.isNotEmpty()) {
+            val parts = JSONArray().apply {
+                if (styleReferenceBitmap != null) {
+                    put(bitmapToInlinePart(styleReferenceBitmap, maxDim = 768, quality = 80))
+                }
+                put(JSONObject().put("text", fullPrompt))
+            }
+            val bodyWithAspect = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                put(
+                    "generationConfig",
+                    JSONObject().apply {
+                        put("responseModalities", JSONArray().put("IMAGE").put("TEXT"))
+                        put("imageConfig", JSONObject().put("aspectRatio", apiAspectRatio))
+                    }
+                )
+            }.toString()
+            val bodySimple = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                put(
+                    "generationConfig",
+                    JSONObject().apply {
+                        put("responseModalities", JSONArray().put("IMAGE").put("TEXT"))
+                    }
+                )
+            }.toString()
+
+            for (cleanKey in candidateKeys) {
+                val models = discoverModels(cleanKey).imageModels
+                for (model in models.take(5)) {
+                    try {
+                        val raw = try {
+                            postGenerateContent(cleanKey, model, bodyWithAspect)
+                        } catch (e: Exception) {
+                            val msg = e.message.orEmpty()
+                            if (msg.contains("imageConfig", true) || msg.contains("aspectRatio", true) || msg.contains("HTTP 400")) {
+                                postGenerateContent(cleanKey, model, bodySimple)
+                            } else throw e
+                        }
+                        val bmp = extractFirstImageBitmap(raw)
+                        if (bmp != null) {
+                            GeminiKeyPool.markSuccess(cleanKey)
+                            val scaled = if (bmp.width != width || bmp.height != height) {
+                                Bitmap.createScaledBitmap(bmp, width, height, true).also {
+                                    if (it !== bmp) bmp.recycle()
+                                }
+                            } else bmp
+                            return@withContext PosterGenerationResult(
+                                bitmap = scaled,
+                                engineLabel = model,
+                                usedFreeFallback = false,
+                            )
+                        }
+                    } catch (e: Exception) {
+                        lastError = e
+                        val msg = e.message.orEmpty()
+                        if (GeminiKeyPool.shouldFailoverToNextKey(msg)) {
+                            GeminiKeyPool.recordError(cleanKey, msg)
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        val fluxPrompt = "$cleanPrompt, $styleSuffix, crisp sharp focus, no text, no subtitles, no logo, no watermark".take(640)
+        val fallbackBmp = runCatching {
+            fetchPollinationsPoster(fluxPrompt, width = width, height = height)
+        }.getOrElse { fluxErr ->
+            throw IllegalStateException(
+                "Storyboard ပုံထုတ်မရပါ: ${lastError?.localizedMessage?.take(120) ?: fluxErr.localizedMessage?.take(120)}"
+            )
+        }
+        return@withContext PosterGenerationResult(
+            bitmap = fallbackBmp,
+            engineLabel = "Free Flux AI",
+            usedFreeFallback = true,
+        )
+    }
+
     private fun postGenerateContent(apiKey: String, model: String, jsonBody: String): String {
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
         val req = Request.Builder()
@@ -748,15 +992,15 @@ class GeminiThumbnailService {
             storySceneBrief: String,
             protagonistDescription: String = "",
         ): String {
-            val hero = protagonistDescription.replace(Regex("\\s+"), " ").trim().take(180)
-            val scene = storySceneBrief.replace(Regex("\\s+"), " ").trim().take(200)
+            val hero = protagonistDescription.replace(Regex("\\s+"), " ").trim().take(240)
+            val scene = storySceneBrief.replace(Regex("\\s+"), " ").trim().take(260)
             return buildString {
-                append("premium Chinese Donghua cultivation-system 16:9 poster, ")
+                append("Unreal Engine 5 3D Chinese Donghua cinematic movie poster, ")
                 if (hero.isNotBlank()) append("$hero, ")
-                append("central hero dynamic hand-reaching-toward-camera pose, black silver gold ancient cultivation outfit, glowing blue circular system interface ring behind hero, ")
                 if (scene.isNotBlank()) append("$scene, ")
-                else append("epic fantasy city floating palaces magical mountains, ")
-                append("blue and golden cinematic lighting, secondary silhouettes on sides, clean lower edge for title, ultra detailed 3D donghua art, no text, no watermark, no logo, no letters")
+                append("high contrast dramatic action lighting, electric cyan lightning and golden rim glow, ")
+                append("sharp realistic 3D CG rendering, dark moody fantasy atmosphere, intense hero gaze, ")
+                append("clean lower edge for headline banner, masterpiece 8k, no flat 2d anime, no blank expression, no text, no watermark, no logo, no letters")
             }.take(640)
         }
 

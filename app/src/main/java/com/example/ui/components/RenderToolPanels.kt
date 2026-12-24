@@ -843,7 +843,7 @@ private fun ExtrasToolPanel(
                     if (config.watermark.textEnabled && config.watermark.text.isNotBlank()) {
                         add(tr("စာသား: ${config.watermark.text}", "Text: ${config.watermark.text}"))
                     }
-                    if (config.watermark.logoEnabled && config.photoOverlays.isNotEmpty()) {
+                    if (config.watermark.logoEnabled && config.watermarkLogos.isNotEmpty()) {
                         add(
                             if (config.watermark.logoMoving) tr("လိုဂို: ပြေး", "Logo: Moving")
                             else tr("လိုဂို: ဖွင့်", "Logo: On")
@@ -977,7 +977,7 @@ fun WatermarksBottomSheet(
 
             SwitchSettingRow(
                 title = tr("လိုဂို Watermark", "Logo Watermark"),
-                subtitle = if (config.photoOverlays.isEmpty()) {
+                subtitle = if (config.watermarkLogos.isEmpty()) {
                     tr("လိုဂိုပုံ ရွေးပြီး ဟိုပြေးဒီပြေး သို့မဟုတ် တစ်နေရာထဲ ထားနိုင်ပါသည်", "Pick a logo image and roam or place it anywhere")
                 } else if (wm.logoEnabled) {
                     if (wm.logoMoving) {
@@ -987,8 +987,8 @@ fun WatermarksBottomSheet(
                     }
                 } else {
                     tr(
-                        "Preview နဲ့ Render မှာ ဖျောက်ထားသည် (${config.photoOverlays.size} ပုံ သိမ်းထား)",
-                        "Hidden in Preview & Render (${config.photoOverlays.size} saved)",
+                        "Preview နဲ့ Render မှာ ဖျောက်ထားသည် (${config.watermarkLogos.size} လိုဂို သိမ်းထား)",
+                        "Hidden in Preview & Render (${config.watermarkLogos.size} saved)",
                     )
                 },
                 checked = wm.logoEnabled,
@@ -1066,7 +1066,7 @@ fun WatermarksBottomSheet(
                     Icon(Icons.Rounded.Add, contentDescription = null, tint = EmberRed, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (config.photoOverlays.isEmpty()) {
+                        text = if (config.watermarkLogos.isEmpty()) {
                             tr("လိုဂိုပုံ ရွေးရန်", "Pick Logo Image")
                         } else {
                             tr("လိုဂိုပုံ အစားထိုးရန်", "Replace Logo Image")
@@ -1076,7 +1076,7 @@ fun WatermarksBottomSheet(
                     )
                 }
             }
-            if (config.photoOverlays.isNotEmpty()) {
+            if (config.watermarkLogos.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = EmberSoft,
@@ -1088,7 +1088,7 @@ fun WatermarksBottomSheet(
                         .clickable {
                             onUpdateConfig(
                                 config.copy(
-                                    photoOverlays = emptyList(),
+                                    photoOverlays = config.photoOverlays.filterNot { it.isWatermarkLogo },
                                     watermark = wm.copy(logoEnabled = false),
                                 )
                             )
@@ -1103,10 +1103,10 @@ fun WatermarksBottomSheet(
                         Icon(Icons.Rounded.Delete, contentDescription = null, tint = EmberRed, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (config.photoOverlays.size == 1) {
-                                tr("လိုဂို ဖျက်ရန်", "Remove Logo")
+                            text = if (config.watermarkLogos.size == 1) {
+                                tr("လိုဂို Watermark ဖျက်ရန်", "Remove Logo Watermark")
                             } else {
-                                tr("လိုဂိုအားလုံး ဖျက်ရန် (${config.photoOverlays.size})", "Remove All Logos (${config.photoOverlays.size})")
+                                tr("လိုဂို Watermark ဖျက်ရန် (${config.watermarkLogos.size})", "Remove Logo Watermarks (${config.watermarkLogos.size})")
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = EmberRed,

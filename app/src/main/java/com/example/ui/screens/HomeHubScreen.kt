@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,6 +92,7 @@ fun HomeHubScreen(
     onOpenCombineClips: () -> Unit,
     onOpenSubtitleMode: () -> Unit,
     onOpenHookMaker: () -> Unit = {},
+    onOpenStoryboard: () -> Unit = {},
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -300,7 +302,7 @@ fun HomeHubScreen(
                     HeroActionBanner(
                         icon = Icons.Rounded.Download,
                         title = tr("ဗီဒီယို ဒေါင်းလုဒ် (Link အားလုံး)", "Video Downloader (All Links)"),
-                        subtitle = tr("YouTube · TikTok · Bilibili · FB · IG · MP4 ဒေါင်းရန်", "Download YouTube, TikTok, Bilibili, FB & more"),
+                        subtitle = tr("YouTube · TikTok · Telegram · Bilibili · FB · IG · MP4", "Download YouTube, TikTok, Telegram, Bilibili & more"),
                         onClick = onOpenBilibili,
                         testTag = "hub_bilibili_downloader",
                     )
@@ -315,6 +317,65 @@ fun HomeHubScreen(
                         onClick = onOpenHookMaker,
                         testTag = "hub_hook_maker",
                     )
+                }
+
+                // Storyboard Recap (Original/Licensed Visuals — Copyright-Safe Workflow)
+                item {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(onClick = onOpenStoryboard)
+                            .testTag("hub_storyboard_recap"),
+                        shape = RoundedCornerShape(18.dp),
+                        color = SuccessGreen.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.45f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(SuccessGreen.copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = SuccessGreen,
+                                    modifier = Modifier.size(23.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tr("Storyboard Recap · မူပိုင်ခွင့်ကင်း", "Storyboard Recap · Original Visuals"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = tr(
+                                        "ကိုယ်ပိုင်/AI ပုံရိပ် + မြန်မာအသံသွင်း Slideshow Video",
+                                        "Own or AI artwork synced to your Burmese narration",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = SuccessGreen,
+                            )
+                        }
+                    }
                 }
 
                 // 2x2 Grid Row 1: Episode Maker & Thumbnail Maker

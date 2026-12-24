@@ -13,6 +13,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+enum class HookMode(val id: String) {
+    TEASER("teaser"),
+    STORY_SHORT("story_short"),
+}
+
 data class HookClipPlan(
     val id: String,
     val startMs: Long,
@@ -56,12 +61,14 @@ class HookPlannerService {
         cues: List<SubtitleCue>,
         totalDurationMs: Long,
         targetMinutes: Int,
+        hookMode: HookMode = HookMode.TEASER,
         onStatus: (String) -> Unit = {},
     ): HookPlanResult = planHooks(
         apiKeys = GeminiKeyPool.parseKeys(apiKey),
         cues = cues,
         totalDurationMs = totalDurationMs,
         targetMinutes = targetMinutes,
+        hookMode = hookMode,
         onStatus = onStatus,
     )
 
@@ -70,6 +77,7 @@ class HookPlannerService {
         cues: List<SubtitleCue>,
         totalDurationMs: Long,
         targetMinutes: Int,
+        hookMode: HookMode = HookMode.TEASER,
         onStatus: (String) -> Unit = {},
     ): HookPlanResult = withContext(Dispatchers.IO) {
         val safeTotalMs = totalDurationMs.coerceAtLeast(15_000L)
@@ -90,7 +98,7 @@ class HookPlannerService {
             )
         }
 
-        val prompt = buildHookPrompt(cues, safeTotalMs, targetMinutes)
+        val prompt = buildHookPrompt(cues, safeTotalMs, targetMinutes, hookMode)
         var lastError: Throwable? = null
         val mediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -180,6 +188,7 @@ class HookPlannerService {
         cues: List<SubtitleCue>,
         totalDurationMs: Long,
         targetMinutes: Int,
+        hookMode: HookMode = HookMode.TEASER,
     ): String {
         val totalSec = totalDurationMs / 1000L
         val targetSec = (targetMinutes.coerceIn(1, 10) * 60L).coerceAtMost(totalSec)
@@ -198,6 +207,38 @@ class HookPlannerService {
             val eSec = (c.endUs / 1_000_000L).coerceAtLeast(sSec + 1L)
             val clean = c.text.replace('\n', ' ').replace('\u001E', ' ').trim().take(120)
             "[${formatMmSs(sSec)}-${formatMmSs(eSec)} | ${sSec}s-${eSec}s] $clean"
+        }
+
+        if (hookMode == HookMode.STORY_SHORT) {
+            val clipMin = if (targetMinutes <= 1) 6 else 10
+            val clipMax = if (targetMinutes <= 1) 14 else 32
+            return """
+You are a viral YouTube Shorts & TikTok Movie Recap storyteller.
+Given the timestamped long recap transcript below (total video length: ${totalSec}s), condense it into a NATURAL, COHESIVE, HIGH-RETENTION ~${targetSec}-second (${targetMinutes}-minute) SHORT RECAP that preserves the REAL story flow from start to finish.
+
+RULES:
+1. Pick 5 to 12 essential story beats whose combined duration is close to ${targetSec} seconds (each clip ${clipMin}s to ${clipMax}s long).
+2. Always begin with a gripping 3–6 second story hook (start directly on an intriguing event/premise so viewers stay instantly).
+3. Follow a NATURAL CHRONOLOGICAL story arc after the hook: Setup → Rising Conflict → Major Turning Point/Twist → Climax/Ending Payoff so the viewer completely understands the story with zero awkward jumps.
+4. Prefer complete spoken sentences (start/end cleanly near subtitle boundaries — never chop words mid-sentence).
+5. Keep startSec and endSec strictly within [0, $totalSec] and avoid overlapping clips.
+6. Write `label` and `reason` in short punchy SPOKEN Burmese (မြန်မာလို).
+
+OUTPUT ONLY VALID JSON matching this exact schema:
+{
+  "clips": [
+    {
+      "startSec": 12,
+      "endSec": 22,
+      "label": "အဖွင့်ဟွတ်ခ် — ဇာတ်လမ်းစတင်ချက်",
+      "reason": "လူစိတ်ဝင်စားအောင် စတင်ဆွဲဆောင်မယ့် အခန်း"
+    }
+  ]
+}
+
+TRANSCRIPT:
+$transcriptBlock
+            """.trimIndent()
         }
 
         return """

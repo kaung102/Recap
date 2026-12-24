@@ -181,4 +181,23 @@ class RenderQualityFixesTest {
             ),
         )
     }
+
+    @Test
+    fun subtitleChunker_splitEnglishToMatchCount_splitsLongParagraphCleanly() {
+        val longEnglish = "I'd be dead. It's a long-range magic, at least level 60. I can't tank this damage"
+        val parts = SubtitleChunker.splitEnglishToMatchCount(longEnglish, 3)
+        assertEquals(3, parts.size)
+        assertEquals(
+            longEnglish.replace(Regex("\\s+"), " ").trim(),
+            parts.joinToString(" ").replace(Regex("\\s+"), " ").trim(),
+        )
+        assertTrue("Each part should be shorter than the full paragraph", parts.all { it.length < longEnglish.length })
+    }
+
+    @Test
+    fun subtitleChunker_keepsBurmeseNumberWithUnit() {
+        val sentence = "ပင့်ကူဘုရင်ကြီးကို သတ်နိုင်လို့ အတွေ့အကြုံ ၃ သိန်းနဲ့ ဂုဏ်သတင်း ၅၀၀၀ ရလိုက်ပါတယ်"
+        val chunks = SubtitleChunker.splitIntoShortChunks(sentence, maxGraphemes = 16)
+        assertTrue("Chunks must keep '၃ သိန်း' intact, got: $chunks", chunks.any { it.contains("၃ သိန်း") })
+    }
 }

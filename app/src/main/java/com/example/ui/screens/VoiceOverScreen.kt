@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -428,16 +430,56 @@ fun VoiceOverScreen(
                                 }
 
                                 if (isInstalled) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = { onPreviewVoice(voice.id) },
-                                            modifier = Modifier.testTag("preview_voice_${voice.id}"),
+                                    val isThisSynthesizing = uiState.isSynthesizingPreview && uiState.previewingVoiceId == voice.id
+                                    val isThisPlaying = !isThisSynthesizing &&
+                                        uiState.previewingVoiceId == voice.id &&
+                                        uiState.playingAudioPath?.endsWith("preview_${voice.id}.wav") == true
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = if (isThisPlaying) EmberRed else CardSurfaceElevated,
+                                            border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.65f)),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable(enabled = !uiState.isSynthesizingPreview) {
+                                                    onPreviewVoice(voice.id)
+                                                }
+                                                .testTag("preview_voice_${voice.id}"),
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = "Preview ${voice.displayName}",
-                                                tint = EmberRed,
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                if (isThisSynthesizing) {
+                                                    CircularProgressIndicator(
+                                                        color = EmberRed,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = if (isThisPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                                        contentDescription = "Preview ${voice.displayName}",
+                                                        tint = if (isThisPlaying) TextPrimary else EmberRed,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = when {
+                                                        isThisSynthesizing -> tr("ထုတ်နေ...", "...")
+                                                        isThisPlaying -> tr("ရပ်", "Stop")
+                                                        else -> tr("နားထောင်", "Sample")
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (isThisPlaying) TextPrimary else EmberRed,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
                                         }
                                         IconButton(
                                             onClick = { onDeleteVoice(voice.id) },

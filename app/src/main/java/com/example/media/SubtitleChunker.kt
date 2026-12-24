@@ -37,6 +37,75 @@ object SubtitleChunker {
         "တယ်", "မယ်", "ပြီ", "ပါ", "နဲ့", "မှာ", "ကို", "က", "တဲ့", "ပဲ", "ဘဲ",
     )
 
+    private val NUMBER_UNIT_PREFIXES = listOf(
+        "သိန်း", "ထောင်", "သန်း", "ရာ", "ဆယ်", "ကုဋေ", "ကျော်", "အထိ",
+        "ခု", "ယောက်", "ကောင်", "လုံး", "ကြိမ်", "မိနစ်", "စက္ကန့်", "နာရီ", "ရက်", "နှစ်", "မီတာ", "ရာခိုင်နှုန်း",
+    )
+
+    private fun isDigitGrapheme(g: String): Boolean {
+        val ch = g.lastOrNull() ?: return false
+        return ch in '0'..'9' || ch in '\u1040'..'\u1049'
+    }
+
+    private fun isNumberUnitBoundary(graphemes: List<String>, breakIdx: Int): Boolean {
+        if (breakIdx <= 0 || breakIdx >= graphemes.size) return false
+        var left = breakIdx - 1
+        while (left >= 0 && graphemes[left].isBlank()) left--
+        if (left < 0 || !isDigitGrapheme(graphemes[left])) return false
+        var right = breakIdx
+        while (right < graphemes.size && graphemes[right].isBlank()) right++
+        if (right >= graphemes.size) return false
+        val tail = graphemes.subList(right, (right + 6).coerceAtMost(graphemes.size)).joinToString("")
+        return NUMBER_UNIT_PREFIXES.any { tail.startsWith(it) }
+    }
+
+    /**
+     * Splits a top English subtitle line into [targetCount] crisp, readable phrases
+     * so a multi-sentence English line never towers over a short Burmese chunk.
+     */
+    fun splitEnglishToMatchCount(englishText: String, targetCount: Int): List<String> {
+        val clean = englishText.replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return emptyList()
+        if (targetCount <= 1) return listOf(clean)
+
+        val words = clean.split(' ').filter { it.isNotBlank() }
+        if (words.size <= 3) return List(targetCount) { clean }
+
+        // If word count >= targetCount, split evenly preferring sentence/comma boundaries.
+        val groups = targetCount.coerceAtMost(words.size)
+        val result = ArrayList<String>(groups)
+        var start = 0
+        for (i in 0 until groups) {
+            val remainingGroups = groups - i
+            if (remainingGroups == 1) {
+                result.add(words.subList(start, words.size).joinToString(" "))
+                break
+            }
+            val remainingWords = words.size - start
+            val ideal = (remainingWords.toFloat() / remainingGroups.toFloat()).toInt().coerceAtLeast(1)
+            val maxEnd = (words.size - (remainingGroups - 1)).coerceAtLeast(start + 1)
+            val targetEnd = (start + ideal).coerceIn(start + 1, maxEnd)
+            val searchStart = (targetEnd - 2).coerceAtLeast(start + 1)
+            val searchEnd = (targetEnd + 2).coerceAtMost(maxEnd)
+            var chosen = targetEnd
+            for (cand in searchEnd downTo searchStart) {
+                val lastChar = words[cand - 1].lastOrNull() ?: continue
+                if (lastChar == '.' || lastChar == '!' || lastChar == '?' || lastChar == ',' || lastChar == ';') {
+                    chosen = cand
+                    break
+                }
+            }
+            result.add(words.subList(start, chosen).joinToString(" "))
+            start = chosen
+        }
+        return if (result.size == targetCount) {
+            result
+        } else {
+            // Pad by repeating last segment only when English has fewer words than Burmese chunks
+            List(targetCount) { idx -> result[idx.coerceAtMost(result.lastIndex)] }
+        }
+    }
+
     fun buildTimedChunks(
         text: String,
         totalDurationUs: Long,
@@ -154,8 +223,9 @@ object SubtitleChunker {
             val prevChar = graphemes[i - 1].lastOrNull() ?: continue
             if (prevChar in BREAK_PUNCTUATION) return i
         }
-        // 2. Prefer whitespace break in the upper half
+        // 2. Prefer whitespace break in the upper half (never separating a number from its Burmese unit)
         for (i in hardEnd downTo minBreak) {
+            if (isNumberUnitBoundary(graphemes, i)) continue
             if (graphemes[i - 1].isBlank() || (i < graphemes.size && graphemes[i].isBlank())) {
                 return i
             }
@@ -165,6 +235,7 @@ object SubtitleChunker {
         for (i in hardEnd + 1..lookAheadLimit) {
             val prevChar = graphemes[i - 1].lastOrNull()
             if (prevChar != null && prevChar in BREAK_PUNCTUATION) return i
+            if (isNumberUnitBoundary(graphemes, i)) continue
             if (i < graphemes.size && graphemes[i].isBlank()) return i
         }
         // 4. Prefer breaking right after a natural Myanmar phrase ending particle

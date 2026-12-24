@@ -111,6 +111,9 @@ fun HookMakerScreen(
     onUpdateEndingCtaText: (String) -> Unit = {},
     onSelectEndingCtaDurationSec: (Int) -> Unit = {},
     onToggleShortsSafeCap: (Boolean) -> Unit = {},
+    onSelectHookMode: (com.example.data.remote.HookMode) -> Unit = {},
+    onToggleShortsVertical: (Boolean) -> Unit = {},
+    onTogglePopCaptions: (Boolean) -> Unit = {},
     onExportTrailer: () -> Unit,
     onCancelExport: () -> Unit,
     onReset: () -> Unit,
@@ -329,16 +332,68 @@ fun HookMakerScreen(
                     }
                 }
 
-                // Target Duration & Analyze Button
+                // Target Duration, Style Mode & Analyze Button
                 item {
                     DarkStudioCard {
                         Text(
-                            text = tr("၂။ Trailer အချိန်အတိုင်းအတာ", "2. Target Hook Duration"),
+                            text = tr("၂။ အတိုပြုလုပ်မည့် ပုံစံ & အချိန်", "2. Short Recap Mode & Duration"),
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         Spacer(Modifier.height(10.dp))
-                        val durations = listOf(1, 3, 5, 7, 10)
+
+                        // Mode selector: Story Short (natural cohesive arc) vs Teaser Trailer
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                com.example.data.remote.HookMode.STORY_SHORT to tr("ဇာတ်လမ်းမပျက် အတို", "Story Short"),
+                                com.example.data.remote.HookMode.TEASER to tr("Teaser / Cliffhanger", "Teaser Trailer"),
+                            ).forEach { (mode, label) ->
+                                val active = uiState.hookMode == mode
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (active) EmberRed else CardSurface,
+                                    border = BorderStroke(1.dp, if (active) EmberRed else SubtleBorder),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onSelectHookMode(mode) }
+                                        .testTag("hook_mode_${mode.id}"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (active) TextPrimary else TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (uiState.hookMode == com.example.data.remote.HookMode.STORY_SHORT) {
+                                tr(
+                                    "Recap အရှည်ထဲက အဖွင့်ဟွတ်ခ် + အဓိကဇာတ်လမ်းအဆင့်ဆင့် + အဆုံးသတ်ကို သဘာဝကျကျ မပျက်ဘဲ ဆွဲဆောင်မှုရှိတဲ့ အတိုပြန်စီပေးပါမယ်။",
+                                    "Condenses your long recap into a natural, chronological mini-story (Hook → Setup → Twist → Ending).",
+                                )
+                            } else {
+                                tr(
+                                    "Spoiler မပါဘဲ လူစိတ်ဝင်စားဆုံး အခန်းများကို ကြော်ငြာ (Trailer) ပုံစံ ရွေးထုတ်ပေးပါမယ်။",
+                                    "Selects gripping non-spoiler moments ordered like a cliffhanger trailer.",
+                                )
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        val durations = listOf(1, 2, 3, 5, 7, 10)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -405,6 +460,74 @@ fun HookMakerScreen(
                                     modifier = Modifier.testTag("hook_shorts_cap_switch"),
                                 )
                             }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        // Viral Shorts Format & Bold Pop Captions
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tr("9:16 Vertical Shorts ပုံစံ", "9:16 Vertical Shorts Format"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary,
+                                )
+                                Text(
+                                    text = tr(
+                                        "YouTube Shorts / TikTok အတွက် 720×1280 ဒေါင်လိုက်ထုတ်မည်",
+                                        "Exports 720×1280 vertical Short (no faces cropped)",
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = uiState.shortsVertical916,
+                                onCheckedChange = onToggleShortsVertical,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = EmberRed,
+                                ),
+                                modifier = Modifier.testTag("hook_vertical_916_switch"),
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tr("Bold Pop စာတန်း (Shorts Style)", "Bold Pop Captions (Shorts Style)"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary,
+                                )
+                                Text(
+                                    text = tr(
+                                        "SRT / Project စာတန်းကို အဖြူရောင် Outline အကြီးဖြင့် အောက်မှာ ပြမည်",
+                                        "Punchy white outlined pop-in captions synced to each clip",
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (uiState.subtitleCueCount > 0) TextSecondary else WarningAmber,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = uiState.burnPopCaptions,
+                                enabled = uiState.subtitleCueCount > 0,
+                                onCheckedChange = onTogglePopCaptions,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = EmberRed,
+                                ),
+                                modifier = Modifier.testTag("hook_pop_captions_switch"),
+                            )
                         }
                         Spacer(Modifier.height(12.dp))
                         if (uiState.isAnalyzing) {

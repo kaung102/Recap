@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +70,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.ThumbnailGenre
 import com.example.data.remote.ThumbnailTextPosition
@@ -119,6 +121,9 @@ fun ThumbnailMakerScreen(
     onUpdateRewardPanelText: (String) -> Unit = {},
     onToggleSystemPanels: (Boolean) -> Unit = {},
     onToggleSystemHudRing: (Boolean) -> Unit = {},
+    onUpdateCustomPosterPrompt: (String) -> Unit = {},
+    onPickStyleReference: (Uri) -> Unit = {},
+    onClearStyleReference: () -> Unit = {},
     onRefreshLivePreview: (
         headline: String,
         bottomHookText: String,
@@ -220,6 +225,12 @@ fun ThumbnailMakerScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
     ) { uris ->
         if (uris.isNotEmpty()) onAddImages(uris)
+    }
+
+    val styleRefPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onPickStyleReference(uri)
     }
 
     Scaffold(
@@ -985,6 +996,166 @@ fun ThumbnailMakerScreen(
                                                 .clickable { accentIndex = idx }
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Prompt + Style Reference Image card (keeps all Burmese text & STATUS/REWARDS panels unchanged)
+                item {
+                    DarkStudioCard {
+                        Text(
+                            text = "Prompt + Style Reference Image",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Prompt တစ်ခုတည်းထက် Style Reference ပုံပါတွဲသုံးရင် အရောင်၊ အလင်းအမှောင် နဲ့ 3D စတိုင်ကို ပိုထိန်းနိုင်ပါတယ် (စာသားနဲ့ STATUS/REWARDS မပျက်ပါ)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                        Spacer(Modifier.height(10.dp))
+
+                        // Dedicated Style Reference Image picker / preview row
+                        val styleRef = uiState.styleReferenceBitmap
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (styleRef != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 112.dp, height = 64.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(1.5.dp, Color(0xFF00E5FF), RoundedCornerShape(10.dp)),
+                                ) {
+                                    Image(
+                                        bitmap = styleRef.asImageBitmap(),
+                                        contentDescription = "Style reference image",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(2.dp)
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.72f))
+                                            .clickable(onClick = onClearStyleReference)
+                                            .testTag("thumb_clear_style_ref_button"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove style reference",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    styleRefPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFF00E5FF).copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("thumb_pick_style_ref_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    tint = Color(0xFF00E5FF),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (styleRef == null) "Style Reference ပုံရွေးမည်" else "Reference ပုံပြောင်းမည်",
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = uiState.customPosterPrompt,
+                            onValueChange = onUpdateCustomPosterPrompt,
+                            label = { Text("English Art Prompt", color = TextSecondary) },
+                            placeholder = {
+                                Text(
+                                    "e.g. masked dark fantasy warrior in black ornate armor, glowing blue lightning, giant shadow spider boss behind, UE5 3D Donghua CG",
+                                    color = TextMuted,
+                                )
+                            },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = ObsidianBg,
+                                unfocusedContainerColor = ObsidianBg,
+                                focusedBorderColor = Color(0xFF00E5FF),
+                                unfocusedBorderColor = SubtleBorder,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("thumb_custom_prompt_input"),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onRegeneratePoster,
+                                enabled = (uiState.referencePhotos.isNotEmpty() || uiState.sourceBitmap != null || uiState.styleReferenceBitmap != null) && !uiState.isBusy && !uiState.isGeneratingPoster,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFF00E5FF).copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("thumb_apply_custom_prompt_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Color(0xFF00E5FF),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (uiState.isGeneratingPoster) {
+                                        "ပုံထုတ်နေသည်..."
+                                    } else if (uiState.styleReferenceBitmap != null) {
+                                        "Prompt + Reference နဲ့ ထုတ်မည်"
+                                    } else {
+                                        "ဒီ Prompt နဲ့ ပုံပြောင်းမည်"
+                                    },
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (uiState.customPosterPrompt.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { onUpdateCustomPosterPrompt("") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, SubtleBorder),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("thumb_clear_custom_prompt_button"),
+                                ) {
+                                    Text("ရှင်း", color = TextSecondary)
                                 }
                             }
                         }

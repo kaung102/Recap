@@ -26,6 +26,7 @@ enum class VideoPlatform(val label: String, val badgeColorHex: Long) {
     BILIBILI("Bilibili", 0xFFFB7299),
     YOUTUBE("YouTube", 0xFFFF0033),
     TIKTOK("TikTok", 0xFF25F4EE),
+    TELEGRAM("Telegram", 0xFF26A5E4),
     INSTAGRAM("Instagram", 0xFFE1306C),
     FACEBOOK("Facebook", 0xFF1877F2),
     X_TWITTER("X / Twitter", 0xFF9CA3AF),
@@ -35,11 +36,12 @@ enum class VideoPlatform(val label: String, val badgeColorHex: Long) {
 }
 
 /**
- * Unified video downloader supporting Bilibili (multi-page), YouTube, TikTok, Instagram,
- * Facebook, X/Twitter, Douyin, Vimeo, Reddit, and direct `.mp4` / media URLs.
+ * Unified video downloader supporting Bilibili (multi-page), YouTube, TikTok, Telegram (public posts),
+ * Instagram, Facebook, X/Twitter, Douyin, Vimeo, Reddit, and direct `.mp4` / media URLs.
  *
  * Uses real extraction endpoints only:
  * - Bilibili: [BilibiliService] (full multi-page + buvid guest cookies + CDN fallbacks)
+ * - Telegram: Public post embed page (`?embed=1&mode=tme`) + `/s/` fallback + yt-dlp/Cobalt fallback
  * - TikTok: TikWM public JSON API (`hdplay` / `play` no-watermark MP4) with Cobalt fallback
  * - YouTube: Piped progressive MP4 API + Invidious API + Cobalt multi-instance fallback
  * - Instagram / Facebook / X / Douyin / others: Cobalt multi-instance API
@@ -114,7 +116,7 @@ class UniversalVideoDownloader(
         context: Context? = null,
     ): BilibiliVideoInfo = withContext(Dispatchers.IO) {
         val url = extractUrl(rawInput)
-            ?: error("Please paste a valid video link (YouTube / TikTok / Bilibili / FB / IG / MP4).")
+            ?: error("Please paste a valid video link (YouTube / TikTok / Telegram / Bilibili / FB / IG / MP4).")
 
         // 1) Optional override: user's custom self-hosted yt-dlp server if configured
         val normalizedBase = normalizeServerUrl(customServerUrl)
@@ -125,7 +127,7 @@ class UniversalVideoDownloader(
             if (customInfo != null) return@withContext customInfo
         }
 
-        val platform = detectPlatform(rawInput)
+        val platform = detectPlatform(url)
         if (platform == VideoPlatform.DIRECT_MP4) {
             val fileName = guessTitleFromUrl(url)
             return@withContext BilibiliVideoInfo(
@@ -158,10 +160,26 @@ class UniversalVideoDownloader(
             if (biliInfo != null) return@withContext biliInfo
         }
 
+        // 2b) Telegram public post embed scraper (fast, handles single & album videos, rejects private links clearly)
+        var telegramEmbedHint: String? = null
+        var fetchTargetUrl = url
+        if (platform == VideoPlatform.TELEGRAM) {
+            val parsedTg = parseTelegramLink(url)
+            if (parsedTg is TelegramLinkInfo.PrivateOrUnsupported) {
+                error(parsedTg.reason)
+            }
+            val publicTg = parsedTg as TelegramLinkInfo.PublicPost
+            fetchTargetUrl = publicTg.canonicalUrl
+            val tgResult = runCatching { fetchTelegramInfo(publicTg) }
+            val tgInfo = tgResult.getOrNull()?.first
+            if (tgInfo != null) return@withContext tgInfo
+            telegramEmbedHint = tgResult.getOrNull()?.second
+        }
+
         // 3) Default engine: Built-in on-device yt-dlp + ffmpeg (ZERO server setup required!)
         if (context != null) {
             val embeddedInfo = runCatching {
-                EmbeddedYtDlpEngine.fetchVideoInfo(context, url, platform)
+                EmbeddedYtDlpEngine.fetchVideoInfo(context, fetchTargetUrl, platform)
             }.getOrNull()
             if (embeddedInfo != null) return@withContext embeddedInfo
         }
@@ -170,6 +188,13 @@ class UniversalVideoDownloader(
         when (platform) {
             VideoPlatform.TIKTOK -> fetchTikTokInfo(url)
             VideoPlatform.YOUTUBE -> fetchYouTubeInfo(url)
+            VideoPlatform.TELEGRAM -> {
+                val fallback = runCatching { fetchGenericCobaltInfo(fetchTargetUrl, VideoPlatform.TELEGRAM) }.getOrNull()
+                fallback ?: error(
+                    telegramEmbedHint
+                        ?: "Telegram link ထဲမှ ဗီဒီယိုကို ရယူ၍မရပါ။ Public post ဖြစ်ကြောင်း၊ protected/restricted မဟုတ်ကြောင်း စစ်ဆေးပါ သို့မဟုတ် ဖိုင်အရွယ်အစားကြီးလွန်းပါက Telegram app မှ တိုက်ရိုက်သိမ်းပေးပါ။"
+                )
+            }
             else -> fetchGenericCobaltInfo(url, platform)
         }
     }
@@ -314,20 +339,92 @@ class UniversalVideoDownloader(
             .take(48)
             .ifBlank { "${info.platformLabel}_${System.currentTimeMillis() % 10000}" }
 
-        downloadDirectUrlToGallery(
-            context = context,
-            candidateUrls = candidates.toList(),
-            displayTitle = safeTitle,
-            referer = when (platform) {
-                VideoPlatform.TIKTOK -> "https://www.tiktok.com/"
-                VideoPlatform.YOUTUBE -> "https://www.youtube.com/"
-                VideoPlatform.INSTAGRAM -> "https://www.instagram.com/"
-                VideoPlatform.FACEBOOK -> "https://www.facebook.com/"
-                else -> info.sourceUrl
-            },
-            apiKeyHeader = if (isFromCustomServer) customServerToken.trim() else "",
-            onProgress = onProgress,
-        )
+        val referer = when (platform) {
+            VideoPlatform.TIKTOK -> "https://www.tiktok.com/"
+            VideoPlatform.YOUTUBE -> "https://www.youtube.com/"
+            VideoPlatform.TELEGRAM -> "https://t.me/"
+            VideoPlatform.INSTAGRAM -> "https://www.instagram.com/"
+            VideoPlatform.FACEBOOK -> "https://www.facebook.com/"
+            else -> info.sourceUrl
+        }
+        val apiKeyHeader = if (isFromCustomServer) customServerToken.trim() else ""
+
+        try {
+            downloadDirectUrlToGallery(
+                context = context,
+                candidateUrls = candidates.toList(),
+                displayTitle = safeTitle,
+                referer = referer,
+                apiKeyHeader = apiKeyHeader,
+                onProgress = onProgress,
+            )
+        } catch (firstErr: Exception) {
+            // Telegram signed CDN URLs expire quickly; re-scrape fresh URL once on failure.
+            if (platform != VideoPlatform.TELEGRAM) throw firstErr
+            val parsedTg = parseTelegramLink(info.sourceUrl) as? TelegramLinkInfo.PublicPost ?: throw firstErr
+            val freshInfo = runCatching { fetchTelegramInfo(parsedTg).first }.getOrNull() ?: throw firstErr
+            val freshPage = freshInfo.pages.firstOrNull { it.pageNumber == page.pageNumber }
+                ?: freshInfo.pages.firstOrNull()
+                ?: throw firstErr
+            val freshUrl = freshPage.directUrl?.takeIf { it.isNotBlank() } ?: throw firstErr
+            downloadDirectUrlToGallery(
+                context = context,
+                candidateUrls = listOf(freshUrl),
+                displayTitle = safeTitle,
+                referer = referer,
+                apiKeyHeader = apiKeyHeader,
+                onProgress = onProgress,
+            )
+        }
+    }
+
+    private fun fetchTelegramInfo(post: TelegramLinkInfo.PublicPost): Pair<BilibiliVideoInfo?, String?> {
+        var lastHint: String? = null
+
+        val embedHtml = fetchHtml(post.embedUrl, referer = "https://t.me/")
+        if (embedHtml != null) {
+            val parsedEmbed = parseTelegramEmbedHtml(embedHtml, post.channel, post.postId, post.canonicalUrl)
+            if (parsedEmbed.info != null) {
+                return parsedEmbed.info to null
+            }
+            if (!parsedEmbed.errorHint.isNullOrBlank()) {
+                lastHint = parsedEmbed.errorHint
+            }
+        }
+
+        // Secondary fallback: public channel web preview page sliced to the exact data-post block
+        val previewHtml = fetchHtml(post.previewPageUrl, referer = "https://t.me/")
+        if (previewHtml != null) {
+            val sliced = sliceTelegramPostBlock(previewHtml, post.channel, post.postId)
+            if (sliced != null) {
+                val parsedSlice = parseTelegramEmbedHtml(sliced, post.channel, post.postId, post.canonicalUrl)
+                if (parsedSlice.info != null) {
+                    return parsedSlice.info to null
+                }
+                if (lastHint.isNullOrBlank() && !parsedSlice.errorHint.isNullOrBlank()) {
+                    lastHint = parsedSlice.errorHint
+                }
+            }
+        }
+
+        return null to lastHint
+    }
+
+    private fun fetchHtml(url: String, referer: String): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Referer", referer)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            }
+        }.getOrNull()
     }
 
     private fun fetchTikTokInfo(url: String): BilibiliVideoInfo {
@@ -758,6 +855,8 @@ class UniversalVideoDownloader(
                 lower.contains("youtube.com") || lower.contains("youtu.be") -> VideoPlatform.YOUTUBE
                 lower.contains("tiktok.com") -> VideoPlatform.TIKTOK
                 lower.contains("douyin.com") -> VideoPlatform.DOUYIN
+                Regex("(?:^|[\\s(])(?:https?://)?(?:www\\.)?(?:t\\.me|telegram\\.me|telegram\\.dog)/", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(rawInput) -> VideoPlatform.TELEGRAM
                 lower.contains("instagram.com") -> VideoPlatform.INSTAGRAM
                 lower.contains("facebook.com") || lower.contains("fb.watch") -> VideoPlatform.FACEBOOK
                 lower.contains("twitter.com") || lower.contains("x.com") -> VideoPlatform.X_TWITTER
@@ -767,8 +866,282 @@ class UniversalVideoDownloader(
         }
 
         fun extractUrl(text: String): String? {
-            val match = Regex("https?://[^\\s\\u3000]+").find(text.trim()) ?: return null
-            return match.value.trimEnd(']', ')', '}', ',', '.', ';', '!', '?', '。', '，', '；', '"', '\'')
+            val trimmed = text.trim()
+            val fullMatch = Regex("https?://[^\\s\\u3000]+").find(trimmed)
+            val candidate = if (fullMatch != null) {
+                fullMatch.value
+            } else {
+                val bareTg = Regex(
+                    "(?:^|[\\s(])((?:www\\.)?(?:t\\.me|telegram\\.me|telegram\\.dog)/[^\\s\\u3000]+)",
+                    RegexOption.IGNORE_CASE,
+                ).find(trimmed)?.groupValues?.getOrNull(1) ?: return null
+                "https://$bareTg"
+            }
+            return candidate.trimEnd(']', ')', '}', ',', '.', ';', '!', '?', '。', '，', '；', '။', '၊', '"', '\'')
+        }
+
+        sealed class TelegramLinkInfo {
+            data class PublicPost(
+                val channel: String,
+                val postId: String,
+                val canonicalUrl: String,
+                val embedUrl: String,
+                val previewPageUrl: String,
+                val singleOnly: Boolean,
+            ) : TelegramLinkInfo()
+
+            data class PrivateOrUnsupported(val reason: String) : TelegramLinkInfo()
+        }
+
+        data class TelegramEmbedParseResult(
+            val info: BilibiliVideoInfo?,
+            val errorHint: String? = null,
+        )
+
+        fun parseTelegramLink(rawUrl: String): TelegramLinkInfo {
+            val normalized = extractUrl(rawUrl) ?: return TelegramLinkInfo.PrivateOrUnsupported(
+                "Telegram link ပုံစံ မမှန်ပါ။ (ဥပမာ https://t.me/channelname/123)"
+            )
+            val afterScheme = normalized.substringAfter("://", "")
+            val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+                .lowercase().removePrefix("www.")
+            if (authority != "t.me" && authority != "telegram.me" && authority != "telegram.dog") {
+                return TelegramLinkInfo.PrivateOrUnsupported(
+                    "Telegram link ပုံစံ မမှန်ပါ။ (ဥပမာ https://t.me/channelname/123)"
+                )
+            }
+            val rest = afterScheme.substringAfter('/', "").substringBefore('#')
+            val pathPart = rest.substringBefore('?')
+            val queryPart = rest.substringAfter('?', "")
+            val segments = pathPart.split('/').filter { it.isNotBlank() }
+
+            if (segments.isEmpty()) {
+                return TelegramLinkInfo.PrivateOrUnsupported(
+                    "ဗီဒီယိုပါတဲ့ Telegram post link အပြည့်အစုံ ထည့်ပေးပါ (ဥပမာ https://t.me/channelname/123)။"
+                )
+            }
+
+            val first = segments[0]
+            val firstLower = first.lowercase()
+            if (firstLower == "c") {
+                return TelegramLinkInfo.PrivateOrUnsupported(
+                    "Private Telegram channel/group link (t.me/c/...) ကို login မပါဘဲ ဒေါင်းလို့မရပါ။ Public channel post link (https://t.me/channelname/123) ကို သုံးပေးပါ။"
+                )
+            }
+            if (first.startsWith("+") || firstLower == "joinchat") {
+                return TelegramLinkInfo.PrivateOrUnsupported(
+                    "Telegram invite link (t.me/+... / joinchat) သည် private ဖြစ်သဖြင့် ဒေါင်းလို့မရပါ။ Public post link ကို သုံးပေးပါ။"
+                )
+            }
+
+            val channel: String
+            val postId: String
+            if (firstLower == "s" && segments.size >= 3) {
+                channel = segments[1]
+                postId = segments[2]
+            } else if (segments.size >= 2) {
+                channel = segments[0]
+                postId = segments[1]
+            } else {
+                return TelegramLinkInfo.PrivateOrUnsupported(
+                    "ဗီဒီယိုပါတဲ့ Telegram post link အပြည့်အစုံ ထည့်ပေးပါ (ဥပမာ https://t.me/$first/123)။"
+                )
+            }
+
+            if (!Regex("^[A-Za-z0-9_]{3,64}$").matches(channel) || !Regex("^\\d+$").matches(postId)) {
+                return TelegramLinkInfo.PrivateOrUnsupported(
+                    "Public Telegram video post link ဖြစ်ရန် လိုအပ်ပါသည် (ဥပမာ https://t.me/channelname/123)။"
+                )
+            }
+
+            val singleOnly = queryPart.split('&').any { it == "single" || it.startsWith("single=") }
+            val canonical = if (singleOnly) {
+                "https://t.me/$channel/$postId?single"
+            } else {
+                "https://t.me/$channel/$postId"
+            }
+            val embed = buildString {
+                append("https://t.me/").append(channel).append('/').append(postId).append("?embed=1&mode=tme")
+                if (singleOnly) append("&single=1")
+            }
+            return TelegramLinkInfo.PublicPost(
+                channel = channel,
+                postId = postId,
+                canonicalUrl = canonical,
+                embedUrl = embed,
+                previewPageUrl = "https://t.me/s/$channel/$postId",
+                singleOnly = singleOnly,
+            )
+        }
+
+        internal fun sliceTelegramPostBlock(html: String, channel: String, postId: String): String? {
+            val targetRegex = Regex(
+                """data-post\s*=\s*["']${Regex.escape("$channel/$postId")}["']""",
+                RegexOption.IGNORE_CASE,
+            )
+            val match = targetRegex.find(html) ?: return null
+            val start = match.range.first
+            val nextPost = Regex("""data-post\s*=\s*["'][^"']+["']""", RegexOption.IGNORE_CASE)
+                .find(html, match.range.last + 1)
+            val end = nextPost?.range?.first ?: html.length
+            return html.substring(start, end)
+        }
+
+        internal fun parseTelegramEmbedHtml(
+            html: String,
+            channel: String,
+            postId: String,
+            canonicalUrl: String,
+        ): TelegramEmbedParseResult {
+            val videoUrls = linkedSetOf<String>()
+            val videoTagRegex = Regex("""<video\b[^>]*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            val srcAttrRegex = Regex("""\b(?:data-)?src\s*=\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+            val sourceTagRegex = Regex("""<source\b[^>]*\bsrc\s*=\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+
+            for (m in videoTagRegex.findAll(html)) {
+                val src = srcAttrRegex.find(m.value)?.groupValues?.getOrNull(1)
+                if (!src.isNullOrBlank()) {
+                    videoUrls.add(decodeHtmlEntities(src))
+                }
+            }
+            if (videoUrls.isEmpty()) {
+                for (m in sourceTagRegex.findAll(html)) {
+                    val src = m.groupValues.getOrNull(1)
+                    if (!src.isNullOrBlank()) {
+                        videoUrls.add(decodeHtmlEntities(src))
+                    }
+                }
+            }
+
+            if (videoUrls.isEmpty()) {
+                val lower = html.lowercase()
+                val hint = when {
+                    lower.contains("media is too big") || lower.contains("too big") ->
+                        "ဒီ Telegram ဗီဒီယိုက ဖိုင်အရွယ်အစားကြီးလွန်းသဖြင့် Telegram web embed မှ တိုက်ရိုက်မပေးပါ။ Telegram app မှ သိမ်းပြီး App ထဲသို့ Import လုပ်ပေးပါ။"
+                    lower.contains("not found") || lower.contains("doesn't exist") || lower.contains("post not found") ->
+                        "ဒီ Telegram post ကို မတွေ့ပါ (သို့) ဖျက်ထား/private ဖြစ်နေနိုင်ပါသည်။"
+                    lower.contains("saving content") || lower.contains("protected") || lower.contains("not supported") ->
+                        "ဒီ Telegram post ကို content protection သို့မဟုတ် web playback ကန့်သတ်ထားသဖြင့် ဒေါင်းလို့မရပါ။"
+                    lower.contains("tgme_widget_message_video_player") || lower.contains("tgme_widget_message_video") ->
+                        "Telegram web embed မှ ဒီဗီဒီယို၏ stream URL ကို မပေးပါ (ဖိုင်ကြီးလွန်းခြင်း/restricted ဖြစ်နိုင်သည်)။"
+                    else -> null
+                }
+                return TelegramEmbedParseResult(info = null, errorHint = hint)
+            }
+
+            val durations = Regex(
+                """<time\b[^>]*class\s*=\s*["'][^"']*message_video_duration[^"']*["'][^>]*>\s*([^<]+?)\s*</time>""",
+                RegexOption.IGNORE_CASE,
+            ).findAll(html).map { parseDurationSeconds(it.groupValues[1]) }.toList()
+
+            val thumb = Regex(
+                """tgme_widget_message_video_thumb[^>]*style\s*=\s*["'][^"']*background-image\s*:\s*url\(\s*['"]?(https?://[^'")\s]+)""",
+                RegexOption.IGNORE_CASE,
+            ).find(html)?.groupValues?.getOrNull(1)
+                ?: extractMetaContent(html, "og:image")
+                ?: ""
+
+            val authorName = Regex(
+                """tgme_widget_message_author_name[^>]*>.*?<span[^>]*>(.*?)</span>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            ).find(html)?.groupValues?.getOrNull(1)
+                ?.let { stripHtmlToText(it) }
+                ?.takeIf { it.isNotBlank() }
+                ?: extractMetaContent(html, "og:title")?.takeIf { it.isNotBlank() }
+                ?: channel
+
+            val postText = Regex(
+                """<div\b[^>]*class\s*=\s*["'][^"']*tgme_widget_message_text[^"']*["'][^>]*>(.*?)</div>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            ).find(html)?.groupValues?.getOrNull(1)
+                ?.let { stripHtmlToText(it) }
+                ?.takeIf { it.isNotBlank() }
+                ?: extractMetaContent(html, "og:description")?.takeIf { it.isNotBlank() }
+                ?: ""
+
+            val cleanTitle = if (postText.isNotBlank()) {
+                val firstLine = postText.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
+                "$authorName - ${firstLine.take(60)}".trim(' ', '-')
+            } else {
+                "$authorName #$postId"
+            }.take(96)
+
+            val urlList = videoUrls.toList()
+            val pages = urlList.mapIndexed { idx, streamUrl ->
+                val partDuration = durations.getOrNull(idx) ?: 0
+                BilibiliPage(
+                    cid = "${channel}_${postId}_$idx".hashCode().toLong(),
+                    pageNumber = idx + 1,
+                    title = if (urlList.size > 1) "Telegram Video ${idx + 1}" else "Telegram MP4 Video",
+                    durationSec = partDuration,
+                    selected = true,
+                    directUrl = streamUrl,
+                )
+            }
+
+            return TelegramEmbedParseResult(
+                info = BilibiliVideoInfo(
+                    bvid = "tg_${channel}_$postId",
+                    title = cleanTitle.ifBlank { "Telegram_$postId" },
+                    coverUrl = decodeHtmlEntities(thumb),
+                    durationSec = durations.firstOrNull() ?: 0,
+                    pages = pages,
+                    sourceUrl = canonicalUrl,
+                    platformLabel = VideoPlatform.TELEGRAM.label,
+                ),
+            )
+        }
+
+        private fun extractMetaContent(html: String, propertyName: String): String? {
+            val escaped = Regex.escape(propertyName)
+            val pattern1 = Regex(
+                """<meta\b[^>]*property\s*=\s*["']$escaped["'][^>]*content\s*=\s*["']([^"']*)["']""",
+                RegexOption.IGNORE_CASE,
+            )
+            val pattern2 = Regex(
+                """<meta\b[^>]*content\s*=\s*["']([^"']*)["'][^>]*property\s*=\s*["']$escaped["']""",
+                RegexOption.IGNORE_CASE,
+            )
+            val raw = pattern1.find(html)?.groupValues?.getOrNull(1)
+                ?: pattern2.find(html)?.groupValues?.getOrNull(1)
+                ?: return null
+            return decodeHtmlEntities(raw).trim().takeIf { it.isNotBlank() }
+        }
+
+        private fun stripHtmlToText(raw: String): String {
+            return decodeHtmlEntities(
+                raw.replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+                    .replace(Regex("""<[^>]+>"""), "")
+            ).replace(Regex("""[ \t]+"""), " ").trim()
+        }
+
+        private fun decodeHtmlEntities(input: String): String {
+            if (!input.contains('&')) return input
+            var out = input
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&#039;", "'")
+                .replace("&apos;", "'")
+                .replace("&nbsp;", " ")
+            out = Regex("""&#x([0-9a-fA-F]+);""").replace(out) { m ->
+                m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: m.value
+            }
+            out = Regex("""&#(\d+);""").replace(out) { m ->
+                m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: m.value
+            }
+            return out
+        }
+
+        internal fun parseDurationSeconds(text: String): Int {
+            val parts = text.trim().split(':').mapNotNull { it.toIntOrNull() }
+            return when (parts.size) {
+                2 -> parts[0] * 60 + parts[1]
+                3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+                else -> 0
+            }.coerceAtLeast(0)
         }
 
         fun extractYouTubeVideoId(url: String): String? {

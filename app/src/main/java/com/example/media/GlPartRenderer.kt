@@ -157,6 +157,19 @@ class GlPartRenderer(private val context: Context) {
             return if (containsKey(key)) runCatching { getInteger(key) }.getOrDefault(defaultValue) else defaultValue
         }
 
+        /**
+         * Returns (motionScale, panOffsetX, panOffsetY) for subtle breathing zoom/pan motion.
+         * Strictly returns (1.0f, 0.0f, 0.0f) when [enabled] is false.
+         */
+        internal fun computeMotionEffect(enabled: Boolean, globalTimeSec: Float): Triple<Float, Float, Float> {
+            if (!enabled) return Triple(1.0f, 0.0f, 0.0f)
+            val motionScale = 1.0f + 0.075f * (0.5f + 0.5f * sin(globalTimeSec * 0.9f).toFloat())
+            val maxPan = ((motionScale - 1.0f) / motionScale) * 0.40f
+            val panX = sin(globalTimeSec * 0.55f).toFloat() * maxPan
+            val panY = kotlin.math.cos(globalTimeSec * 0.42f).toFloat() * maxPan * 0.65f
+            return Triple(motionScale, panX, panY)
+        }
+
         fun renderSubtitleBitmap(
             text: String,
             typeface: Typeface,
@@ -468,8 +481,18 @@ class GlPartRenderer(private val context: Context) {
                     totalDurationUs = subtitleSpanUs,
                     shortChunks = burnIn.shortChunks,
                 )
-                timedChunks.forEach { chunk ->
-                    val chunkText = if (topLine != null) "$topLine${DualSubtitleHelper.SEP}${chunk.text}" else chunk.text
+                val englishChunks = if (topLine != null && burnIn.shortChunks) {
+                    SubtitleChunker.splitEnglishToMatchCount(topLine, timedChunks.size)
+                } else {
+                    emptyList()
+                }
+                timedChunks.forEachIndexed { chunkIdx, chunk ->
+                    val pairedTop = when {
+                        topLine == null -> null
+                        burnIn.shortChunks && englishChunks.isNotEmpty() -> englishChunks[chunkIdx.coerceAtMost(englishChunks.lastIndex)]
+                        else -> topLine
+                    }
+                    val chunkText = if (!pairedTop.isNullOrBlank()) "$pairedTop${DualSubtitleHelper.SEP}${chunk.text}" else chunk.text
                     val bmp = renderSubtitleBitmap(
                         text = chunkText,
                         typeface = subtitleTypeface,
@@ -618,11 +641,7 @@ class GlPartRenderer(private val context: Context) {
 
                                     val localTimeSec = monotonicPtsUs / 1_000_000f
                                     val globalTimeSec = partGlobalStartSec + localTimeSec
-                                    val motionScale = if (look.motionEffect) {
-                                        1.0f + 0.045f * (0.5f + 0.5f * sin(globalTimeSec * 0.9f).toFloat())
-                                    } else {
-                                        1.0f
-                                    }
+                                    val (motionScale, mPanX, mPanY) = computeMotionEffect(look.motionEffect, globalTimeSec)
                                     val animatedScales = GlViewportScales(
                                         fgScaleX = scales.fgScaleX / motionScale,
                                         fgScaleY = scales.fgScaleY / motionScale,
@@ -635,8 +654,8 @@ class GlPartRenderer(private val context: Context) {
                                         outputWidth = outputDims.width,
                                         outputHeight = outputDims.height,
                                         scales = animatedScales,
-                                        panOffsetX = -(look.safePanX / 100f) * 0.45f,
-                                        panOffsetY = (look.safePanY / 100f) * 0.45f,
+                                        panOffsetX = -(look.safePanX / 100f) * 0.45f + mPanX,
+                                        panOffsetY = (look.safePanY / 100f) * 0.45f + mPanY,
                                         drawBlurredBackground = drawBlurredBg,
                                         blurStrength = look.safeBlur,
                                         mirrorHorizontal = flipPart,
@@ -664,11 +683,7 @@ class GlPartRenderer(private val context: Context) {
                                     val maxHoldFrames = ((targetDurationUs - lastPtsUs) / frameStepUs).toInt().coerceIn(0, targetFps * 25)
                                     while (holdPtsUs <= targetDurationUs && heldCount < maxHoldFrames && !isCancelled.get()) {
                                         val globalTimeSec = partGlobalStartSec + (holdPtsUs / 1_000_000f)
-                                        val motionScale = if (look.motionEffect) {
-                                            1.0f + 0.045f * (0.5f + 0.5f * sin(globalTimeSec * 0.9f).toFloat())
-                                        } else {
-                                            1.0f
-                                        }
+                                        val (motionScale, mPanX, mPanY) = computeMotionEffect(look.motionEffect, globalTimeSec)
                                         val animatedScales = GlViewportScales(
                                             fgScaleX = scales.fgScaleX / motionScale,
                                             fgScaleY = scales.fgScaleY / motionScale,
@@ -680,8 +695,8 @@ class GlPartRenderer(private val context: Context) {
                                             outputWidth = outputDims.width,
                                             outputHeight = outputDims.height,
                                             scales = animatedScales,
-                                            panOffsetX = -(look.safePanX / 100f) * 0.45f,
-                                            panOffsetY = (look.safePanY / 100f) * 0.45f,
+                                            panOffsetX = -(look.safePanX / 100f) * 0.45f + mPanX,
+                                            panOffsetY = (look.safePanY / 100f) * 0.45f + mPanY,
                                             drawBlurredBackground = drawBlurredBg,
                                             blurStrength = look.safeBlur,
                                             mirrorHorizontal = flipPart,
@@ -956,8 +971,18 @@ class GlPartRenderer(private val context: Context) {
                             totalDurationUs = subtitleSpanUs,
                             shortChunks = burnIn.shortChunks,
                         )
-                        timedChunks.forEach { chunk ->
-                            val chunkText = if (topLine != null) "$topLine${DualSubtitleHelper.SEP}${chunk.text}" else chunk.text
+                        val englishChunks = if (topLine != null && burnIn.shortChunks) {
+                            SubtitleChunker.splitEnglishToMatchCount(topLine, timedChunks.size)
+                        } else {
+                            emptyList()
+                        }
+                        timedChunks.forEachIndexed { chunkIdx, chunk ->
+                            val pairedTop = when {
+                                topLine == null -> null
+                                burnIn.shortChunks && englishChunks.isNotEmpty() -> englishChunks[chunkIdx.coerceAtMost(englishChunks.lastIndex)]
+                                else -> topLine
+                            }
+                            val chunkText = if (!pairedTop.isNullOrBlank()) "$pairedTop${DualSubtitleHelper.SEP}${chunk.text}" else chunk.text
                             val bmp = renderSubtitleBitmap(
                                 text = chunkText,
                                 typeface = subtitleTypeface,
@@ -1065,11 +1090,7 @@ class GlPartRenderer(private val context: Context) {
 
                                 val localTimeUs = (monotonicPtsUs - partFirstPtsUs).coerceAtLeast(0L)
                                 val globalTimeSec = monotonicPtsUs / 1_000_000f
-                                val motionScale = if (look.motionEffect) {
-                                    1.0f + 0.045f * (0.5f + 0.5f * sin(globalTimeSec * 0.9f).toFloat())
-                                } else {
-                                    1.0f
-                                }
+                                val (motionScale, mPanX, mPanY) = computeMotionEffect(look.motionEffect, globalTimeSec)
                                 val animatedScales = GlViewportScales(
                                     fgScaleX = scales.fgScaleX / motionScale,
                                     fgScaleY = scales.fgScaleY / motionScale,
@@ -1081,8 +1102,8 @@ class GlPartRenderer(private val context: Context) {
                                     outputWidth = outputDims.width,
                                     outputHeight = outputDims.height,
                                     scales = animatedScales,
-                                    panOffsetX = -(look.safePanX / 100f) * 0.45f,
-                                    panOffsetY = (look.safePanY / 100f) * 0.45f,
+                                    panOffsetX = -(look.safePanX / 100f) * 0.45f + mPanX,
+                                    panOffsetY = (look.safePanY / 100f) * 0.45f + mPanY,
                                     drawBlurredBackground = drawBlurredBg,
                                     blurStrength = look.safeBlur,
                                     mirrorHorizontal = flipPart,
@@ -1152,11 +1173,7 @@ class GlPartRenderer(private val context: Context) {
                         .toInt().coerceIn(0, targetFps * 25)
                     while (holdPtsUs <= desiredPartEndPtsUs && heldCount < maxHoldFrames && !isCancelled.get()) {
                         val globalTimeSec = holdPtsUs / 1_000_000f
-                        val motionScale = if (look.motionEffect) {
-                            1.0f + 0.045f * (0.5f + 0.5f * sin(globalTimeSec * 0.9f).toFloat())
-                        } else {
-                            1.0f
-                        }
+                        val (motionScale, mPanX, mPanY) = computeMotionEffect(look.motionEffect, globalTimeSec)
                         val animatedScales = GlViewportScales(
                             fgScaleX = scales.fgScaleX / motionScale,
                             fgScaleY = scales.fgScaleY / motionScale,
@@ -1168,8 +1185,8 @@ class GlPartRenderer(private val context: Context) {
                             outputWidth = outputDims.width,
                             outputHeight = outputDims.height,
                             scales = animatedScales,
-                            panOffsetX = -(look.safePanX / 100f) * 0.45f,
-                            panOffsetY = (look.safePanY / 100f) * 0.45f,
+                            panOffsetX = -(look.safePanX / 100f) * 0.45f + mPanX,
+                            panOffsetY = (look.safePanY / 100f) * 0.45f + mPanY,
                             drawBlurredBackground = drawBlurredBg,
                             blurStrength = look.safeBlur,
                             mirrorHorizontal = flipPart,
@@ -1351,6 +1368,7 @@ private data class UploadedOverlay(
     val opacity: Float,
     val bitmapW: Int,
     val bitmapH: Int,
+    val isWatermarkLogo: Boolean = false,
 )
 
 private data class UploadedSubtitleChunk(
@@ -1600,6 +1618,7 @@ private class GlPartScene {
                     opacity = p.item.opacity,
                     bitmapW = p.bitmap.width,
                     bitmapH = p.bitmap.height,
+                    isWatermarkLogo = p.item.isWatermarkLogo,
                 )
             )
         }
@@ -1832,19 +1851,32 @@ private class GlPartScene {
             GLES20.glEnableVertexAttribArray(oTexLoc)
             GLES20.glVertexAttribPointer(oTexLoc, 2, GLES20.GL_FLOAT, false, 0, overlayTexCoords)
 
-            // Multi-photo / logo overlays (supports moving roaming motion, opacity, speed, and size)
+            // Multi-photo / logo overlays:
+            // Static Overlay images stay fixed at their placed position/size/opacity.
+            // ONLY Logo Watermark items drift & use Logo Watermark opacity/speed/size.
             val wmLogoMoving = overlay.watermark.logoMoving
             val wmLogoOpacity = overlay.watermark.logoOpacity.coerceIn(0.15f, 1.0f)
             val wmLogoSpeed = overlay.watermark.logoSpeed.coerceIn(0.05f, 1.0f)
             val wmLogoSizeScale = overlay.watermark.logoSizeScale.coerceIn(0.4f, 2.0f)
             uploadedPhotos.forEachIndexed { idx, p ->
-                val (cx, cy) = if (wmLogoMoving) {
+                val isLogoWm = p.isWatermarkLogo
+                val (cx, cy) = if (isLogoWm && wmLogoMoving) {
                     RenderPipelineMath.computeMovingWatermarkCenter(
                         timeSec = globalTimeSec + 1.7f + idx * 0.9f,
                         speed = wmLogoSpeed,
                     )
                 } else {
                     p.centerX to p.centerY
+                }
+                val sizeFrac = if (isLogoWm) {
+                    (p.sizeFraction * wmLogoSizeScale).coerceIn(0.06f, 0.70f)
+                } else {
+                    p.sizeFraction.coerceIn(0.06f, 0.85f)
+                }
+                val alpha = if (isLogoWm) {
+                    (p.opacity * wmLogoOpacity).coerceIn(0.0f, 1.0f)
+                } else {
+                    p.opacity.coerceIn(0.0f, 1.0f)
                 }
                 val rect = computeCenteredRect(
                     outputWidth = outputWidth,
@@ -1853,9 +1885,9 @@ private class GlPartScene {
                     bitmapH = p.bitmapH,
                     centerX = cx,
                     centerY = cy,
-                    widthFraction = (p.sizeFraction * wmLogoSizeScale).coerceIn(0.06f, 0.70f),
+                    widthFraction = sizeFrac,
                 )
-                drawOverlayQuad(p.texId, rect, (p.opacity * wmLogoOpacity).coerceIn(0.0f, 1.0f))
+                drawOverlayQuad(p.texId, rect, alpha)
             }
 
             // Legacy single logo fallback

@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -166,8 +167,10 @@ fun RenderPreviewPlayer(
     }
 
     val shouldAnimate = isPlaying ||
+        config.motionEffect ||
+        mirrorMode == MirrorMode.RANDOM ||
         config.watermark.textEnabled ||
-        (config.watermark.logoEnabled && config.watermark.logoMoving) ||
+        (config.watermark.logoEnabled && config.watermark.logoMoving && config.watermarkLogos.isNotEmpty()) ||
         (burnSubtitles && config.subtitleShortChunks) ||
         config.grain > 0
 
@@ -232,8 +235,24 @@ fun RenderPreviewPlayer(
         16f / 9f
     }
     val outRatio = aspectRatioPreset.floatRatio ?: srcRatio
-    val combinedScale = (config.zoom * config.videoSize).coerceIn(0.5f, 3.0f)
-    val isFlipped = mirrorMode == MirrorMode.FULL
+    val motionZoom = if (config.motionEffect) {
+        1.0f + 0.075f * (0.5f + 0.5f * kotlin.math.sin(animTimeSec * 0.9f).toFloat())
+    } else {
+        1.0f
+    }
+    val motionMaxPan = ((motionZoom - 1f) / motionZoom) * 0.40f
+    val motionPanNormX = if (config.motionEffect) {
+        kotlin.math.sin(animTimeSec * 0.55f).toFloat() * motionMaxPan
+    } else 0f
+    val motionPanNormY = if (config.motionEffect) {
+        kotlin.math.cos(animTimeSec * 0.42f).toFloat() * motionMaxPan * 0.65f
+    } else 0f
+    val combinedScale = (config.zoom * config.videoSize * motionZoom).coerceIn(0.5f, 3.0f)
+    val isFlipped = when (mirrorMode) {
+        MirrorMode.OFF -> false
+        MirrorMode.FULL -> true
+        MirrorMode.RANDOM -> ((animTimeSec / 3.5f).toInt() % 2) == 1
+    }
     val colorMatrix = remember(config.hueDegrees, filterPreset) {
         buildLookColorMatrix(config.hueDegrees, filterPreset)
     }
@@ -324,8 +343,8 @@ fun RenderPreviewPlayer(
                             .graphicsLayer {
                                 scaleX = (if (isFlipped) -1f else 1f) * combinedScale
                                 scaleY = combinedScale
-                                translationX = (config.panX / 100f) * frameWPx * 0.45f
-                                translationY = (config.panY / 100f) * frameHPx * 0.45f
+                                translationX = (config.panX / 100f) * frameWPx * 0.45f + motionPanNormX * frameWPx
+                                translationY = (config.panY / 100f) * frameHPx * 0.45f + motionPanNormY * frameHPx
                             },
                     )
 
@@ -594,7 +613,9 @@ fun RenderPreviewPlayer(
                                     dragCenterY = photo.centerY
                                 }
                             }
-                            val (effectiveX, effectiveY) = if (wm.logoMoving) {
+                            val isLogoWm = photo.isWatermarkLogo
+                            val shouldDrift = isLogoWm && wm.logoMoving
+                            val (effectiveX, effectiveY) = if (shouldDrift) {
                                 RenderPipelineMath.computeMovingWatermarkCenter(
                                     timeSec = animTimeSec + 1.7f + idx * 0.9f,
                                     speed = wm.logoSpeed,
@@ -604,10 +625,16 @@ fun RenderPreviewPlayer(
                             } else {
                                 photo.centerX to photo.centerY
                             }
-                            val effectiveWidthFraction = (photo.sizeFraction * wm.logoSizeScale.coerceIn(0.4f, 2.0f))
-                                .coerceIn(0.06f, 0.70f)
-                            val effectiveOpacity = (photo.opacity * wm.logoOpacity.coerceIn(0.15f, 1.0f))
-                                .coerceIn(0.0f, 1.0f)
+                            val effectiveWidthFraction = if (isLogoWm) {
+                                (photo.sizeFraction * wm.logoSizeScale.coerceIn(0.4f, 2.0f)).coerceIn(0.06f, 0.70f)
+                            } else {
+                                photo.sizeFraction.coerceIn(0.06f, 0.85f)
+                            }
+                            val effectiveOpacity = if (isLogoWm) {
+                                (photo.opacity * wm.logoOpacity.coerceIn(0.15f, 1.0f)).coerceIn(0.0f, 1.0f)
+                            } else {
+                                photo.opacity.coerceIn(0.0f, 1.0f)
+                            }
                             val drawW = frameW * effectiveWidthFraction
                             val drawH = drawW * (bmp.height.toFloat() / bmp.width.coerceAtLeast(1))
                             val drawWPx = with(density) { drawW.toPx() }
@@ -620,11 +647,11 @@ fun RenderPreviewPlayer(
                                     .offset { IntOffset(offsetX, offsetY) }
                                     .size(drawW, drawH)
                                     .border(
-                                        width = if (!wm.logoMoving && (isSelected || isDragging)) 1.5.dp else 0.dp,
-                                        color = if (!wm.logoMoving && (isSelected || isDragging)) EmberRed else Color.Transparent,
+                                        width = if (!shouldDrift && (isSelected || isDragging)) 1.5.dp else 0.dp,
+                                        color = if (!shouldDrift && (isSelected || isDragging)) EmberRed else Color.Transparent,
                                     )
                                     .then(
-                                        if (!wm.logoMoving) {
+                                        if (!shouldDrift) {
                                             Modifier.clickable {
                                                 onSelectText(null)
                                                 onSelectPhoto(photo.id)
@@ -632,7 +659,7 @@ fun RenderPreviewPlayer(
                                         } else Modifier
                                     )
                                     .then(
-                                        if (!config.lockOverlays && !wm.logoMoving) {
+                                        if (!config.lockOverlays && !shouldDrift) {
                                             Modifier.pointerInput(photo.id, frameWPx, frameHPx) {
                                                 detectDragGestures(
                                                     onDragStart = {
@@ -773,6 +800,19 @@ fun RenderPreviewPlayer(
                             }
                             val displaySub = previewChunks.getOrNull(activeChunkIdx)?.text
                                 ?: previewBottom.ifBlank { previewSubtitleText }
+                            val previewEnglishChunks = remember(previewTop, previewChunks.size, config.subtitleShortChunks) {
+                                if (previewTop != null && config.subtitleShortChunks) {
+                                    com.example.media.SubtitleChunker.splitEnglishToMatchCount(previewTop, previewChunks.size)
+                                } else {
+                                    emptyList()
+                                }
+                            }
+                            val displayTop = when {
+                                previewTop == null -> null
+                                config.subtitleShortChunks && previewEnglishChunks.isNotEmpty() ->
+                                    previewEnglishChunks.getOrNull(activeChunkIdx) ?: previewEnglishChunks.last()
+                                else -> previewTop
+                            }
 
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -781,14 +821,15 @@ fun RenderPreviewPlayer(
                                     .background(if (subtitleShowBackdrop) Color.Black.copy(alpha = 0.72f) else Color.Transparent)
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                             ) {
-                                if (previewTop != null) {
+                                if (!displayTop.isNullOrBlank()) {
                                     Text(
-                                        text = previewTop,
+                                        text = displayTop,
                                         fontSize = (subFontSp.value * 0.70f).coerceAtLeast(7f).sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Color(0xFFF8ECBA),
                                         textAlign = TextAlign.Center,
-                                        maxLines = 2,
+                                        maxLines = if (config.subtitleShortChunks) 1 else 4,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 Text(

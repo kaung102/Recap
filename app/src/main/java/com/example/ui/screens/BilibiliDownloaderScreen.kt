@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -142,7 +143,7 @@ fun BilibiliDownloaderScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "YouTube · TikTok · Bilibili · Instagram · Facebook · X · Direct MP4",
+                            text = "YouTube · TikTok · Telegram · Bilibili · Instagram · Facebook · X · Direct MP4",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -154,7 +155,7 @@ fun BilibiliDownloaderScreen(
                             OutlinedTextField(
                                 value = urlInput,
                                 onValueChange = { urlInput = it },
-                                placeholder = { Text("Paste YouTube / TikTok / Bilibili / FB / IG / MP4 link", color = TextMuted) },
+                                placeholder = { Text("Paste YouTube / TikTok / Telegram / Bilibili / FB / IG / MP4 link", color = TextMuted) },
                                 singleLine = true,
                                 shape = RoundedCornerShape(16.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -197,17 +198,32 @@ fun BilibiliDownloaderScreen(
                             }
                         }
                         if (detectedPlatform != null) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = CardSurfaceElevated,
-                                border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.5f)),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = "Detected: ${detectedPlatform.label}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TextPrimary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = CardSurfaceElevated,
+                                    border = BorderStroke(1.dp, Color(detectedPlatform.badgeColorHex).copy(alpha = 0.65f)),
+                                ) {
+                                    Text(
+                                        text = "Detected: ${detectedPlatform.label}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                                if (detectedPlatform == VideoPlatform.TELEGRAM) {
+                                    Text(
+                                        text = "Public post links only (t.me/channel/123)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }

@@ -173,6 +173,8 @@ data class VoiceOverUiState(
     val currentSegmentIndex: Int = 0,
     val totalSegments: Int = 0,
     val playingAudioPath: String? = null,
+    val previewingVoiceId: String? = null,
+    val isSynthesizingPreview: Boolean = false,
     val isRecordingSample: Boolean = false,
     val recordingSeconds: Int = 0,
     val isTestingVoxCpm: Boolean = false,
@@ -271,6 +273,8 @@ data class ThumbnailMakerUiState(
     val selectedTitle: String = "",
     val bottomHookText: String = "",
     val storySummary: String = "",
+    val customPosterPrompt: String = "",
+    val styleReferenceBitmap: Bitmap? = null,
     val youtubeTitle: String = "",
     val youtubeDescription: String = "",
     val isGeneratingTitles: Boolean = false,
@@ -314,6 +318,9 @@ data class HookMakerUiState(
     val endingCtaText: String = FastVideoTools.DEFAULT_HOOK_CTA_TEXT,
     val endingCtaDurationSec: Int = 3,
     val shortsSafeCap: Boolean = true,
+    val hookMode: com.example.data.remote.HookMode = com.example.data.remote.HookMode.STORY_SHORT,
+    val shortsVertical916: Boolean = false,
+    val burnPopCaptions: Boolean = false,
     val outputResult: CombineOutputResult? = null,
     val errorMessage: String? = null,
 ) {
@@ -1547,25 +1554,70 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cancelTranslation(projectId: Long) {
+        translationJobs.remove(projectId)?.cancel()
+        RecapBackgroundService.finishTask(appContext, "trans_$projectId")
+        updateTranslationState(projectId) {
+            it.copy(
+                isRunning = false,
+                progressText = "",
+                infoMessage = "Translation ရပ်နားလိုက်ပါပြီ။",
+            )
+        }
+        viewModelScope.launch {
+            dao.getProject(projectId)?.let { proj ->
+                if (proj.step3Status == StepStatus.IN_PROGRESS.name) {
+                    dao.updateProject(proj.copy(step3Status = StepStatus.READY.name, updatedAt = System.currentTimeMillis()))
+                }
+            }
+        }
+    }
+
     fun previewVoiceSample(projectId: Long, voiceId: String, speed: Float) {
+        val currentPath = File(appContext.cacheDir, "preview_${voiceId}.wav").absolutePath
+        // Tap again while playing to stop immediately
+        if (_voiceOverState.value.playingAudioPath == currentPath && _voiceOverState.value.previewingVoiceId == voiceId) {
+            stopAudioPlayback()
+            updateVoiceOverProjectState(projectId) {
+                it.copy(previewingVoiceId = null, isSynthesizingPreview = false, generationProgressText = "")
+            }
+            return
+        }
         viewModelScope.launch {
             try {
                 if (!modelDownloader.isVoiceInstalled(voiceId)) {
-                    error("Download ${VoiceProfile.byId(voiceId).displayName} ONNX pack first.")
+                    error("ကျေးဇူးပြု၍ ${VoiceProfile.byId(voiceId).displayName} ONNX pack ကို အရင်ဒေါင်းလုဒ်လုပ်ပါ။")
                 }
                 val sampleFile = File(appContext.cacheDir, "preview_${voiceId}.wav")
                 val sampleText = "မင်္ဂလာပါ။ ကျွန်တော်တို့ ရုပ်ရှင်ဇာတ်လမ်းအကျဉ်းကို စတင်ကြည့်ရှုကြပါစို့။"
+                val hasCached = sampleFile.exists() && sampleFile.length() > 1024L
+                if (!hasCached) {
+                    updateVoiceOverProjectState(projectId) {
+                        it.copy(
+                            previewingVoiceId = voiceId,
+                            isSynthesizingPreview = true,
+                            generationProgressText = "Generating ${VoiceProfile.byId(voiceId).displayName} sample...",
+                            errorMessage = null,
+                        )
+                    }
+                    ttsMutex.withLock {
+                        ttsEngine.synthesizeToWav(sampleText, voiceId, speed, sampleFile)
+                    }
+                }
                 updateVoiceOverProjectState(projectId) {
-                    it.copy(generationProgressText = "Synthesizing preview on CPU...", errorMessage = null)
+                    it.copy(
+                        previewingVoiceId = voiceId,
+                        isSynthesizingPreview = false,
+                        generationProgressText = "",
+                        errorMessage = null,
+                    )
                 }
-                ttsMutex.withLock {
-                    ttsEngine.synthesizeToWav(sampleText, voiceId, speed, sampleFile)
-                }
-                updateVoiceOverProjectState(projectId) { it.copy(generationProgressText = "") }
                 togglePlayAudio(sampleFile.absolutePath)
             } catch (e: Exception) {
                 updateVoiceOverProjectState(projectId) {
                     it.copy(
+                        previewingVoiceId = null,
+                        isSynthesizingPreview = false,
                         generationProgressText = "",
                         errorMessage = e.localizedMessage ?: "Preview failed.",
                     )
@@ -2809,7 +2861,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             val mp = MediaPlayer().apply {
                 setDataSource(path)
                 setOnCompletionListener {
-                    _voiceOverState.update { it.copy(playingAudioPath = null) }
+                    _voiceOverState.update { it.copy(playingAudioPath = null, previewingVoiceId = null) }
                     it.release()
                     if (mediaPlayer === it) mediaPlayer = null
                 }
@@ -2820,7 +2872,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             _voiceOverState.update { it.copy(playingAudioPath = path) }
         }.onFailure { err ->
             _voiceOverState.update {
-                it.copy(errorMessage = err.localizedMessage ?: "Cannot play audio file.")
+                it.copy(
+                    playingAudioPath = null,
+                    previewingVoiceId = null,
+                    errorMessage = err.localizedMessage ?: "Cannot play audio file.",
+                )
             }
         }
     }
@@ -2831,7 +2887,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             mediaPlayer?.release()
         }
         mediaPlayer = null
-        _voiceOverState.update { it.copy(playingAudioPath = null) }
+        _voiceOverState.update { it.copy(playingAudioPath = null, previewingVoiceId = null) }
     }
 
     // ==================== Step 5: On-Device Audio-Synced Video Render ====================
@@ -2952,21 +3008,31 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 } ?: error("Cannot read selected image")
                 val name = resolveUriDisplayName(uri).ifBlank { "overlay.png" }
                 val current = RenderStudioConfig.fromJson(settingsRepo.getCurrentSettings().renderStudioConfigJson)
-                val offsetIndex = if (replaceExisting) 0 else current.photoOverlays.size
+                val staticCount = current.photoOverlays.count { !it.isWatermarkLogo }
+                val offsetIndex = if (replaceExisting) 0 else staticCount
                 val item = PhotoOverlayItem(
                     id = "photo_${System.currentTimeMillis()}",
                     path = dest.absolutePath,
                     name = name,
-                    centerX = 0.25f + (offsetIndex * 0.08f).coerceAtMost(0.4f),
-                    centerY = 0.24f + (offsetIndex * 0.06f).coerceAtMost(0.4f),
-                    sizeFraction = 0.28f,
+                    centerX = if (replaceExisting) 0.50f else (0.25f + (offsetIndex * 0.08f).coerceAtMost(0.4f)),
+                    centerY = if (replaceExisting) 0.22f else (0.24f + (offsetIndex * 0.06f).coerceAtMost(0.4f)),
+                    sizeFraction = if (replaceExisting) 0.16f else 0.24f,
                     opacity = 1.0f,
+                    isWatermarkLogo = replaceExisting,
                 )
-                val nextPhotos = if (replaceExisting) listOf(item) else current.photoOverlays + item
+                val nextPhotos = if (replaceExisting) {
+                    current.photoOverlays.filterNot { it.isWatermarkLogo } + item
+                } else {
+                    current.photoOverlays + item
+                }
                 settingsRepo.saveRenderStudioConfigJson(
                     current.copy(
                         photoOverlays = nextPhotos,
-                        watermark = current.watermark.copy(logoEnabled = true),
+                        watermark = if (replaceExisting) {
+                            current.watermark.copy(logoEnabled = true)
+                        } else {
+                            current.watermark
+                        },
                         lockOverlays = false,
                     ).toJson()
                 )
@@ -4355,9 +4421,57 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateThumbnailCustomPosterPrompt(prompt: String) {
+        _thumbnailState.update { it.copy(customPosterPrompt = prompt.take(600)) }
+    }
+
+    fun setThumbnailStyleReference(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                    val raw = android.graphics.BitmapFactory.decodeStream(stream)
+                    if (raw != null) {
+                        val maxDim = 1024
+                        val scale = minOf(1f, maxDim.toFloat() / maxOf(raw.width, raw.height).coerceAtLeast(1).toFloat())
+                        if (scale < 0.99f) {
+                            val scaled = Bitmap.createScaledBitmap(
+                                raw,
+                                (raw.width * scale).toInt().coerceAtLeast(1),
+                                (raw.height * scale).toInt().coerceAtLeast(1),
+                                true,
+                            )
+                            if (scaled !== raw) raw.recycle()
+                            scaled
+                        } else {
+                            raw
+                        }
+                    } else null
+                }
+            }.onSuccess { bmp ->
+                if (bmp != null) {
+                    _thumbnailState.update {
+                        it.copy(
+                            styleReferenceBitmap = bmp,
+                            errorMessage = null,
+                            infoMessage = "Style Reference ပုံ ထည့်ပြီးပါပြီ။ Prompt နဲ့တွဲပြီး ပုံပြောင်းနိုင်ပါပြီ။",
+                        )
+                    }
+                }
+            }.onFailure { e ->
+                _thumbnailState.update { it.copy(errorMessage = e.localizedMessage ?: "Reference ပုံ ဖတ်မရပါ။") }
+            }
+        }
+    }
+
+    fun clearThumbnailStyleReference() {
+        _thumbnailState.update { it.copy(styleReferenceBitmap = null) }
+    }
+
     fun regenerateThumbnailPoster() {
         val current = _thumbnailState.value
-        val photos = current.referencePhotos.ifEmpty { listOfNotNull(current.sourceBitmap) }
+        val basePhotos = current.referencePhotos.ifEmpty { listOfNotNull(current.sourceBitmap) }
+        val styleRef = current.styleReferenceBitmap
+        val photos = if (styleRef != null) listOf(styleRef) + basePhotos else basePhotos
         if (photos.isEmpty()) return
         viewModelScope.launch {
             val apiKey = settingsRepo.getCurrentSettings().geminiApiKeysRaw
@@ -4375,6 +4489,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     storyContext = current.storySummary,
                     posterStyle = current.posterStyle,
                     protagonistDescription = current.videoAnalysis?.protagonistAppearance.orEmpty(),
+                    customPrompt = current.customPosterPrompt,
+                    hasStyleReference = styleRef != null,
                 )
             }
             _thumbnailState.update { prev ->
@@ -4838,6 +4954,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     cues = state.cues,
                     totalDurationMs = state.sourceDurationMs.coerceAtLeast(30_000L),
                     targetMinutes = state.targetMinutes,
+                    hookMode = state.hookMode,
                     onStatus = { msg -> _hookState.update { it.copy(statusText = msg) } },
                 )
                 _hookState.update {
@@ -4896,6 +5013,21 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         _hookState.update { it.copy(shortsSafeCap = enabled) }
     }
 
+    fun selectHookMode(mode: com.example.data.remote.HookMode) {
+        _hookState.update { state ->
+            val nextTarget = if (mode == com.example.data.remote.HookMode.STORY_SHORT && state.targetMinutes > 3) 1 else state.targetMinutes
+            state.copy(hookMode = mode, targetMinutes = nextTarget)
+        }
+    }
+
+    fun toggleHookShortsVertical(enabled: Boolean) {
+        _hookState.update { it.copy(shortsVertical916 = enabled) }
+    }
+
+    fun toggleHookPopCaptions(enabled: Boolean) {
+        _hookState.update { it.copy(burnPopCaptions = enabled) }
+    }
+
     fun exportHookTrailer() {
         val state = _hookState.value
         val sourceUri = state.sourceUri ?: return
@@ -4931,6 +5063,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     endingCtaText = ctaText,
                     endingCtaDurationSec = state.endingCtaDurationSec,
                     shortsSafeCap = applyShortsCap,
+                    shortsVertical916 = state.shortsVertical916,
+                    popCaptionsCues = if (state.burnPopCaptions) state.cues else emptyList(),
                 ) { prog ->
                     RecapBackgroundService.updateTask(appContext, taskKey, "Hook Trailer ${prog.percent}%")
                     _hookState.update {
