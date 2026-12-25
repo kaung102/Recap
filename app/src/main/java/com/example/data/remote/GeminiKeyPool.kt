@@ -10,13 +10,13 @@ enum class GeminiKeyStatus {
 }
 
 /**
- * Thread-safe pool supporting up to [MAX_KEYS] (20) Gemini API keys with automatic
+ * Thread-safe pool supporting up to [MAX_KEYS] (100) Gemini API keys with automatic
  * round-robin rotation and cooldown failover whenever any key hits daily quota / rate limit
  * (HTTP 429 / RESOURCE_EXHAUSTED) or is rejected as invalid (HTTP 401 / API_KEY_INVALID).
  */
 object GeminiKeyPool {
 
-    const val MAX_KEYS = 20
+    const val MAX_KEYS = 100
 
     private const val RATE_LIMIT_COOLDOWN_MS = 2 * 60 * 60 * 1000L // 2 hours (resets earlier if user re-tests or succeeds)
     private const val SHORT_RETRY_COOLDOWN_MS = 15 * 60 * 1000L // 15 minutes for temporary per-minute throttle
@@ -27,7 +27,7 @@ object GeminiKeyPool {
     private val roundRobinCursor = AtomicInteger(0)
 
     /**
-     * Parses a raw text block containing 1 to 20 API keys separated by newlines, commas,
+     * Parses a raw text block containing 1 to 100 API keys separated by newlines, commas,
      * semicolons, or whitespace. Deduplicates while preserving order and caps at [MAX_KEYS].
      */
     fun parseKeys(raw: String): List<String> {

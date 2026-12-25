@@ -888,6 +888,41 @@ private fun ExtrasToolPanel(
             checked = subtitleShowBackdrop,
             onCheckedChange = onToggleSubtitleBackdrop,
         )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable {
+                    onUpdateConfig(config.copy(subtitleCenterX = 0.5f, subtitleCenterY = 0.88f))
+                }
+                .padding(vertical = 10.dp)
+                .testTag("reset_subtitle_position_btn"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    tr("စာတန်း နေရာ ပြန်ချိန်မည်", "Reset subtitle position"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary,
+                )
+                Text(
+                    tr(
+                        "Preview ပေါ်မှာ ကြိုက်တဲ့နေရာ ဆွဲရွှေ့နိုင်ပါတယ် (လက်ရှိ Y: ${(config.subtitleCenterY * 100f).roundToInt()}%)",
+                        "Drag subtitle freely on Preview (Current Y: ${(config.subtitleCenterY * 100f).roundToInt()}%)",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+            }
+            Text(
+                tr("ပြန်ထား", "Reset"),
+                style = MaterialTheme.typography.labelMedium,
+                color = EmberRed,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 

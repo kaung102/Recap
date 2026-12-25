@@ -76,7 +76,7 @@ fun RenderAudioPitchSection(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Time-stretch narration & shift pitch via Sonic/SoundTouch before AAC mix-mux.",
+            text = "Time-stretch narration & shift pitch via Media3 Sonic (16 KB-safe) before AAC mix-mux.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
         )

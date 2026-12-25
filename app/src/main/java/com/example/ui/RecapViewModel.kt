@@ -216,6 +216,11 @@ data class BilibiliUiState(
     val currentInfo: BilibiliVideoInfo? = null,
     val history: List<BilibiliVideoInfo> = emptyList(),
     val selectedQn: Int = 64,
+    val splitMode: com.example.data.remote.DownloadSplitMode = com.example.data.remote.DownloadSplitMode.BY_EPISODE,
+    val splitMinutesText: String = "15",
+    val customRangeStartText: String = "0:00",
+    val customRangeEndText: String = "0:00",
+    val downloadQueue: List<com.example.data.remote.DownloadQueueItem> = emptyList(),
     val isDownloading: Boolean = false,
     val downloadProgress: Int = 0,
     val downloadStatusText: String = "",
@@ -3227,6 +3232,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         shortChunks = studio.subtitleShortChunks,
                         autoSaveSrt = studio.autoSaveSrt,
                         englishAboveBurmese = studio.englishAboveBurmese,
+                        centerX = studio.subtitleCenterX,
+                        centerY = studio.subtitleCenterY,
                     ),
                     overlay = OverlaySpec(
                         logoPath = currentSettings.renderLogoPath,
@@ -3455,8 +3462,27 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val activeDownloadJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
     fun selectBilibiliQuality(qn: Int) {
         _bilibiliState.update { it.copy(selectedQn = qn) }
+    }
+
+    fun selectDownloadSplitMode(mode: com.example.data.remote.DownloadSplitMode) {
+        _bilibiliState.update { it.copy(splitMode = mode) }
+    }
+
+    fun updateDownloadSplitMinutes(raw: String) {
+        _bilibiliState.update { it.copy(splitMinutesText = raw.filter { ch -> ch.isDigit() }.take(3)) }
+    }
+
+    fun updateDownloadCustomRange(startText: String, endText: String) {
+        _bilibiliState.update {
+            it.copy(
+                customRangeStartText = startText.take(10),
+                customRangeEndText = endText.take(10),
+            )
+        }
     }
 
     fun downloadSelectedBilibiliPages() {
@@ -3465,52 +3491,192 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         val pages = info.pages.filter { it.selected }
         if (pages.isEmpty()) return
 
-        viewModelScope.launch {
-            _bilibiliState.update {
-                it.copy(
-                    isDownloading = true,
-                    downloadProgress = 0,
-                    downloadStatusText = "Starting ${info.platformLabel} download...",
+        val splitMin = current.splitMinutesText.toIntOrNull()?.coerceIn(1, 240) ?: 15
+        val startSec = com.example.data.remote.DownloadFormatUtils.parseClockSeconds(current.customRangeStartText)
+        val endSec = com.example.data.remote.DownloadFormatUtils.parseClockSeconds(current.customRangeEndText)
+
+        pages.forEach { page ->
+            val id = "${info.bvid}_${page.cid}_${current.selectedQn}_${System.currentTimeMillis() % 100000}"
+            val partialFile = File(appContext.cacheDir, "dl_part_$id.mp4")
+            val item = com.example.data.remote.DownloadQueueItem(
+                id = id,
+                info = info,
+                page = page,
+                qn = current.selectedQn,
+                splitMode = current.splitMode,
+                splitMinutes = splitMin,
+                customStartSec = startSec,
+                customEndSec = endSec,
+                status = com.example.data.remote.DownloadQueueStatus.STARTING,
+                statusText = "Starting...",
+                partialFilePath = partialFile.absolutePath,
+            )
+            _bilibiliState.update { st ->
+                st.copy(
+                    downloadQueue = listOf(item) + st.downloadQueue,
                     errorMessage = null,
                     infoMessage = null,
                 )
             }
+            launchQueueItemJob(item)
+        }
+    }
+
+    private fun launchQueueItemJob(item: com.example.data.remote.DownloadQueueItem) {
+        val partialFile = File(item.partialFilePath ?: File(appContext.cacheDir, "dl_part_${item.id}.mp4").absolutePath)
+        activeDownloadJobs[item.id]?.cancel()
+
+        val job = viewModelScope.launch {
+            updateQueueItem(item.id) {
+                it.copy(
+                    status = com.example.data.remote.DownloadQueueStatus.STARTING,
+                    statusText = if (partialFile.exists() && partialFile.length() > 0L) "Resuming..." else "Starting...",
+                    errorMessage = null,
+                    canResume = false,
+                )
+            }
+            syncLegacyDownloadBanner()
+
             try {
                 val s = settingsRepo.getCurrentSettings()
-                pages.forEachIndexed { idx, page ->
-                    videoDownloader.downloadPageToGallery(
-                        context = appContext,
-                        info = info,
-                        page = page,
-                        qn = current.selectedQn,
-                        customServerToken = s.downloaderServerToken,
-                    ) { pct ->
-                        _bilibiliState.update {
-                            it.copy(
-                                downloadProgress = pct,
-                                downloadStatusText = "Downloading ${info.platformLabel} (${idx + 1}/${pages.size}): $pct%",
-                            )
-                        }
+                val savedCount = videoDownloader.downloadQueueItemWithSplit(
+                    context = appContext,
+                    item = item,
+                    partialFile = partialFile,
+                    customServerToken = s.downloaderServerToken,
+                ) { t ->
+                    val nextStatus = if (t.statusText.contains("Split", ignoreCase = true)) {
+                        com.example.data.remote.DownloadQueueStatus.SPLITTING
+                    } else {
+                        com.example.data.remote.DownloadQueueStatus.DOWNLOADING
                     }
+                    updateQueueItem(item.id) { prev ->
+                        prev.copy(
+                            status = nextStatus,
+                            progressPct = t.percent,
+                            downloadedBytes = t.downloadedBytes.takeIf { it > 0L } ?: prev.downloadedBytes,
+                            totalBytes = t.totalBytes.takeIf { it > 0L } ?: prev.totalBytes,
+                            speedBytesPerSec = t.speedBytesPerSec,
+                            etaSeconds = t.etaSeconds,
+                            statusText = t.statusText.ifBlank {
+                                if (nextStatus == com.example.data.remote.DownloadQueueStatus.SPLITTING) "Splitting..." else "Downloading..."
+                            },
+                        )
+                    }
+                    syncLegacyDownloadBanner()
+                }
+                updateQueueItem(item.id) { prev ->
+                    prev.copy(
+                        status = com.example.data.remote.DownloadQueueStatus.COMPLETED,
+                        progressPct = 100,
+                        downloadedBytes = prev.totalBytes.takeIf { it > 0L } ?: prev.downloadedBytes,
+                        speedBytesPerSec = 0L,
+                        etaSeconds = -1L,
+                        savedCount = savedCount,
+                        statusText = if (savedCount > 1) "Saved $savedCount clips to Movies/RecapStudio" else "Saved to Movies/RecapStudio",
+                        canResume = false,
+                    )
                 }
                 _bilibiliState.update {
                     it.copy(
-                        isDownloading = false,
-                        downloadProgress = 100,
-                        infoMessage = "Saved ${pages.size} ${info.platformLabel} video(s) to Movies/RecapStudio.",
+                        infoMessage = if (savedCount > 1) {
+                            "Saved $savedCount clips to Movies/RecapStudio."
+                        } else {
+                            "Saved ${item.info.platformLabel} video to Movies/RecapStudio."
+                        },
                     )
                 }
-            } catch (e: CancellationException) {
-                _bilibiliState.update { it.copy(isDownloading = false) }
-                throw e
+            } catch (ce: CancellationException) {
+                // Pause or Cancel handler already updated the target status cleanly
+                throw ce
             } catch (e: Exception) {
-                _bilibiliState.update {
-                    it.copy(
-                        isDownloading = false,
-                        errorMessage = e.localizedMessage ?: "${info.platformLabel} download failed.",
+                val hasPartial = partialFile.exists() && partialFile.length() > 1024L
+                updateQueueItem(item.id) { prev ->
+                    prev.copy(
+                        status = com.example.data.remote.DownloadQueueStatus.FAILED,
+                        speedBytesPerSec = 0L,
+                        etaSeconds = -1L,
+                        errorMessage = e.localizedMessage ?: "Download failed.",
+                        statusText = e.localizedMessage ?: "Failed",
+                        canResume = hasPartial || prev.info.bvid.startsWith("BV") || !prev.page.directUrl.isNullOrBlank(),
                     )
                 }
+            } finally {
+                activeDownloadJobs.remove(item.id)
+                syncLegacyDownloadBanner()
             }
+        }
+        activeDownloadJobs[item.id] = job
+        syncLegacyDownloadBanner()
+    }
+
+    fun pauseDownloadItem(id: String) {
+        val item = _bilibiliState.value.downloadQueue.firstOrNull { it.id == id } ?: return
+        val supportsResume = !item.info.bvid.startsWith("ytdlp_") && !item.info.bvid.startsWith("tdlib_")
+        updateQueueItem(id) { prev ->
+            prev.copy(
+                status = com.example.data.remote.DownloadQueueStatus.PAUSED,
+                speedBytesPerSec = 0L,
+                etaSeconds = -1L,
+                statusText = "Paused",
+                canResume = supportsResume,
+            )
+        }
+        activeDownloadJobs[id]?.cancel()
+        syncLegacyDownloadBanner()
+    }
+
+    fun resumeDownloadItem(id: String) {
+        val item = _bilibiliState.value.downloadQueue.firstOrNull { it.id == id } ?: return
+        if (item.isActive) return
+        launchQueueItemJob(item)
+    }
+
+    fun cancelDownloadItem(id: String) {
+        val item = _bilibiliState.value.downloadQueue.firstOrNull { it.id == id } ?: return
+        val supportsResume = !item.info.bvid.startsWith("ytdlp_") && !item.info.bvid.startsWith("tdlib_")
+        updateQueueItem(id) { prev ->
+            prev.copy(
+                status = com.example.data.remote.DownloadQueueStatus.CANCELLED,
+                speedBytesPerSec = 0L,
+                etaSeconds = -1L,
+                statusText = "Cancelled",
+                canResume = supportsResume,
+            )
+        }
+        activeDownloadJobs[id]?.cancel()
+        syncLegacyDownloadBanner()
+    }
+
+    fun dismissDownloadItem(id: String) {
+        val item = _bilibiliState.value.downloadQueue.firstOrNull { it.id == id }
+        activeDownloadJobs[id]?.cancel()
+        item?.partialFilePath?.let { path ->
+            runCatching { File(path).delete() }
+        }
+        _bilibiliState.update { st ->
+            st.copy(downloadQueue = st.downloadQueue.filterNot { it.id == id })
+        }
+        syncLegacyDownloadBanner()
+    }
+
+    private fun updateQueueItem(
+        id: String,
+        transform: (com.example.data.remote.DownloadQueueItem) -> com.example.data.remote.DownloadQueueItem,
+    ) {
+        _bilibiliState.update { st ->
+            st.copy(downloadQueue = st.downloadQueue.map { if (it.id == id) transform(it) else it })
+        }
+    }
+
+    private fun syncLegacyDownloadBanner() {
+        _bilibiliState.update { st ->
+            val active = st.downloadQueue.firstOrNull { it.isActive }
+            st.copy(
+                isDownloading = active != null,
+                downloadProgress = active?.progressPct ?: 0,
+                downloadStatusText = active?.statusText.orEmpty(),
+            )
         }
     }
 
@@ -3582,7 +3748,31 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    val telegramAuthState: StateFlow<com.example.data.remote.TelegramAuthUiState> =
+        com.example.data.remote.TelegramTdLibClient.authState
+
+    fun connectTelegramApi(apiId: String, apiHash: String) {
+        com.example.data.remote.TelegramTdLibClient.connectWithCredentials(appContext, apiId, apiHash)
+    }
+
+    fun submitTelegramPhone(phone: String) {
+        com.example.data.remote.TelegramTdLibClient.submitPhoneNumber(phone)
+    }
+
+    fun submitTelegramCode(code: String) {
+        com.example.data.remote.TelegramTdLibClient.submitAuthCode(code)
+    }
+
+    fun submitTelegramPassword(password: String) {
+        com.example.data.remote.TelegramTdLibClient.submitTwoFactorPassword(password)
+    }
+
+    fun logoutTelegram() {
+        com.example.data.remote.TelegramTdLibClient.logoutAndReset(appContext)
+    }
+
     fun checkBuiltInYtDlpStatus() {
+        com.example.data.remote.TelegramTdLibClient.tryRestoreSession(appContext)
         if (!_bilibiliState.value.builtInEngineStatus.isNullOrBlank()) return
         viewModelScope.launch {
             val label = com.example.data.remote.EmbeddedYtDlpEngine.getVersionLabel(appContext)
@@ -4354,17 +4544,22 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            val styleRef = current.styleReferenceBitmap
+            val posterInputPhotos = if (styleRef != null) listOf(styleRef) + photos else photos
+
             // Run 3D Donghua Poster + YouTube Title/Description in parallel
             val posterDeferred = async {
                 runCatching {
                     thumbnailAiService.generate3dDonghuaPosterResult(
                         apiKey = apiKey,
-                        referenceBitmaps = photos,
+                        referenceBitmaps = posterInputPhotos,
                         genre = current.selectedGenre,
                         selectedTitle = chosenTitle,
                         storyContext = current.storySummary,
                         posterStyle = current.posterStyle,
                         protagonistDescription = current.videoAnalysis?.protagonistAppearance.orEmpty(),
+                        customPrompt = current.customPosterPrompt,
+                        hasStyleReference = styleRef != null,
                     )
                 }
             }
@@ -4386,7 +4581,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             _thumbnailState.update { prev ->
                 val posterResult = posterRes.getOrNull()
                 val posterErr = posterRes.exceptionOrNull()?.localizedMessage?.take(220)
-                val engineSuffix = if (posterResult?.usedFreeFallback == true) " (Free Flux AI)" else ""
+                val engineSuffix = when {
+                    posterResult?.usedFreeFallback == true && styleRef != null -> " (Free Flux AI • Style Vision ဖတ်ပြီး)"
+                    posterResult?.usedFreeFallback == true -> " (Free Flux AI)"
+                    else -> ""
+                }
                 prev.copy(
                     isGeneratingPoster = false,
                     isGeneratingMetadata = false,
@@ -4399,7 +4598,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         null
                     },
                     infoMessage = when {
-                        posterRes.isSuccess && metaRes.isSuccess -> "ခေါင်းစဉ် ၁၅ ခု၊ 3D Donghua Poster အသစ်$engineSuffix နဲ့ YouTube Title/Description အားလုံး အဆင်သင့်ဖြစ်ပါပြီ။"
+                        posterRes.isSuccess && metaRes.isSuccess -> "ခေါင်းစဉ် ၁၅ ခု၊ Poster အသစ်$engineSuffix နဲ့ YouTube Title/Description အားလုံး အဆင်သင့်ဖြစ်ပါပြီ။"
                         posterRes.isFailure -> "ခေါင်းစဉ် ၁၅ ခု ထွက်လာပါပြီ။ Poster အတွက် Retry ပြန်နှိပ်နိုင်သလို လိုအပ်ပါက မူရင်း Frame ကို ရွေးသုံးနိုင်ပါသည်။"
                         else -> "ခေါင်းစဉ် ၁၅ ခု နဲ့ Poster အသစ်$engineSuffix အဆင်သင့်ဖြစ်ပါပြီ။"
                     },
@@ -4422,7 +4621,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateThumbnailCustomPosterPrompt(prompt: String) {
-        _thumbnailState.update { it.copy(customPosterPrompt = prompt.take(600)) }
+        _thumbnailState.update { it.copy(customPosterPrompt = prompt.take(4000)) }
     }
 
     fun setThumbnailStyleReference(uri: Uri) {
@@ -4496,12 +4695,19 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             _thumbnailState.update { prev ->
                 res.fold(
                     onSuccess = { posterResult ->
-                        val engineSuffix = if (posterResult.usedFreeFallback) " (Free Flux AI)" else ""
+                        val engineSuffix = when {
+                            posterResult.usedFreeFallback && styleRef != null ->
+                                " (Free Flux AI • Style Reference ကို Vision ဖြင့် ဖတ်ပြီး ထုတ်ပေးထားပါသည် — ပိုတူစေရန် Gemini Image quota ရှိသော key သုံးပါ)"
+                            posterResult.usedFreeFallback ->
+                                " (Free Flux AI)"
+                            else ->
+                                " (${posterResult.engineLabel})"
+                        }
                         prev.copy(
                             isGeneratingPoster = false,
                             generatedPosterBitmap = posterResult.bitmap,
                             renderedCoverBitmap = null,
-                            infoMessage = "3D Donghua Poster အသစ်$engineSuffix ဖန်တီးပြီးပါပြီ။",
+                            infoMessage = "Poster အသစ် ဖန်တီးပြီးပါပြီ။$engineSuffix",
                         )
                     },
                     onFailure = { e ->

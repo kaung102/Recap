@@ -390,7 +390,7 @@ class GeminiThumbnailService {
         val firstKey = candidateKeys.first()
         val discovered = discoverModels(firstKey)
         val trimmedCustom = customPrompt.trim()
-        val storySceneBrief = if (trimmedCustom.isNotBlank() && !hasStyleReference) {
+        val storySceneBrief = if (trimmedCustom.isNotBlank()) {
             ""
         } else {
             runCatching {
@@ -400,15 +400,16 @@ class GeminiThumbnailService {
 
         val isSystemStyle = posterStyle == ThumbnailPosterStyle.DONGHUA_SYSTEM
         val styleRefClause = if (hasStyleReference) {
-            "IMPORTANT: The FIRST attached image is the user's chosen STYLE REFERENCE IMAGE. Strictly match its lighting, color palette, rendering fidelity, contrast, brush/3D shading style, and composition mood. Remaining images show the video character/scene to preserve."
+            "CRITICAL STYLE MATCHING: Image #1 is the user's STYLE REFERENCE IMAGE. Strictly replicate its exact rendering medium, color grading, lighting contrast, palette, line/3D shading style, atmosphere, and cinematic poster composition energy. Any remaining image(s) are ONLY for character identity/outfit/story elements — DO NOT inherit flat screenshot lighting or style from remaining images."
         } else {
             ""
         }
         val effectivePrompt = when {
             trimmedCustom.isNotBlank() -> buildString {
                 if (styleRefClause.isNotBlank()) appendLine(styleRefClause)
+                appendLine("USER ART DIRECTION:")
                 appendLine(trimmedCustom)
-                append("Render as an ultra-sharp 16:9 widescreen cinematic poster matching the reference style and character. ABSOLUTELY NO text, NO letters, NO numbers, NO subtitles, NO channel logos, NO watermarks.")
+                append("Render as an ultra-sharp 16:9 widescreen cinematic poster. STRICTLY follow the user's art direction and Image #1's visual style. ABSOLUTELY NO text, NO letters, NO numbers, NO subtitles, NO channel logos, NO watermarks, NO UI boxes.")
             }.trim()
             isSystemStyle -> buildString {
                 if (styleRefClause.isNotBlank()) appendLine(styleRefClause)
@@ -428,8 +429,20 @@ class GeminiThumbnailService {
         }
 
         val parts = JSONArray().apply {
-            referenceBitmaps.take(3).forEach { bmp ->
-                put(bitmapToInlinePart(bmp, maxDim = 768, quality = 80))
+            if (hasStyleReference && referenceBitmaps.isNotEmpty()) {
+                put(JSONObject().put("text", "Image #1 — STYLE REFERENCE IMAGE (match this exact art style, color palette, lighting, and rendering quality):"))
+                put(bitmapToInlinePart(referenceBitmaps.first(), maxDim = 896, quality = 85))
+                val storyRefs = referenceBitmaps.drop(1).take(2)
+                if (storyRefs.isNotEmpty()) {
+                    put(JSONObject().put("text", "Story/Character reference frame(s) — keep character identity/outfit/elements only:"))
+                    storyRefs.forEach { bmp ->
+                        put(bitmapToInlinePart(bmp, maxDim = 640, quality = 78))
+                    }
+                }
+            } else {
+                referenceBitmaps.take(3).forEach { bmp ->
+                    put(bitmapToInlinePart(bmp, maxDim = 768, quality = 80))
+                }
             }
             put(JSONObject().put("text", effectivePrompt))
         }
@@ -491,10 +504,27 @@ class GeminiThumbnailService {
         }
 
         // Gemini free-tier keys return HTTP 429 (limit: 0) for image models.
-        // Fall back automatically to Pollinations.ai Flux using customPrompt or Gemini Vision's story scene brief!
+        // Distill the Style Reference Image + user's full prompt into a concise positive-only Flux prompt
+        // so Pollinations Flux never chokes on negative rules ("DO NOT COPY...") or drops key details after char 640!
+        val distilledCustomPrompt = if (trimmedCustom.isNotBlank() || hasStyleReference) {
+            runCatching {
+                buildFluxPromptWithStyleVision(
+                    apiKey = firstKey,
+                    textModels = discovered.textModels,
+                    referenceBitmaps = referenceBitmaps,
+                    hasStyleReference = hasStyleReference,
+                    userCustomPrompt = trimmedCustom,
+                    selectedTitle = selectedTitle,
+                )
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
         val fluxPrompt = when {
+            !distilledCustomPrompt.isNullOrBlank() ->
+                "$distilledCustomPrompt, 16:9 widescreen cinematic poster, ultra sharp focus, clean art without text or logos".take(640)
             trimmedCustom.isNotBlank() ->
-                "$trimmedCustom, ultra detailed 16:9 widescreen cinematic poster, dramatic lighting, crisp sharp focus, no text, no watermark, no logo, no letters".take(640)
+                "${stripNegativeDirectivesForFlux(trimmedCustom)}, ultra detailed 16:9 widescreen cinematic poster, dramatic lighting, crisp sharp focus".take(640)
             isSystemStyle ->
                 buildDonghuaSystemFluxPrompt(storySceneBrief, protagonistDescription)
             else ->
@@ -626,6 +656,84 @@ class GeminiThumbnailService {
             if (res.length >= 25) return res.take(700)
         }
         return ""
+    }
+
+    private fun buildFluxPromptWithStyleVision(
+        apiKey: String,
+        textModels: List<String>,
+        referenceBitmaps: List<Bitmap>,
+        hasStyleReference: Boolean,
+        userCustomPrompt: String,
+        selectedTitle: String,
+    ): String {
+        val parts = JSONArray().apply {
+            if (hasStyleReference && referenceBitmaps.isNotEmpty()) {
+                put(JSONObject().put("text", "STYLE REFERENCE IMAGE (describe its exact art medium, color palette, lighting, composition layout, energy effects, and character grouping style):"))
+                put(bitmapToInlinePart(referenceBitmaps.first(), maxDim = 640, quality = 78))
+                val storyRefs = referenceBitmaps.drop(1).take(2)
+                if (storyRefs.isNotEmpty()) {
+                    put(JSONObject().put("text", "STORY/CHARACTER REFERENCE FRAME(S):"))
+                    storyRefs.forEach { put(bitmapToInlinePart(it, maxDim = 512, quality = 74)) }
+                }
+            } else {
+                referenceBitmaps.take(3).forEach { put(bitmapToInlinePart(it, maxDim = 512, quality = 74)) }
+            }
+            put(
+                JSONObject().put(
+                    "text",
+                    """
+                    You are an expert prompt engineer for a text-to-image model (Flux).
+                    Flux DOES NOT understand negative instructions like "do not", "never", "avoid", or section headers like "STRICT VISUAL STYLE CONTROL".
+                    Convert the attached reference image(s) and the user's instructions into ONE dense, concrete, POSITIVE-ONLY English image prompt (max 420 characters).
+                    ${if (userCustomPrompt.isNotBlank()) "USER INSTRUCTIONS:\n$userCustomPrompt\n" else ""}
+                    Title context: "$selectedTitle".
+                    RULES:
+                    - Describe ONLY what MUST be visible: exact rendering style from Image #1 (e.g., epic 3D Chinese donghua fantasy poster / glowing icy-blue magic / multi-character ensemble / dramatic rim light / wolves / dynamic forward pose).
+                    - Include the protagonist's hair/face/clothing from the story frame(s) if provided.
+                    - Omit all negative words ("do not", "don't", "no", "avoid", "never", "without", "IMPORTANT:"), headers, and meta-commentary.
+                    - Output ONLY the single English prompt paragraph.
+                    """.trimIndent(),
+                ),
+            )
+        }
+        val body = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put("generationConfig", JSONObject().put("temperature", 0.35))
+        }.toString()
+
+        for (model in textModels.take(3)) {
+            val res = runCatching {
+                extractFirstText(postGenerateContent(apiKey, model, body))
+            }.getOrNull().orEmpty().trim()
+            if (res.length >= 25) {
+                return res.replace(Regex("\\s+"), " ").take(480)
+            }
+        }
+        return ""
+    }
+
+    internal fun stripNegativeDirectivesForFlux(raw: String): String {
+        val lines = raw.lines()
+            .map { it.trim() }
+            .filter { line ->
+                if (line.isBlank()) return@filter false
+                val lower = line.lowercase()
+                !lower.startsWith("important:") &&
+                    !lower.startsWith("strict visual style control") &&
+                    !lower.startsWith("do not ") &&
+                    !lower.startsWith("don't ") &&
+                    !lower.startsWith("never ") &&
+                    !lower.startsWith("avoid ") &&
+                    !lower.startsWith("no text") &&
+                    !lower.startsWith("no watermark") &&
+                    !lower.startsWith("no logo") &&
+                    !lower.contains("do not copy")
+            }
+        val cleaned = lines.joinToString(", ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { raw.replace(Regex("\\s+"), " ").trim() }
+        return if (cleaned.length > 480) cleaned.take(480).trimEnd() else cleaned
     }
 
     suspend fun generateYoutubeMetadata(

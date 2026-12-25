@@ -96,6 +96,10 @@ object EmbeddedYtDlpEngine {
             addOption("--no-playlist")
             addOption("--no-warnings")
             addOption("--socket-timeout", "25")
+            addOption("--extractor-retries", "3")
+            if (url.contains("bilibili.tv", ignoreCase = true)) {
+                addOption("--referer", "https://www.bilibili.tv/")
+            }
         }
         val info = YoutubeDL.getInstance().getInfo(req)
         val rawId = info.id?.takeIf { it.isNotBlank() } ?: url.hashCode().toUInt().toString()
@@ -138,41 +142,76 @@ object EmbeddedYtDlpEngine {
         activeProcessId = processId
         val tmpDir = File(context.cacheDir, "ytdlp_${System.currentTimeMillis()}").apply { mkdirs() }
 
-        try {
-            val req = YoutubeDLRequest(sourceUrl).apply {
+        fun buildRequest(formatSpec: String?, mergeMp4: Boolean): YoutubeDLRequest =
+            YoutubeDLRequest(sourceUrl).apply {
                 addOption("--no-mtime")
                 addOption("--no-warnings")
                 addOption("--no-playlist")
                 addOption("--socket-timeout", "30")
                 addOption("--retries", "3")
-                if (qn == 64) {
-                    if (ffmpegInitialized) {
-                        addOption(
-                            "-f",
-                            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720][ext=mp4]/best[height<=720]/best",
-                        )
-                        addOption("--merge-output-format", "mp4")
-                    } else {
-                        addOption("-f", "best[height<=720][ext=mp4]/best[ext=mp4]/best")
-                    }
-                } else {
-                    if (ffmpegInitialized) {
-                        addOption(
-                            "-f",
-                            "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best[height<=360]/worst[ext=mp4]/best",
-                        )
-                        addOption("--merge-output-format", "mp4")
-                    } else {
-                        addOption("-f", "best[height<=480][ext=mp4]/worst[ext=mp4]/best")
-                    }
+                addOption("--extractor-retries", "3")
+                if (sourceUrl.contains("bilibili.tv", ignoreCase = true)) {
+                    addOption("--referer", "https://www.bilibili.tv/")
+                }
+                if (!formatSpec.isNullOrBlank()) {
+                    addOption("-f", formatSpec)
+                }
+                if (mergeMp4 && ffmpegInitialized) {
+                    addOption("--merge-output-format", "mp4")
                 }
                 addOption("-o", "${tmpDir.absolutePath}/video.%(ext)s")
             }
 
-            YoutubeDL.getInstance().execute(req, processId) { progress, _, _ ->
-                if (progress >= 0f) {
-                    onProgress(progress.toInt().coerceIn(0, 99))
+        try {
+            val primaryFormat = if (qn == 64) {
+                if (ffmpegInitialized) {
+                    "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720][ext=mp4]/best[height<=720]/bv*+ba/bestvideo+bestaudio/best/worst"
+                } else {
+                    "best[height<=720][ext=mp4]/best[height<=720]/best[ext=mp4]/best/worst"
                 }
+            } else {
+                if (ffmpegInitialized) {
+                    "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480][ext=mp4]/best[height<=480]/best[height<=360]/bv*+ba/bestvideo+bestaudio/best/worst"
+                } else {
+                    "best[height<=480][ext=mp4]/best[height<=360]/worst[ext=mp4]/best/worst"
+                }
+            }
+
+            val attempts: List<Pair<String?, Boolean>> = listOf(
+                primaryFormat to ffmpegInitialized,
+                (if (ffmpegInitialized) "bv*+ba/bestvideo+bestaudio/b/best" else "b/best/worst") to false,
+                null to false,
+            )
+
+            var lastFormatError: Throwable? = null
+            var succeeded = false
+            for ((idx, attempt) in attempts.withIndex()) {
+                val (fmt, mergeMp4) = attempt
+                try {
+                    if (idx > 0) {
+                        tmpDir.listFiles()?.forEach { it.delete() }
+                    }
+                    YoutubeDL.getInstance().execute(buildRequest(fmt, mergeMp4), processId) { progress, _, _ ->
+                        if (progress >= 0f) {
+                            onProgress(progress.toInt().coerceIn(0, 99))
+                        }
+                    }
+                    succeeded = true
+                    break
+                } catch (e: Exception) {
+                    val msg = e.message.orEmpty()
+                    val isFormatMissing = msg.contains("Requested format is not available", ignoreCase = true) ||
+                        msg.contains("format not available", ignoreCase = true) ||
+                        msg.contains("No video formats found", ignoreCase = true)
+                    if (isFormatMissing && idx < attempts.lastIndex) {
+                        lastFormatError = e
+                        continue
+                    }
+                    throw e
+                }
+            }
+            if (!succeeded) {
+                throw (lastFormatError ?: IllegalStateException("No downloadable video format found."))
             }
 
             currentCoroutineContext().ensureActive()

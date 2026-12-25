@@ -92,11 +92,11 @@ data class PreparedTextOverlay(
 class GlPartRenderer(private val context: Context) {
 
     companion object {
-        private const val TIMEOUT_US = 2_500L
+        private const val TIMEOUT_US = 500L
         private const val MAX_IDLE_POLLS = 800
         private const val MAX_PART_DRAIN_POLLS = 180
-        private const val SEQUENTIAL_SKIP_WINDOW_US = 2_500_000L
-        const val DEFAULT_IFRAME_INTERVAL_SEC = 1
+        private const val SEQUENTIAL_SKIP_WINDOW_US = 8_000_000L
+        const val DEFAULT_IFRAME_INTERVAL_SEC = 2
 
         fun inspectSourceVideo(sourceFile: File): SourceVideoSpecs {
             val retriever = MediaMetadataRetriever()
@@ -1017,8 +1017,11 @@ class GlPartRenderer(private val context: Context) {
                 var partLastPtsUs = -1L
                 var partFrameCount = 0
                 var partDrainIdlePolls = 0
+                var partLoopIter = 0
+                val minFrameStepUs = (frameStepUs * 0.80f).toLong()
 
                 while (!isCancelled.get()) {
+                    partLoopIter++
                     while (isPaused.get() && !isCancelled.get()) Thread.sleep(150L)
                     if (isCancelled.get()) throw InterruptedException("Render cancelled")
 
@@ -1062,18 +1065,25 @@ class GlPartRenderer(private val context: Context) {
                             }
                             val pastEnd = ptsSrcUs > clipEndUs && decInfo.size > 0
                             val inRange = decInfo.size > 0 && ptsSrcUs in clipStartUs..clipEndUs
-                            decoder.releaseOutputBuffer(outIdx, inRange)
+                            var shouldRenderFrame = false
+                            var candidatePtsUs = 0L
+                            if (inRange) {
+                                if (partFirstSrcPtsUs < 0L) {
+                                    partFirstSrcPtsUs = ptsSrcUs
+                                    shouldRenderFrame = true
+                                } else {
+                                    val localRaw = ((ptsSrcUs - partFirstSrcPtsUs).coerceAtLeast(0L).toDouble() /
+                                        speedFactor.toDouble()).toLong()
+                                    candidatePtsUs = globalPtsCursorUs + localRaw
+                                    shouldRenderFrame = (candidatePtsUs - lastOutputPtsUs) >= minFrameStepUs
+                                }
+                            }
+                            decoder.releaseOutputBuffer(outIdx, shouldRenderFrame)
 
-                            if (inRange && textureSurface.awaitNewImage(timeoutMs = 2_000L)) {
+                            if (shouldRenderFrame && textureSurface.awaitNewImage(timeoutMs = 2_000L)) {
                                 val stMatrix = textureSurface.getTransformMatrix()
                                 // Anchor each part's frame 0 directly to globalPtsCursorUs so there is
                                 // zero micro-gap between video, narration voice, and subtitle chunks.
-                                if (partFirstSrcPtsUs < 0L) {
-                                    partFirstSrcPtsUs = ptsSrcUs
-                                }
-                                val localRawPtsUs = ((ptsSrcUs - partFirstSrcPtsUs).coerceAtLeast(0L).toDouble() /
-                                    speedFactor.toDouble()).toLong()
-                                val candidatePtsUs = globalPtsCursorUs + localRawPtsUs
                                 val monotonicPtsUs = if (partFrameCount == 0 && lastOutputPtsUs < 0L) {
                                     0L
                                 } else if (partFrameCount == 0) {
@@ -1119,6 +1129,7 @@ class GlPartRenderer(private val context: Context) {
                                 eglSurface.swapBuffers()
                                 partFrameCount++
                                 totalFrameCount++
+                                drainEncoder(false)
                             }
 
                             if (pastEnd || (extractorAtEof && partInputStopped && partFrameCount > 0)) {
@@ -1127,7 +1138,9 @@ class GlPartRenderer(private val context: Context) {
                         }
                     }
 
-                    drainEncoder(false)
+                    if ((partLoopIter and 3) == 0 || finishedPart) {
+                        drainEncoder(false)
+                    }
                     if (finishedPart) break
                 }
 
@@ -1492,8 +1505,8 @@ private class GlPartScene {
     }
 
     private fun ensureBlurFbos(outputWidth: Int, outputHeight: Int) {
-        val targetW = (outputWidth / 8).coerceIn(96, 224)
-        val targetH = (outputHeight / 8).coerceIn(96, 224)
+        val targetW = (outputWidth / 10).coerceIn(64, 160)
+        val targetH = (outputHeight / 10).coerceIn(64, 160)
         if (blurFboA != 0 && blurFboB != 0 && blurFboW == targetW && blurFboH == targetH) return
         deleteBlurFbos()
         val a = createFboAndTexture(targetW, targetH)
@@ -1767,8 +1780,8 @@ private class GlPartScene {
                 GLES20.glUniform1f(vClipBoundsLoc, 0f)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-                val bgPasses = if (blurStrength > 0.55f) 3 else 2
-                val bgSpread = 0.85f + blurStrength.coerceIn(0f, 1f) * 1.15f
+                val bgPasses = if (blurStrength > 0.65f) 2 else 1
+                val bgSpread = 1.0f + blurStrength.coerceIn(0f, 1f) * 1.25f
                 runGaussianPasses(bgPasses, bgSpread)
 
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -1814,8 +1827,8 @@ private class GlPartScene {
             GLES20.glUniform1f(vClipBoundsLoc, 0f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-            val boxPasses = if (bbStrength >= 0.72f) 3 else 2
-            val boxSpread = 0.90f + bbStrength * 1.10f
+            val boxPasses = if (bbStrength >= 0.78f) 2 else 1
+            val boxSpread = 1.05f + bbStrength * 1.25f
             runGaussianPasses(boxPasses, boxSpread)
         }
 
@@ -1953,6 +1966,8 @@ private class GlPartScene {
                     bitmapWidth = activeSubChunk.width,
                     bitmapHeight = activeSubChunk.height,
                     bottomMarginFraction = burnIn.bottomMarginFraction,
+                    centerX = burnIn.centerX,
+                    centerY = burnIn.centerY,
                 )
                 drawOverlayQuad(activeSubChunk.texId, rect, 1.0f)
             }

@@ -41,8 +41,8 @@ import com.example.ui.screens.SubtitleModeScreen
 import com.example.ui.screens.ThumbnailMakerScreen
 import com.example.ui.screens.TranscriptionScreen
 import com.example.ui.screens.TranslationScreen
-import com.example.ui.StoryboardRecapViewModel
-import com.example.ui.screens.StoryboardRecapScreen
+import com.example.ui.StoryPickerViewModel
+import com.example.ui.screens.StoryPickerScreen
 import com.example.ui.screens.VoiceOverScreen
 import com.example.ui.theme.RecapStudioTheme
 
@@ -62,6 +62,7 @@ private object Routes {
     const val TRANSLATION = "translation/{projectId}"
     const val VOICEOVER = "voiceover/{projectId}"
     const val RENDER = "render/{projectId}"
+    const val STORY_PICKER = "story_picker"
     const val STORYBOARD = "storyboard?projectId={projectId}"
 
     fun pipeline(id: Long) = "pipeline/$id"
@@ -102,13 +103,14 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
     val renderStates by viewModel.renderStates.collectAsStateWithLifecycle()
     val keyTestState by viewModel.keyTestState.collectAsStateWithLifecycle()
     val bilibiliState by viewModel.bilibiliState.collectAsStateWithLifecycle()
+    val telegramAuthState by viewModel.telegramAuthState.collectAsStateWithLifecycle()
     val episodeState by viewModel.episodeState.collectAsStateWithLifecycle()
     val combineState by viewModel.combineState.collectAsStateWithLifecycle()
     val hookState by viewModel.hookState.collectAsStateWithLifecycle()
     val thumbnailState by viewModel.thumbnailState.collectAsStateWithLifecycle()
     val subtitleModeState by viewModel.subtitleModeState.collectAsStateWithLifecycle()
-    val storyboardViewModel: StoryboardRecapViewModel = viewModel()
-    val storyboardState by storyboardViewModel.uiState.collectAsStateWithLifecycle()
+    val storyPickerViewModel: StoryPickerViewModel = viewModel()
+    val storyPickerState by storyPickerViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -149,7 +151,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                         navController.navigate(Routes.IMPORT)
                     },
                     onOpenHookMaker = { navController.navigate(Routes.HOOK_MAKER) },
-                    onOpenStoryboard = { navController.navigate(Routes.storyboard(0L)) },
+                    onOpenStoryPicker = { navController.navigate(Routes.STORY_PICKER) },
                     onOpenHistory = { navController.navigate(Routes.HISTORY) },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 )
@@ -202,12 +204,25 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onClearServer = { viewModel.clearDownloaderServer() },
                     onCheckBuiltInEngine = { viewModel.checkBuiltInYtDlpStatus() },
                     onUpdateBuiltInEngine = { viewModel.updateBuiltInYtDlp() },
+                    telegramAuthState = telegramAuthState,
+                    onTelegramConnectApi = { apiId, apiHash -> viewModel.connectTelegramApi(apiId, apiHash) },
+                    onTelegramSubmitPhone = { phone -> viewModel.submitTelegramPhone(phone) },
+                    onTelegramSubmitCode = { code -> viewModel.submitTelegramCode(code) },
+                    onTelegramSubmitPassword = { pass -> viewModel.submitTelegramPassword(pass) },
+                    onTelegramLogout = { viewModel.logoutTelegram() },
                     onBack = { navController.popBackStack() },
                     onFetchLink = { url -> viewModel.fetchBilibiliVideo(url) },
                     onTogglePage = { cid -> viewModel.toggleBilibiliPage(cid) },
                     onSelectAllPages = { selected -> viewModel.selectAllBilibiliPages(selected) },
                     onSelectQuality = { qn -> viewModel.selectBilibiliQuality(qn) },
                     onDownloadSelected = { viewModel.downloadSelectedBilibiliPages() },
+                    onSelectSplitMode = { mode -> viewModel.selectDownloadSplitMode(mode) },
+                    onUpdateSplitMinutes = { raw -> viewModel.updateDownloadSplitMinutes(raw) },
+                    onUpdateCustomRange = { start, end -> viewModel.updateDownloadCustomRange(start, end) },
+                    onPauseItem = { id -> viewModel.pauseDownloadItem(id) },
+                    onResumeItem = { id -> viewModel.resumeDownloadItem(id) },
+                    onCancelItem = { id -> viewModel.cancelDownloadItem(id) },
+                    onDismissItem = { id -> viewModel.dismissDownloadItem(id) },
                     onClearHistory = { viewModel.clearBilibiliHistory() },
                     onRemoveHistoryItem = { bvid -> viewModel.removeBilibiliHistoryItem(bvid) },
                     onClearMessages = { viewModel.clearBilibiliMessages() },
@@ -433,7 +448,6 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onCancelTranslation = { viewModel.cancelTranslation(projectId) },
                     onCancelVoiceOver = { viewModel.cancelVoiceGeneration(projectId) },
                     onCancelRender = { viewModel.cancelRender(projectId) },
-                    onOpenStoryboard = { navController.navigate(Routes.storyboard(projectId)) },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 )
             }
@@ -641,45 +655,23 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
             }
         }
 
-        composable(
-            route = Routes.STORYBOARD,
-            arguments = listOf(
-                navArgument("projectId") {
-                    type = NavType.LongType
-                    defaultValue = 0L
-                }
-            )
-        ) { entry ->
-            val projectId = entry.arguments?.getLong("projectId") ?: 0L
-            LaunchedEffect(projectId) {
-                storyboardViewModel.ensureDefaultProjectLoaded(projectId)
-            }
-            StoryboardRecapScreen(
-                uiState = storyboardState,
+        composable(Routes.STORY_PICKER) {
+            StoryPickerScreen(
+                uiState = storyPickerState,
+                hasGeminiKey = settings.hasGeminiKey,
                 onBack = { navController.popBackStack() },
-                onSelectProject = { id -> storyboardViewModel.selectProject(id) },
-                onSelectAspect = { aspect -> storyboardViewModel.setAspect(aspect) },
-                onSelectArtStyle = { style -> storyboardViewModel.setArtStyle(style) },
-                onSelectSlideCount = { count -> storyboardViewModel.setTargetSlideCount(count) },
-                onToggleBurnSubtitles = { enabled -> storyboardViewModel.setBurnSubtitles(enabled) },
-                onToggleKenBurns = { enabled -> storyboardViewModel.setKenBurnsMotion(enabled) },
-                onPickStyleReference = { uri -> storyboardViewModel.setStyleReference(uri) },
-                onClearStyleReference = { storyboardViewModel.clearStyleReference() },
-                onPickBgm = { uri -> storyboardViewModel.setBgmFromUri(uri) },
-                onClearBgm = { storyboardViewModel.clearBgm() },
-                onChangeBgmVolume = { vol -> storyboardViewModel.setBgmVolume(vol) },
-                onAddUserImages = { uris -> storyboardViewModel.addUserImages(uris) },
-                onReplaceSlideImage = { id, uri -> storyboardViewModel.replaceSlideImage(id, uri) },
-                onUpdateSlidePrompt = { id, txt -> storyboardViewModel.updateSlidePrompt(id, txt) },
-                onMoveSlide = { id, delta -> storyboardViewModel.moveSlide(id, delta) },
-                onRemoveSlide = { id -> storyboardViewModel.removeSlide(id) },
-                onClearSlides = { storyboardViewModel.clearAllSlides() },
-                onGenerateAiSlides = { storyboardViewModel.generateAiStoryboard() },
-                onCancelGeneration = { storyboardViewModel.cancelGeneration() },
-                onRegenerateSlide = { id -> storyboardViewModel.regenerateSingleSlide(id) },
-                onExportVideo = { storyboardViewModel.exportStoryboardVideo() },
-                onCancelExport = { storyboardViewModel.cancelExport() },
-                onClearMessages = { storyboardViewModel.clearMessages() },
+                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                onSelectTab = { storyPickerViewModel.selectTab(it) },
+                onUpdateUrlInput = { storyPickerViewModel.updateUrlInput(it) },
+                onEvaluateLink = { storyPickerViewModel.evaluateLink(settings.geminiApiKeys) },
+                onSendLinkToDownloader = { url ->
+                    viewModel.fetchBilibiliVideo(url)
+                    navController.navigate(Routes.BILIBILI)
+                },
+                onSelectGenre = { storyPickerViewModel.selectGenre(it) },
+                onUpdateCustomGenreQuery = { storyPickerViewModel.updateCustomGenreQuery(it) },
+                onSearchStories = { storyPickerViewModel.searchStories(settings.geminiApiKeys) },
+                onClearError = { storyPickerViewModel.clearError() },
             )
         }
     }

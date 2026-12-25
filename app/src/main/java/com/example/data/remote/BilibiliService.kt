@@ -282,6 +282,34 @@ class BilibiliService {
         )
     }
 
+    suspend fun downloadPageToLocalFile(
+        context: Context,
+        info: BilibiliVideoInfo,
+        page: BilibiliPage,
+        qn: Int,
+        partialFile: File,
+        onTelemetry: (DownloadTelemetry) -> Unit,
+    ): File = withContext(Dispatchers.IO) {
+        ensureGuestCookies(forceRefresh = false)
+        val candidateUrls = resolveStreamCandidates(info.bvid, page.cid, qn)
+        if (candidateUrls.isEmpty()) {
+            error("No downloadable MP4 stream returned by Bilibili.")
+        }
+        downloadWithResumeToFile(
+            client = client,
+            candidateUrls = candidateUrls,
+            partialFile = partialFile,
+            headers = mapOf(
+                "User-Agent" to desktopUserAgent,
+                "Referer" to "https://www.bilibili.com/video/${info.bvid}/",
+                "Origin" to "https://www.bilibili.com",
+                "Accept" to "*/*",
+            ),
+            onTelemetry = onTelemetry,
+        )
+        partialFile
+    }
+
     suspend fun downloadPageToGallery(
         context: Context,
         info: BilibiliVideoInfo,
@@ -289,78 +317,11 @@ class BilibiliService {
         qn: Int, // 64 = 720p, 16 = 360p
         onProgress: (Int) -> Unit,
     ): Uri = withContext(Dispatchers.IO) {
-        ensureGuestCookies(forceRefresh = false)
-        val candidateUrls = resolveStreamCandidates(info.bvid, page.cid, qn)
-        if (candidateUrls.isEmpty()) {
-            error("No downloadable MP4 stream returned by Bilibili.")
-        }
-
         val tmpFile = File(context.cacheDir, "bili_${info.bvid}_p${page.pageNumber}.mp4")
         if (tmpFile.exists()) tmpFile.delete()
-
         try {
-            var downloaded = false
-            var lastHttpCode = 0
-            var lastError: String? = null
-
-            for (streamUrl in candidateUrls) {
-                currentCoroutineContext().ensureActive()
-                try {
-                    val dlReq = Request.Builder()
-                        .url(streamUrl)
-                        .header("User-Agent", desktopUserAgent)
-                        .header("Referer", "https://www.bilibili.com/video/${info.bvid}/")
-                        .header("Origin", "https://www.bilibili.com")
-                        .header("Accept", "*/*")
-                        .get()
-                        .build()
-
-                    client.newCall(dlReq).execute().use { resp ->
-                        lastHttpCode = resp.code
-                        if (!resp.isSuccessful) {
-                            lastError = "HTTP ${resp.code}"
-                            return@use
-                        }
-                        val body = resp.body ?: run {
-                            lastError = "Empty download response"
-                            return@use
-                        }
-                        val total = body.contentLength()
-                        val buf = ByteArray(128 * 1024)
-                        var copied = 0L
-                        var lastPct = -1
-
-                        body.byteStream().use { input ->
-                            FileOutputStream(tmpFile).use { out ->
-                                while (true) {
-                                    currentCoroutineContext().ensureActive()
-                                    val read = input.read(buf)
-                                    if (read <= 0) break
-                                    out.write(buf, 0, read)
-                                    copied += read
-                                    if (total > 0L) {
-                                        val pct = ((copied * 100L) / total).toInt().coerceIn(0, 99)
-                                        if (pct != lastPct) {
-                                            lastPct = pct
-                                            onProgress(pct)
-                                        }
-                                    }
-                                }
-                                out.flush()
-                            }
-                        }
-                        if (tmpFile.exists() && tmpFile.length() > 1024L) {
-                            downloaded = true
-                        }
-                    }
-                    if (downloaded) break
-                } catch (e: Exception) {
-                    lastError = e.localizedMessage
-                }
-            }
-
-            if (!downloaded) {
-                error("Download failed (${lastError ?: "HTTP $lastHttpCode"}).")
+            downloadPageToLocalFile(context, info, page, qn, tmpFile) { t ->
+                onProgress(t.percent)
             }
 
             val safeTitle = "${info.title}_P${page.pageNumber}"

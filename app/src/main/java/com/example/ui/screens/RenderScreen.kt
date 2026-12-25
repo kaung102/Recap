@@ -479,6 +479,11 @@ fun RenderScreen(
                             )
                         )
                     },
+                    onMoveSubtitle = { cx, cy ->
+                        onUpdateStudioConfig(
+                            studioConfig.copy(subtitleCenterX = cx, subtitleCenterY = cy)
+                        )
+                    },
                     onUpdateBlurBox = { l, t, w, h ->
                         onUpdateStudioConfig(
                             studioConfig.copy(

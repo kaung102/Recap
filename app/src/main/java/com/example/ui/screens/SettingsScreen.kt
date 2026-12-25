@@ -294,7 +294,7 @@ fun SettingsScreen(
 
                         Spacer(Modifier.height(18.dp))
 
-                        // Gemini Multi-Key Pool (up to 20 keys with automatic failover)
+                        // Gemini Multi-Key Pool (up to 100 keys with automatic failover)
                         val savedKeys = settings.geminiApiKeys
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -322,8 +322,8 @@ fun SettingsScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = tr(
-                                "Key အများဆုံး ၂၀ ထိ ထည့်ထားနိုင်ပါတယ်။ Key တစ်ခု limit ကုန်သွားတာနဲ့ နောက် Key ကို အလိုအလျောက် ပြောင်းသုံးပေးပါတယ်။",
-                                "Add up to 20 keys (paste one or multiple lines/commas). Automatically rotates when any key hits daily quota.",
+                                "Key အများဆုံး ၁၀၀ ထိ ထည့်ထားနိုင်ပါတယ်။ Key တစ်ခု limit ကုန်သွားတာနဲ့ နောက် Key ကို အလိုအလျောက် ပြောင်းသုံးပေးပါတယ်။",
+                                "Add up to 100 keys (paste one or multiple lines/commas). Automatically rotates when any key hits daily quota.",
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = TextMuted,
@@ -337,7 +337,7 @@ fun SettingsScreen(
                             },
                             placeholder = {
                                 Text(
-                                    tr("AIza... Key ၁ ခု သို့မဟုတ် အများကြီး ကူးထည့်ပါ (တစ်ကြောင်းချင်း)", "Paste 1 or up to 20 AIza... keys (newline or comma separated)"),
+                                    tr("AIza... Key ၁ ခု သို့မဟုတ် အများကြီး ကူးထည့်ပါ (အများဆုံး ၁၀၀)", "Paste 1 or up to 100 AIza... keys (newline or comma separated)"),
                                     color = TextMuted,
                                 )
                             },
@@ -736,8 +736,8 @@ fun SettingsScreen(
                 item {
                     Text(
                         text = tr(
-                            "NARA MINI V1 (KOKORO ONNX) မြန်မာအသံများ (24 KHZ MONO)",
-                            "NARA MINI V1 (KOKORO ONNX) VOICE PACKS (24 KHZ MONO)",
+                            "NARA MINI V1 (KOKORO BY HEXGRAD) မြန်မာအသံများ (24 KHZ MONO)",
+                            "NARA MINI V1 (KOKORO BY HEXGRAD) VOICE PACKS (24 KHZ MONO)",
                         ),
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary,

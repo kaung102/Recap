@@ -63,8 +63,9 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -115,6 +116,7 @@ fun RenderPreviewPlayer(
     onSelectText: (String?) -> Unit,
     onMovePhoto: (String, Float, Float) -> Unit,
     onMoveText: (String, Float, Float) -> Unit,
+    onMoveSubtitle: (Float, Float) -> Unit = { _, _ -> },
     onUpdateBlurBox: (Float, Float, Float, Float) -> Unit,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
@@ -280,6 +282,17 @@ fun RenderPreviewPlayer(
         }
     }
 
+    val latestOnMoveSubtitle by rememberUpdatedState(onMoveSubtitle)
+    var isDraggingSub by remember { mutableStateOf(false) }
+    var dragSubX by remember { mutableFloatStateOf(config.subtitleCenterX) }
+    var dragSubY by remember { mutableFloatStateOf(config.subtitleCenterY) }
+    LaunchedEffect(config.subtitleCenterX, config.subtitleCenterY, isDraggingSub) {
+        if (!isDraggingSub) {
+            dragSubX = config.subtitleCenterX.coerceIn(0.08f, 0.92f)
+            dragSubY = config.subtitleCenterY.coerceIn(0.06f, 0.94f)
+        }
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         // Preview Canvas Container
         Surface(
@@ -350,10 +363,10 @@ fun RenderPreviewPlayer(
 
                     // Real Live Blur Box preview clipped identically over the video layer
                     if (config.blurBox.enabled) {
-                        val bL = dragBlurLeft.coerceIn(0f, 0.90f)
-                        val bT = dragBlurTop.coerceIn(0f, 0.90f)
-                        val bW = dragBlurWidth.coerceIn(0.08f, 1f - bL)
-                        val bH = dragBlurHeight.coerceIn(0.05f, 1f - bT)
+                        val bW = dragBlurWidth.coerceIn(0.08f, 1f)
+                        val bH = dragBlurHeight.coerceIn(0.05f, 1f)
+                        val bL = dragBlurLeft.coerceIn(0f, (1f - bW).coerceAtLeast(0f))
+                        val bT = dragBlurTop.coerceIn(0f, (1f - bH).coerceAtLeast(0f))
 
                         val clipShape = remember(bL, bT, bW, bH) {
                             GenericShape { size, _ ->
@@ -435,10 +448,10 @@ fun RenderPreviewPlayer(
 
                     // Fast Draggable & Resizable Blur Box Border + 48dp Corner Handles
                     if (config.blurBox.enabled) {
-                        val bL = dragBlurLeft.coerceIn(0f, 0.90f)
-                        val bT = dragBlurTop.coerceIn(0f, 0.90f)
-                        val bW = dragBlurWidth.coerceIn(0.08f, 1f - bL)
-                        val bH = dragBlurHeight.coerceIn(0.05f, 1f - bT)
+                        val bW = dragBlurWidth.coerceIn(0.08f, 1f)
+                        val bH = dragBlurHeight.coerceIn(0.05f, 1f)
+                        val bL = dragBlurLeft.coerceIn(0f, (1f - bW).coerceAtLeast(0f))
+                        val bT = dragBlurTop.coerceIn(0f, (1f - bH).coerceAtLeast(0f))
 
                         val leftPx = (bL * frameWPx).roundToInt()
                         val topPx = (bT * frameHPx).roundToInt()
@@ -773,13 +786,56 @@ fun RenderPreviewPlayer(
                         )
                     }
 
-                    // Safe Burmese subtitle preview anchored cleanly above bottom edge
+                    // Draggable Burmese subtitle preview positioned freely anywhere inside frame
                     if (burnSubtitles && previewSubtitleText.isNotBlank()) {
                         val subFontSp = (subtitleFontSizePx / 3.8f).coerceIn(8f, 18f).sp
+                        val effSubX = if (isDraggingSub) dragSubX else config.subtitleCenterX.coerceIn(0.08f, 0.92f)
+                        val effSubY = if (isDraggingSub) dragSubY else config.subtitleCenterY.coerceIn(0.06f, 0.94f)
+                        var subBoxW by remember { mutableFloatStateOf(frameWPx * 0.5f) }
+                        var subBoxH by remember { mutableFloatStateOf(36f) }
+                        val subOffX = (effSubX * frameWPx - subBoxW / 2f)
+                            .coerceIn(4f, (frameWPx - subBoxW - 4f).coerceAtLeast(4f))
+                            .roundToInt()
+                        val subOffY = (effSubY * frameHPx - subBoxH / 2f)
+                            .coerceIn(4f, (frameHPx - subBoxH - 4f).coerceAtLeast(4f))
+                            .roundToInt()
+
                         Box(
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = (frameH * 0.06f).coerceAtLeast(6.dp), start = 10.dp, end = 10.dp),
+                                .offset { IntOffset(subOffX, subOffY) }
+                                .onSizeChanged { sz ->
+                                    if (sz.width > 0) subBoxW = sz.width.toFloat()
+                                    if (sz.height > 0) subBoxH = sz.height.toFloat()
+                                }
+                                .border(
+                                    width = if (isDraggingSub) 1.5.dp else 0.dp,
+                                    color = if (isDraggingSub) EmberRed else Color.Transparent,
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                .then(
+                                    if (!config.lockOverlays) {
+                                        Modifier.pointerInput(config.lockOverlays, frameWPx, frameHPx) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    isDraggingSub = true
+                                                    onSelectPhoto(null)
+                                                    onSelectText(null)
+                                                },
+                                                onDragEnd = {
+                                                    latestOnMoveSubtitle(dragSubX, dragSubY)
+                                                    isDraggingSub = false
+                                                },
+                                                onDragCancel = { isDraggingSub = false },
+                                                onDrag = { change, drag ->
+                                                    change.consume()
+                                                    dragSubX = (dragSubX + drag.x / frameWPx.coerceAtLeast(1f)).coerceIn(0.08f, 0.92f)
+                                                    dragSubY = (dragSubY + drag.y / frameHPx.coerceAtLeast(1f)).coerceIn(0.06f, 0.94f)
+                                                },
+                                            )
+                                        }
+                                    } else Modifier
+                                )
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                         ) {
                             val (previewTop, previewBottom) = remember(previewSubtitleText) {
                                 com.example.media.DualSubtitleHelper.split(previewSubtitleText)

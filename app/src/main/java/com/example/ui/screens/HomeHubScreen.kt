@@ -92,7 +92,7 @@ fun HomeHubScreen(
     onOpenCombineClips: () -> Unit,
     onOpenSubtitleMode: () -> Unit,
     onOpenHookMaker: () -> Unit = {},
-    onOpenStoryboard: () -> Unit = {},
+    onOpenStoryPicker: () -> Unit = {},
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -319,17 +319,17 @@ fun HomeHubScreen(
                     )
                 }
 
-                // Storyboard Recap (Original/Licensed Visuals — Copyright-Safe Workflow)
+                // Story Picker Mode (Link Evaluator & Genre Story Finder)
                 item {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .clickable(onClick = onOpenStoryboard)
-                            .testTag("hub_storyboard_recap"),
+                            .clickable(onClick = onOpenStoryPicker)
+                            .testTag("hub_story_picker"),
                         shape = RoundedCornerShape(18.dp),
-                        color = SuccessGreen.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.45f)),
+                        color = EmberRed.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.45f)),
                     ) {
                         Row(
                             modifier = Modifier
@@ -341,20 +341,20 @@ fun HomeHubScreen(
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(SuccessGreen.copy(alpha = 0.22f)),
+                                    .background(EmberRed.copy(alpha = 0.22f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    imageVector = Icons.Rounded.AutoAwesome,
                                     contentDescription = null,
-                                    tint = SuccessGreen,
+                                    tint = EmberRed,
                                     modifier = Modifier.size(23.dp),
                                 )
                             }
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = tr("Storyboard Recap · မူပိုင်ခွင့်ကင်း", "Storyboard Recap · Original Visuals"),
+                                    text = tr("ဇာတ်လမ်းရွေး Mode · AI စစ်ဆေး/ရှာဖွေ", "Story Picker · Evaluate & Find"),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = TextPrimary,
@@ -362,8 +362,8 @@ fun HomeHubScreen(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = tr(
-                                        "ကိုယ်ပိုင်/AI ပုံရိပ် + မြန်မာအသံသွင်း Slideshow Video",
-                                        "Own or AI artwork synced to your Burmese narration",
+                                        "Link စစ်ပြီး ကြည့်ချင်လား ဆုံးဖြတ် · System/နတ်ဘုရား ကားရှာ",
+                                        "Check if a link will perform well · Search System/Gods/Revenge",
                                     ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
@@ -372,7 +372,7 @@ fun HomeHubScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                 contentDescription = null,
-                                tint = SuccessGreen,
+                                tint = EmberRed,
                             )
                         }
                     }

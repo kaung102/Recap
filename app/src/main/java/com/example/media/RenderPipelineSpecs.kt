@@ -131,10 +131,10 @@ data class BlurBoxSpec(
     val height: Float = 0.14f,
     val blurStrength: Int = 24,
 ) {
-    val safeLeft: Float get() = left.coerceIn(0f, 0.90f)
-    val safeTop: Float get() = top.coerceIn(0f, 0.90f)
-    val safeWidth: Float get() = width.coerceIn(0.08f, 1.0f - safeLeft)
-    val safeHeight: Float get() = height.coerceIn(0.05f, 1.0f - safeTop)
+    val safeWidth: Float get() = width.coerceIn(0.08f, 1.0f)
+    val safeHeight: Float get() = height.coerceIn(0.05f, 1.0f)
+    val safeLeft: Float get() = left.coerceIn(0f, (1.0f - safeWidth).coerceAtLeast(0f))
+    val safeTop: Float get() = top.coerceIn(0f, (1.0f - safeHeight).coerceAtLeast(0f))
     val safeBlur: Int get() = blurStrength.coerceIn(0, 40)
     /** Perceptual curve so even low slider values (e.g. 3..10) visibly frost & obscure subtitles. */
     val normalizedShaderStrength: Float
@@ -165,6 +165,10 @@ data class BurnIn(
     val shortChunks: Boolean = true,
     val autoSaveSrt: Boolean = false,
     val englishAboveBurmese: Boolean = false,
+    /** Normalized subtitle center X (0..1). Used when [centerY] >= 0f. */
+    val centerX: Float = 0.5f,
+    /** Normalized subtitle center Y (0..1). Negative uses legacy [bottomMarginFraction]. */
+    val centerY: Float = -1f,
 )
 
 object DualSubtitleHelper {
@@ -315,6 +319,8 @@ data class RenderStudioConfig(
     val autoSaveSrt: Boolean = false,
     val englishAboveBurmese: Boolean = false,
     val subtitleColorArgb: Long = 0xFFFFFFFFL,
+    val subtitleCenterX: Float = 0.5f,
+    val subtitleCenterY: Float = 0.88f,
 ) {
     val visiblePhotoOverlays: List<PhotoOverlayItem>
         get() = photoOverlays.filter { !it.isWatermarkLogo || watermark.logoEnabled }
@@ -340,6 +346,8 @@ data class RenderStudioConfig(
             put("autoSaveSrt", autoSaveSrt)
             put("englishAboveBurmese", englishAboveBurmese)
             put("subtitleColorArgb", subtitleColorArgb)
+            put("subtitleCenterX", subtitleCenterX.toDouble())
+            put("subtitleCenterY", subtitleCenterY.toDouble())
 
             put("blurBox", JSONObject().apply {
                 put("enabled", blurBox.enabled)
@@ -491,6 +499,8 @@ data class RenderStudioConfig(
                     autoSaveSrt = obj.optBoolean("autoSaveSrt", false),
                     englishAboveBurmese = obj.optBoolean("englishAboveBurmese", false),
                     subtitleColorArgb = obj.optLong("subtitleColorArgb", 0xFFFFFFFFL),
+                    subtitleCenterX = obj.optDouble("subtitleCenterX", 0.5).toFloat().coerceIn(0.08f, 0.92f),
+                    subtitleCenterY = obj.optDouble("subtitleCenterY", 0.88).toFloat().coerceIn(0.06f, 0.94f),
                 )
             }.getOrDefault(RenderStudioConfig())
         }
@@ -693,8 +703,9 @@ object RenderPipelineMath {
         bitmapWidth: Int,
         bitmapHeight: Int,
         bottomMarginFraction: Float,
+        centerX: Float = 0.5f,
+        centerY: Float = -1f,
     ): FloatArray {
-        val margin = bottomMarginFraction.coerceIn(0.02f, 0.25f)
         val targetWidthFraction = 0.90f
         val drawW = (outputWidth * targetWidthFraction).coerceAtLeast(160f)
         val scale = drawW / bitmapWidth.coerceAtLeast(1).toFloat()
@@ -702,6 +713,17 @@ object RenderPipelineMath {
         val finalScale = if (bitmapHeight * scale > drawH) drawH / bitmapHeight.coerceAtLeast(1).toFloat() else scale
         val halfW = ((bitmapWidth * finalScale) / outputWidth.coerceAtLeast(1).toFloat()).coerceIn(0.15f, 0.96f)
         val heightNdc = ((bitmapHeight * finalScale) * 2f / outputHeight.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 0.85f)
+        val halfH = heightNdc / 2f
+
+        if (centerY >= 0f) {
+            val ndcX = (centerX.coerceIn(0f, 1f) * 2f) - 1f
+            val ndcY = 1f - (centerY.coerceIn(0f, 1f) * 2f)
+            val clampedCx = if (halfW >= 0.98f) 0f else ndcX.coerceIn(-0.98f + halfW, 0.98f - halfW)
+            val clampedCy = if (halfH >= 0.98f) 0f else ndcY.coerceIn(-0.98f + halfH, 0.98f - halfH)
+            return floatArrayOf(clampedCx - halfW, clampedCy - halfH, clampedCx + halfW, clampedCy + halfH)
+        }
+
+        val margin = bottomMarginFraction.coerceIn(0.02f, 0.25f)
         val bottomY = (-1f + 2f * margin).coerceIn(-0.96f, 0.5f)
         val topY = (bottomY + heightNdc).coerceAtMost(0.95f)
         return floatArrayOf(-halfW, bottomY, halfW, topY)

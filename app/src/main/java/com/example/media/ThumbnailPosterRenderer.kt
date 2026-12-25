@@ -217,11 +217,20 @@ object ThumbnailPosterRenderer {
         }
         canvas.drawRoundRect(RectF(14f, 14f, outW - 14f, outH - 14f), 20f, 20f, framePaint)
 
+        // Shift side holographic panels clear of the Burmese headline band so text stays razor-sharp
+        val hasHeadlineText = headline.trim().isNotEmpty()
+        val panelTopFrac = when {
+            hasHeadlineText && (position == ThumbnailTextPosition.TOP_LEFT || position == ThumbnailTextPosition.TOP_RIGHT) -> 0.41f
+            hasHeadlineText && position == ThumbnailTextPosition.CENTER -> 0.14f
+            else -> 0.18f
+        }
+        val panelBottomFrac = (panelTopFrac + 0.36f).coerceAtMost(0.80f)
+
         // Left: Character Status holographic panel
         if (showSystemPanels && statusPanelLines.isNotEmpty()) {
             drawHolographicPanel(
                 canvas = canvas,
-                rect = RectF(34f, outH * 0.20f, 342f, outH * 0.56f),
+                rect = RectF(34f, outH * panelTopFrac, 342f, outH * panelBottomFrac),
                 headerTitle = "STATUS",
                 lines = statusPanelLines.take(4),
                 accentColor = Color.parseColor("#FF00E5FF"),
@@ -235,7 +244,7 @@ object ThumbnailPosterRenderer {
         if (showSystemPanels && rewardPanelLines.isNotEmpty()) {
             drawHolographicPanel(
                 canvas = canvas,
-                rect = RectF(outW - 342f, outH * 0.20f, outW - 34f, outH * 0.56f),
+                rect = RectF(outW - 342f, outH * panelTopFrac, outW - 34f, outH * panelBottomFrac),
                 headerTitle = "REWARDS",
                 lines = rewardPanelLines.take(4),
                 accentColor = Color.parseColor("#FFFFD53D"),

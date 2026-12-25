@@ -136,6 +136,7 @@ dependencies {
   implementation(libs.smart.exception.java)
   implementation(libs.youtubedl.library)
   implementation(libs.youtubedl.ffmpeg)
+  implementation(libs.tdlib.core)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)

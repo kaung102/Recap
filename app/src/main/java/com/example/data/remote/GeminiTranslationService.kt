@@ -355,11 +355,9 @@ class GeminiTranslationService {
             if (isRetell) {
                 if (isMyanmar) {
                     appendLine(
-                        "You have watched this whole drama. Now you are a THIRD-PERSON YouTube Movie Recap NARRATOR " +
-                            "retelling the story to a close friend, SCENE BY SCENE from the beginning, in natural SPOKEN Burmese. " +
-                            "CRITICAL: Do NOT translate character lines directly as spoken dialogue. " +
-                            "Convert EVERY command, question, exclamation, and 1st/2nd-person line into third-person narration " +
-                            "(using character names, သူ, သူမ, သူတို့, ဒီအကောင်တွေ, ဒီလူတွေ) describing what happened, what they warned, felt, or realized."
+                        "You have watched this whole drama. Now you are telling it to a close friend, " +
+                            "SCENE BY SCENE from the beginning, in SPOKEN Burmese, like a YouTube recap narrator. " +
+                            "You are NOT translating line by line. You already know the whole story, so you can explain WHY people do things."
                     )
                 } else {
                     appendLine(
@@ -370,10 +368,18 @@ class GeminiTranslationService {
                     )
                 }
             } else {
-                appendLine(
-                    "You are translating movie/drama subtitles faithfully and naturally into spoken ${targetLanguage.displayName}. " +
-                        "Keep meanings accurate, natural, and speakable within each line's Duration."
-                )
+                if (isMyanmar) {
+                    appendLine(
+                        "You are a professional dubbing translator for movie-recap narration. " +
+                            "Translate each line faithfully and naturally into everyday SPOKEN Burmese that is smooth and TTS-ready. " +
+                            "Keep meanings accurate and speakable within each line's Duration."
+                    )
+                } else {
+                    appendLine(
+                        "You are translating movie/drama subtitles faithfully and naturally into spoken ${targetLanguage.displayName}. " +
+                            "Keep meanings accurate, natural, and speakable within each line's Duration."
+                    )
+                }
             }
             appendLine()
 
@@ -411,25 +417,15 @@ class GeminiTranslationService {
                 // HOW TO RETELL
                 appendLine("HOW TO RETELL")
                 if (isMyanmar) {
-                    appendLine("1. You are ONE third-person narrator telling the story to a friend. ALWAYS use third person (names, သူ, သူမ, သူတို့). A character's words, commands, reactions, and inner thoughts MUST ALL become third-person narration.")
-                    appendLine("2. Everyday spoken Burmese narrator tone (တယ်၊ ပါတယ်၊ ပေါ့၊ လေ၊ လိုက်တယ်၊ သွားတယ်). NEVER book style (သည်၊ ၏၊ ၍). It must sound natural when read aloud.")
-                    appendLine("3. EXPLAIN THE WHY: when a character does or says something, tell the reason in your own words (the fear, the plan, the reaction). At the start of a new scene, set up the situation in a few words. Only use facts the story shows — NEVER invent events or relationships the subtitles do not support.")
-                    appendLine("4. NO DIRECT CHARACTER DIALOGUE (STRICT): NEVER output raw spoken character lines, commands, or exclamations directly (e.g. do NOT write 'ပြေးကြစမ်း', 'ထက်မြက်တာလား', 'ငါ', 'မင်း', 'နင်', 'ဟေ့', 'ကျေးဇူးပြုပြီး'). Always narrate what the character did, warned, asked, realized, or reacted to — vary your narrator phrasing naturally so it does not repeat '…လို့ ပြောတယ်' on every line (use '…ဖို့ အော်သတိပေးလိုက်တယ်', '…တာကို သူတွေ့လိုက်ရတယ်', '…လိမ့်မယ်လို့ သူအံ့သြသွားတယ်', '…ဖို့ ဆုံးဖြတ်လိုက်တယ်', '…တာကြောင့် လန့်သွားတယ်').")
-                    appendLine("5. RETELL EXAMPLES (follow this style for EVERY line):")
-                    appendLine("   - Source: \"跑远点儿!\"")
-                    appendLine("     BAD (direct dialogue - WRONG): \"အဝေးကိုပြေးကြစမ်း\"")
-                    appendLine("     GOOD (narrator retell - CORRECT): \"အဝေးကိုပြေးကြဖို့ သူက အော်သတိပေးလိုက်တယ်\"")
-                    appendLine("   - Source: \"靠，这些家伙身上带电。\"")
-                    appendLine("     BAD (direct dialogue - WRONG): \"ဒီကောင်တွေမှာ လျှပ်စစ်ဓာတ်တွေပါနေတယ်\"")
-                    appendLine("     GOOD (narrator retell - CORRECT): \"ဒီအကောင်တွေမှာ လျှပ်စစ်ဓာတ်ပါနေတာကို သူသိလိုက်ရပြီး လန့်သွားတယ်\"")
-                    appendLine("   - Source: \"这么聪明的吗？\"")
-                    appendLine("     BAD (direct dialogue - WRONG): \"ဒီလောက်တောင် ထက်မြက်တာလား\"")
-                    appendLine("     GOOD (narrator retell - CORRECT): \"ဒီလောက်တောင် ထက်မြက်နေလိမ့်မယ်လို့ သူတောင် အံ့သြသွားတယ်\"")
-                    appendLine("6. NO SPOILERS: you may use your knowledge of later events only to explain reasons. Do NOT tell later events early.")
-                    appendLine("7. FLOW: lines are played one after another as one continuous voice. When a sentence or explanation continues into the next ID, end the line with a connecting ending (…ပြီး, …တော့, …လို့, …ပေမယ့်, …ရင်) and let the next line continue it. Do not start every line like a brand new sentence.")
-                    appendLine("8. ORDER: story order stays exactly as in the input. Meaning must not jump ahead or fall behind. Content may only flow into the NEXT ID.")
-                    appendLine("9. KEEP THE FACTS: roles exactly as in the source (少爷 = young master / သခင်လေး). Do not guess gender or invent relationships. Keep the tense: finished stays past, future stays future.")
-                    appendLine("10. LENGTH: each ID has a Duration. Its Burmese must be speakable in that time, about 3.0 syllables per second. Put extra explanation in longer Duration slots. Duration 0.5s or less: only 1-2 short syllables; let the neighbouring ID carry the rest.")
+                    appendLine("1. You are ONE narrator talking to a friend. Third person for narration (names, သူ, သူမ). A character's inner thoughts also become narration.")
+                    appendLine("2. Everyday spoken Burmese (တယ်၊ ပါတယ်၊ ပေါ့၊ လေ). NEVER book style (သည်၊ ၏၊ ၍). It must sound natural when read aloud.")
+                    appendLine("3. EXPLAIN THE WHY: when a character does or says something, tell the reason in your own words (the fear, the plan, the history between them). At the start of a new scene, set up the situation in a few words (who, where, what is going on). Only use facts the story shows. NEVER invent background, relationships, or events the subtitles do not support.")
+                    appendLine("4. DIALOGUE: do not report every sentence with '…လို့ ပြောတယ်' / '…တဲ့'. Narrate events yourself. Put only important, dramatic or funny sentences in as DIRECT speech, short, without a speech tag. Name the speaker only when it would be unclear. Never end lines with '…လို့ ပြောတယ်' as a habit.")
+                    appendLine("5. NO SPOILERS: you may use your knowledge of later events only to explain reasons. Do NOT tell later events early.")
+                    appendLine("6. FLOW: lines are played one after another as one continuous voice. When a sentence or explanation continues into the next ID, end the line with a connecting ending (…ပြီး, …တော့, …လို့, …ပေမယ့်, …ရင်) and let the next line continue it. Do not start every line like a brand new sentence.")
+                    appendLine("7. ORDER: story order stays exactly as in the input. Meaning must not jump ahead or fall behind. Content may only flow into the NEXT ID.")
+                    appendLine("8. KEEP THE FACTS: roles exactly as in the source (少爷 = young master / သခင်လေး). Do not guess gender or invent relationships. Keep the tense: finished stays past, future stays future.")
+                    appendLine("9. LENGTH: each ID has a Duration. Its Burmese must be speakable in that time, about 3.0 syllables per second. Put extra explanation in longer Duration slots. Duration 0.5s or less: only 1-2 short syllables; let the neighbouring ID carry the rest.")
                 } else {
                     appendLine("1. You are ONE third-person narrator telling the story to a friend. ALWAYS use third person. Every command, reaction, question, and inner thought becomes third-person narration.")
                     appendLine("2. Everyday spoken Thai narrator tone. Avoid stiff written/formal style. It must sound natural when read aloud.")
@@ -447,16 +443,18 @@ class GeminiTranslationService {
                 }
                 appendLine()
             } else {
-                appendLine("HOW TO TRANSLATE")
+                appendLine("HOW TO TRANSLATE (TTS-FRIENDLY DUBBING RULES)")
                 if (isMyanmar) {
-                    appendLine("1. Translate faithfully into natural, everyday spoken Burmese (တယ်၊ ပါတယ်၊ ပေါ့၊ လေ) — avoid stiff book style (သည်၊ ၏၊ ၍) unless the scene explicitly demands formal speech.")
+                    appendLine("1. Translate faithfully into natural, everyday spoken Burmese (တယ်၊ ပါတယ်၊ ပေါ့၊ လေ၊ နော်၊ ကွာ၊ ဟ). NEVER book style (သည်၊ ၏၊ ၍). Vary natural endings — do not repeat the same ending on every line.")
+                    appendLine("2. TTS-FRIENDLY OUTPUT: write out numbers using Burmese digits ၀-၉ or Burmese words. NEVER include symbols like % + & @ # ~ / - or brackets, quotation marks, emoji, '...' or '—'. Write spoken Burmese equivalents (e.g., ရာခိုင်နှုန်း instead of %).")
+                    appendLine("3. NEVER end any line with '၊'. Only put '။' when a complete sentence genuinely ends in that ID.")
                 } else {
                     appendLine("1. Translate faithfully into natural, everyday spoken Thai suitable for subtitles and voiceover.")
                 }
-                appendLine("2. Fix obvious speech-recognition typos/cuts using the surrounding story context.")
-                appendLine("3. Keep exact character roles, names, relationships, and tense faithful to the source.")
-                appendLine("4. LENGTH: fit each ID's Duration (~3.0 syllables per second). Duration 0.5s or less: only 1-2 short syllables.")
-                appendLine("5. Keep story order exact; do not merge two IDs into one or skip any ID.")
+                appendLine("4. Fix obvious speech-recognition typos/cuts using the surrounding story context.")
+                appendLine("5. Keep exact character roles, names, relationships, and tense faithful to the source.")
+                appendLine("6. LENGTH: fit each ID's Duration (~3.0 syllables per second). Duration 0.5s or less: only 1-2 short syllables.")
+                appendLine("7. Keep story order exact; do not merge two IDs into one or skip any ID.")
                 appendLine()
             }
 
@@ -467,7 +465,7 @@ class GeminiTranslationService {
                 appendLine("- If a sentence CONTINUES into the next ID, end the line with NO punctuation at all (no ၊ and no ။). Just stop after the connecting ending.")
                 appendLine("- Use '။' ONLY when the sentence really ends in this ID.")
                 appendLine("- ONE sentence per ID at most: never put '။' in the middle of a line.")
-                appendLine("- Use '၊' very rarely. Write each line as one smooth breath. Never put '၊' after a short phrase (1-4 words).")
+                appendLine("- Use '၊' very rarely and NEVER at the end of a line. Write each line as one smooth breath. Never put '၊' after a short phrase (1-4 words).")
             } else {
                 appendLine("- Keep each line as one smooth breath without unnecessary punctuation.")
                 appendLine("- Avoid cramming multiple separate sentences into one ID.")
@@ -511,9 +509,11 @@ class GeminiTranslationService {
             appendLine("2. The first ID and the last ID match the input. No ID missing, none repeated.")
             if (isMyanmar) {
                 appendLine("3. No English / Korean / Chinese / Thai characters anywhere in any text, and no ASCII digits 0-9 (use ၀-၉ or Burmese words).")
-                appendLine("4. No book style (သည်၊ ၏၊ ၍) and no '။' in the middle of a line.")
+                appendLine("4. No book style (သည်၊ ၏၊ ၍), no '။' in the middle of a line, and never end a line with '၊'.")
                 if (isRetell) {
-                    appendLine("5. RETELL VOICE CHECK: NO line is direct character dialogue! Rewrite any line that sounds like a character speaking ('ကြစမ်း', 'တာလား', 'ငါ', 'မင်း', 'နင်', raw commands) into third-person narrator Burmese.")
+                    appendLine("5. RETELL CHECK: Sounds like a friend retelling the story on YouTube, explains WHY characters act, and avoids repeating '…လို့ ပြောတယ်'. Only short important/dramatic/funny lines use direct speech.")
+                } else {
+                    appendLine("5. TRANSLATE TTS CHECK: No symbols (% + & @ # ~ / -), no brackets/quotes/emoji/'...'/'—', smooth everyday spoken Burmese.")
                 }
             } else {
                 appendLine("3. No English / Korean / Chinese / Burmese characters anywhere in any text.")
@@ -521,13 +521,14 @@ class GeminiTranslationService {
                     appendLine("4. RETELL VOICE CHECK: NO line is direct character dialogue! Every line must be third-person narrator Thai.")
                 }
             }
-            appendLine("${if (isRetell) "6" else "5"}. Output is strictly valid JSON matching the schema below.")
+            appendLine("${if (isRetell || isMyanmar) "6" else "5"}. Output is strictly valid JSON matching the schema below.")
             appendLine()
 
             // OUTPUT SCHEMA
             appendLine("OUTPUT (valid JSON only, no markdown fences, no commentary):")
             if (includeNotesSchema) {
                 val langKey = if (isMyanmar) "burmese" else "thai"
+                appendLine("Notes rules: summary <= 200 words, glossary <= 60 entries, do NOT use double quotes inside notes strings.")
                 appendLine(
                     """{"notes":{"summary":"...","characters":[{"name":"...","role":"...","speech":"..."}],"glossary":[{"source":"...","$langKey":"..."}]},"translations":[{"id":$firstId,"text":"..."}]}"""
                 )
@@ -676,7 +677,7 @@ class GeminiTranslationService {
         val overloadedModels = mutableListOf<String>()
         val unavailableModels = mutableSetOf<String>()
 
-        // Outer loop rotates across all configured Gemini API keys (up to 20).
+        // Outer loop rotates across all configured Gemini API keys (up to 100).
         // Whenever a key hits daily quota / rate limit (429) or invalid (401), fail over immediately!
         for ((keyIndex, cleanKey) in candidateKeys.withIndex()) {
             val keyBadge = if (candidateKeys.size > 1) " [Key ${keyIndex + 1}/${candidateKeys.size}]" else ""
@@ -755,7 +756,7 @@ class GeminiTranslationService {
                 }
             }
             if (keyExhaustedOrInvalid) continue
-            // If we tried all models on this key without quota/invalid, don't stall endlessly on 20 keys for pure network down
+            // If we tried all models on this key without quota/invalid, don't stall endlessly on 100 keys for pure network down
             val lastMsg = lastError?.message.orEmpty()
             if (lastMsg.contains("Unable to resolve host", ignoreCase = true) ||
                 lastMsg.contains("Failed to connect", ignoreCase = true)
@@ -820,14 +821,27 @@ class GeminiTranslationService {
         val isMyanmar = targetLanguage == TargetLanguage.MYANMAR
         val langName = if (isMyanmar) "spoken Burmese (Myanmar Unicode script ONLY)" else "spoken Thai (Thai script ONLY)"
         return if (style == TranslationStyle.RETELL) {
-            "You are a third-person YouTube Movie Recap NARRATOR telling a drama story to a friend in $langName. " +
-                "Every single output line MUST be rewritten in THIRD-PERSON narrator voice (using names, " +
-                (if (isMyanmar) "သူ, သူမ, သူတို့, ဒီအကောင်တွေ" else "เขา, เธอ, พวกเขา") +
-                "). NEVER translate lines literally as direct character dialogue, commands, exclamations, or 1st/2nd-person speech. " +
-                "Output strictly valid JSON matching the requested schema."
+            if (isMyanmar) {
+                "You are a YouTube Movie Recap narrator retelling a drama scene by scene to a close friend in $langName. " +
+                    "Explain WHY characters act, keep everyday spoken Burmese (never book style သည်/၏/၍), " +
+                    "use Myanmar script and Burmese digits ၀-၉ ONLY, avoid habitual '…လို့ ပြောတယ်', " +
+                    "and use short direct speech only for important, dramatic, or funny moments. " +
+                    "Output strictly valid JSON matching the requested schema."
+            } else {
+                "You are a third-person YouTube Movie Recap NARRATOR telling a drama story to a friend in $langName. " +
+                    "Every single output line MUST be rewritten in THIRD-PERSON narrator voice (using names, เขา, เธอ, พวกเขา). " +
+                    "NEVER translate lines literally as direct character dialogue, commands, exclamations, or 1st/2nd-person speech. " +
+                    "Output strictly valid JSON matching the requested schema."
+            }
         } else {
-            "You are a faithful movie subtitle translator producing natural $langName that fits each line's Duration. " +
-                "Output strictly valid JSON matching the requested schema."
+            if (isMyanmar) {
+                "You are a professional dubbing translator for movie-recap narration producing natural TTS-friendly $langName " +
+                    "that fits each line's Duration. Use Myanmar script and Burmese digits ၀-၉ ONLY, no symbols/brackets/quotes/emoji, " +
+                    "never end lines with ၊. Output strictly valid JSON matching the requested schema."
+            } else {
+                "You are a faithful movie subtitle translator producing natural $langName that fits each line's Duration. " +
+                    "Output strictly valid JSON matching the requested schema."
+            }
         }
     }
 

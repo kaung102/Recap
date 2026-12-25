@@ -449,52 +449,6 @@ fun ProjectPipelineScreen(
                     testTag = if (isSubtitleMode) "step_card_4" else "step_card_5",
                 )
 
-                if (onOpenStoryboard != null && segmentCount > 0 && !isSubtitleMode) {
-                    DarkStudioCard(
-                        containerColor = SuccessGreen.copy(alpha = 0.10f),
-                        borderColor = SuccessGreen.copy(alpha = 0.42f),
-                        onClick = onOpenStoryboard,
-                        modifier = Modifier.testTag("pipeline_storyboard_button"),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(SuccessGreen.copy(alpha = 0.2f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VerifiedUser,
-                                    contentDescription = null,
-                                    tint = SuccessGreen,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = tr("Storyboard Recap (Original Visuals)", "Storyboard Recap (Original Visuals)"),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextPrimary,
-                                )
-                                Text(
-                                    text = tr(
-                                        "ဒီ project ရဲ့ မြန်မာအသံသွင်းကို ကိုယ်ပိုင်/AI ပုံရိပ်တွေနဲ့ မူပိုင်ခွင့်ကင်း MP4 ပြန်ထုတ်မည်",
-                                        "Re-export this narration with original/licensed or AI illustrations",
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
-                                )
-                            }
-                        }
-                    }
-                }
-
                 Spacer(Modifier.height(16.dp))
             }
         }

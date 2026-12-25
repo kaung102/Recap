@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -20,27 +23,32 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -48,6 +56,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,18 +70,25 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.BilibiliPage
-import com.example.data.remote.BilibiliVideoInfo
+import com.example.data.remote.DownloadFormatUtils
+import com.example.data.remote.DownloadSplitMode
+import com.example.data.remote.TelegramAuthPhase
+import com.example.data.remote.TelegramAuthUiState
 import com.example.data.remote.UniversalVideoDownloader
 import com.example.data.remote.VideoPlatform
 import com.example.media.VideoMetadataHelper
 import com.example.ui.BilibiliUiState
 import com.example.ui.components.DarkStudioCard
+import com.example.ui.components.DownloadQueueCard
 import com.example.ui.components.EmberGradientButton
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.SegmentedToggle
+import com.example.ui.components.TelegramAccountCard
+import com.example.ui.components.ThumbnailWithDuration
 import com.example.ui.components.TopStudioBar
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CardSurfaceElevated
@@ -88,6 +104,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BilibiliDownloaderScreen(
     uiState: BilibiliUiState,
@@ -100,20 +117,55 @@ fun BilibiliDownloaderScreen(
     onClearHistory: () -> Unit,
     onRemoveHistoryItem: (String) -> Unit,
     onClearMessages: () -> Unit,
+    onSelectSplitMode: (DownloadSplitMode) -> Unit = {},
+    onUpdateSplitMinutes: (String) -> Unit = {},
+    onUpdateCustomRange: (startText: String, endText: String) -> Unit = { _, _ -> },
+    onPauseItem: (String) -> Unit = {},
+    onResumeItem: (String) -> Unit = {},
+    onCancelItem: (String) -> Unit = {},
+    onDismissItem: (String) -> Unit = {},
     serverUrl: String = "",
     serverToken: String = "",
     onSaveAndTestServer: (url: String, token: String) -> Unit = { _, _ -> },
     onClearServer: () -> Unit = {},
     onCheckBuiltInEngine: () -> Unit = {},
     onUpdateBuiltInEngine: () -> Unit = {},
+    telegramAuthState: TelegramAuthUiState = TelegramAuthUiState(),
+    onTelegramConnectApi: (String, String) -> Unit = { _, _ -> },
+    onTelegramSubmitPhone: (String) -> Unit = {},
+    onTelegramSubmitCode: (String) -> Unit = {},
+    onTelegramSubmitPassword: (String) -> Unit = {},
+    onTelegramLogout: () -> Unit = {},
 ) {
     var urlInput by remember { mutableStateOf(uiState.lastInputUrl) }
+    var telegramExpandSignal by remember { mutableStateOf(0) }
+    var showAccountSheet by remember { mutableStateOf(false) }
+
     val detectedPlatform = remember(urlInput) {
         if (urlInput.isBlank()) null else UniversalVideoDownloader.detectPlatform(urlInput)
     }
-    val selectedCount = uiState.currentInfo?.pages?.count { it.selected } ?: 0
+    val selectedPages = uiState.currentInfo?.pages?.filter { it.selected }.orEmpty()
+    val selectedCount = selectedPages.size
+    val totalSelectedDurationMs = remember(selectedPages) {
+        selectedPages.sumOf { it.durationSec.coerceAtLeast(0).toLong() } * 1000L
+    }
+    val activeQueue = remember(uiState.downloadQueue) {
+        uiState.downloadQueue.filter { it.isActive }
+    }
+    val finishedQueue = remember(uiState.downloadQueue) {
+        uiState.downloadQueue.filterNot { it.isActive }
+    }
+    val telegramReady = telegramAuthState.phase == TelegramAuthPhase.READY
+
     LaunchedEffect(Unit) {
         onCheckBuiltInEngine()
+    }
+    LaunchedEffect(uiState.errorMessage) {
+        val err = uiState.errorMessage.orEmpty()
+        if (err.contains("Telegram Login", ignoreCase = true) || err.contains("t.me/c/", ignoreCase = true)) {
+            telegramExpandSignal += 1
+            showAccountSheet = true
+        }
     }
 
     Scaffold(
@@ -121,9 +173,84 @@ fun BilibiliDownloaderScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopStudioBar(
-                title = "Video Downloader (All Links)",
+                title = "Video Downloader",
                 onBack = onBack,
+                actions = {
+                    IconButton(
+                        onClick = { showAccountSheet = true },
+                        modifier = Modifier.testTag("downloader_account_sheet_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ManageAccounts,
+                                contentDescription = "Accounts and download engine settings",
+                                tint = TextPrimary,
+                            )
+                            if (telegramReady || serverUrl.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .align(Alignment.TopEnd)
+                                        .clip(CircleShape)
+                                        .background(SuccessGreen),
+                                )
+                            }
+                        }
+                    }
+                },
             )
+        },
+        bottomBar = {
+            uiState.currentInfo?.let { info ->
+                Surface(
+                    color = CardSurface,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding(),
+                    ) {
+                        HorizontalDivider(color = SubtleBorder)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 620.dp)
+                                .align(Alignment.CenterHorizontally)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "$selectedCount of ${info.pages.size} parts selected",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                if (totalSelectedDurationMs > 0L) {
+                                    Text(
+                                        text = VideoMetadataHelper.formatDuration(totalSelectedDurationMs),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextSecondary,
+                                    )
+                                }
+                            }
+                            EmberGradientButton(
+                                text = "Download",
+                                icon = Icons.Rounded.Download,
+                                enabled = selectedCount > 0,
+                                onClick = onDownloadSelected,
+                                testTag = "bili_download_button",
+                            )
+                        }
+                    }
+                }
+            }
         },
     ) { innerPadding ->
         Box(
@@ -139,11 +266,11 @@ fun BilibiliDownloaderScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // Supported platforms row + detected platform pill
+                // URL Input & detected platform chip
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "YouTube · TikTok · Telegram · Bilibili · Instagram · Facebook · X · Direct MP4",
+                            text = "YouTube · TikTok · Telegram · Bilibili · IG · FB · X · Direct MP4",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -155,8 +282,21 @@ fun BilibiliDownloaderScreen(
                             OutlinedTextField(
                                 value = urlInput,
                                 onValueChange = { urlInput = it },
-                                placeholder = { Text("Paste YouTube / TikTok / Telegram / Bilibili / FB / IG / MP4 link", color = TextMuted) },
+                                placeholder = {
+                                    Text("Paste any video link...", color = TextMuted)
+                                },
                                 singleLine = true,
+                                trailingIcon = {
+                                    if (urlInput.isNotBlank()) {
+                                        IconButton(onClick = { urlInput = "" }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Clear link",
+                                                tint = TextMuted,
+                                            )
+                                        }
+                                    }
+                                },
                                 shape = RoundedCornerShape(16.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedContainerColor = CardSurface,
@@ -206,223 +346,43 @@ fun BilibiliDownloaderScreen(
                                 Surface(
                                     shape = RoundedCornerShape(50),
                                     color = CardSurfaceElevated,
-                                    border = BorderStroke(1.dp, Color(detectedPlatform.badgeColorHex).copy(alpha = 0.65f)),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        Color(detectedPlatform.badgeColorHex).copy(alpha = 0.65f),
+                                    ),
                                 ) {
                                     Text(
-                                        text = "Detected: ${detectedPlatform.label}",
+                                        text = detectedPlatform.label,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = TextPrimary,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     )
                                 }
                                 if (detectedPlatform == VideoPlatform.TELEGRAM) {
-                                    Text(
-                                        text = "Public post links only (t.me/channel/123)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (telegramReady) SuccessGreenBg else CardSurfaceElevated,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (telegramReady) SuccessGreenBorder else SubtleBorder,
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 32.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable {
+                                                telegramExpandSignal += 1
+                                                showAccountSheet = true
+                                            }
+                                            .testTag("telegram_status_pill"),
+                                    ) {
+                                        Text(
+                                            text = if (telegramReady) "Private t.me/c ready" else "Sign in for t.me/c/...",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (telegramReady) SuccessGreen else TextSecondary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
                                 }
-                            }
-                        }
-                    }
-                }
-
-                // Built-in on-device yt-dlp engine (no server needed!)
-                item {
-                    BuiltInYtDlpStatusCard(
-                        versionLabel = uiState.builtInEngineStatus,
-                        isUpdating = uiState.isUpdatingEngine,
-                        updateMessage = uiState.engineUpdateMessage,
-                        onUpdate = onUpdateBuiltInEngine,
-                    )
-                }
-
-                // Optional advanced custom server override (collapsed by default)
-                item {
-                    SelfHostedServerCard(
-                        serverUrl = serverUrl,
-                        serverToken = serverToken,
-                        isTesting = uiState.serverTesting,
-                        testMessage = uiState.serverTestMessage,
-                        testSuccess = uiState.serverTestSuccess,
-                        onSaveAndTest = onSaveAndTestServer,
-                        onClear = onClearServer,
-                    )
-                }
-
-                // History section
-                if (uiState.history.isNotEmpty()) {
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "History",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
-                            )
-                            TextButton(onClick = onClearHistory) {
-                                Text("Clear all", color = TextSecondary)
-                            }
-                        }
-                    }
-                    itemsIndexed(uiState.history, key = { _, item -> item.bvid }) { _, item ->
-                        DarkStudioCard(
-                            onClick = {
-                                urlInput = item.sourceUrl
-                                onFetchLink(item.sourceUrl)
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(EmberSoft),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = EmberRed)
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${item.platformLabel} • ${VideoMetadataHelper.formatDuration(item.durationSec * 1000L)} • ${item.pages.size} parts",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TextSecondary,
-                                    )
-                                }
-                                IconButton(onClick = { onRemoveHistoryItem(item.bvid) }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = TextMuted)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Active Video Info & Parts
-                uiState.currentInfo?.let { info ->
-                    item {
-                        DarkStudioCard {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(EmberRed),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = TextPrimary,
-                                        modifier = Modifier.size(30.dp),
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = info.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = TextPrimary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = "${info.platformLabel} • ${VideoMetadataHelper.formatDuration(info.durationSec * 1000L)} • ${info.pages.size} part(s)",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TextSecondary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Parts",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { onSelectAllPages(true) }) {
-                                    Text("All", color = EmberRed)
-                                }
-                                TextButton(onClick = { onSelectAllPages(false) }) {
-                                    Text("None", color = TextSecondary)
-                                }
-                            }
-                        }
-                    }
-
-                    itemsIndexed(info.pages, key = { _, p -> p.cid }) { _, page ->
-                        BilibiliPartCard(
-                            page = page,
-                            onToggle = { onTogglePage(page.cid) },
-                        )
-                    }
-
-                    item {
-                        DarkStudioCard {
-                            Text(
-                                text = "Quality",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            SegmentedToggle(
-                                options = listOf("HD 720P", "SD 360P"),
-                                selectedIndex = if (uiState.selectedQn == 64) 0 else 1,
-                                onSelect = { idx -> onSelectQuality(if (idx == 0) 64 else 16) },
-                                testTagPrefix = "bili_quality_toggle",
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            if (uiState.isDownloading) {
-                                Text(
-                                    text = uiState.downloadStatusText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextPrimary,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                LinearProgressIndicator(
-                                    progress = { uiState.downloadProgress / 100f },
-                                    color = EmberRed,
-                                    trackColor = CardSurfaceElevated,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(4.dp)),
-                                )
-                            } else {
-                                EmberGradientButton(
-                                    text = "Download ($selectedCount of ${info.pages.size} parts)",
-                                    icon = Icons.Rounded.Download,
-                                    enabled = selectedCount > 0,
-                                    onClick = onDownloadSelected,
-                                    testTag = "bili_download_button",
-                                )
                             }
                         }
                     }
@@ -453,6 +413,429 @@ fun BilibiliDownloaderScreen(
                         }
                     }
                 }
+
+                // Active Queue: DOWNLOADING
+                if (activeQueue.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "DOWNLOADING (${activeQueue.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = EmberRed,
+                        )
+                    }
+                    itemsIndexed(activeQueue, key = { _, item -> "act_${item.id}" }) { _, item ->
+                        DownloadQueueCard(
+                            item = item,
+                            onPause = { onPauseItem(item.id) },
+                            onResume = { onResumeItem(item.id) },
+                            onCancel = { onCancelItem(item.id) },
+                            onDismiss = { onDismissItem(item.id) },
+                        )
+                    }
+                }
+
+                // Finished / Paused / Cancelled / Failed Queue: FINISHED
+                if (finishedQueue.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "FINISHED (${finishedQueue.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextSecondary,
+                        )
+                    }
+                    itemsIndexed(finishedQueue, key = { _, item -> "fin_${item.id}" }) { _, item ->
+                        DownloadQueueCard(
+                            item = item,
+                            onPause = { onPauseItem(item.id) },
+                            onResume = { onResumeItem(item.id) },
+                            onCancel = { onCancelItem(item.id) },
+                            onDismiss = { onDismissItem(item.id) },
+                        )
+                    }
+                }
+
+                // Active Video Info, Parts & Quality/Split Options
+                uiState.currentInfo?.let { info ->
+                    item {
+                        DarkStudioCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ThumbnailWithDuration(
+                                    coverUrl = info.coverUrl,
+                                    durationSec = info.durationSec,
+                                    contentDescription = info.title,
+                                    widthDp = 104,
+                                    heightDp = 64,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = info.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "${info.platformLabel} • ${info.pages.size} part(s)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        QualityAndSplitCard(
+                            selectedQn = uiState.selectedQn,
+                            splitMode = uiState.splitMode,
+                            splitMinutesText = uiState.splitMinutesText,
+                            customRangeStartText = uiState.customRangeStartText,
+                            customRangeEndText = uiState.customRangeEndText,
+                            sampleDurationSec = selectedPages.firstOrNull()?.durationSec ?: info.durationSec,
+                            onSelectQuality = onSelectQuality,
+                            onSelectSplitMode = onSelectSplitMode,
+                            onUpdateSplitMinutes = onUpdateSplitMinutes,
+                            onUpdateCustomRange = onUpdateCustomRange,
+                        )
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "PARTS (${info.pages.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TextSecondary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = { onSelectAllPages(true) }) {
+                                    Text("All", color = EmberRed)
+                                }
+                                TextButton(onClick = { onSelectAllPages(false) }) {
+                                    Text("None", color = TextSecondary)
+                                }
+                            }
+                        }
+                    }
+
+                    itemsIndexed(info.pages, key = { _, p -> p.cid }) { _, page ->
+                        BilibiliPartCard(
+                            coverUrl = info.coverUrl,
+                            page = page,
+                            totalParts = info.pages.size,
+                            onToggle = { onTogglePage(page.cid) },
+                        )
+                    }
+                }
+
+                // History section
+                if (uiState.history.isNotEmpty()) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "HISTORY",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TextSecondary,
+                            )
+                            TextButton(onClick = onClearHistory) {
+                                Text("Clear all", color = TextSecondary)
+                            }
+                        }
+                    }
+                    itemsIndexed(uiState.history, key = { _, item -> item.bvid }) { _, item ->
+                        DarkStudioCard(
+                            onClick = {
+                                urlInput = item.sourceUrl
+                                onFetchLink(item.sourceUrl)
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ThumbnailWithDuration(
+                                    coverUrl = item.coverUrl,
+                                    durationSec = item.durationSec,
+                                    contentDescription = item.title,
+                                    widthDp = 82,
+                                    heightDp = 50,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${item.platformLabel} • ${item.pages.size} parts",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveHistoryItem(item.bvid) }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove from history", tint = TextMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom breathing room for pinned bar
+                item { Spacer(Modifier.height(12.dp)) }
+            }
+        }
+    }
+
+    if (showAccountSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAccountSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = ObsidianBg,
+            contentColor = TextPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Accounts & Download Engine",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                )
+                BuiltInYtDlpStatusCard(
+                    versionLabel = uiState.builtInEngineStatus,
+                    isUpdating = uiState.isUpdatingEngine,
+                    updateMessage = uiState.engineUpdateMessage,
+                    onUpdate = onUpdateBuiltInEngine,
+                )
+                TelegramAccountCard(
+                    authState = telegramAuthState,
+                    autoExpandSignal = telegramExpandSignal,
+                    onConnectApi = onTelegramConnectApi,
+                    onSubmitPhone = onTelegramSubmitPhone,
+                    onSubmitCode = onTelegramSubmitCode,
+                    onSubmitPassword = onTelegramSubmitPassword,
+                    onLogout = onTelegramLogout,
+                )
+                SelfHostedServerCard(
+                    serverUrl = serverUrl,
+                    serverToken = serverToken,
+                    isTesting = uiState.serverTesting,
+                    testMessage = uiState.serverTestMessage,
+                    testSuccess = uiState.serverTestSuccess,
+                    onSaveAndTest = onSaveAndTestServer,
+                    onClear = onClearServer,
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun QualityAndSplitCard(
+    selectedQn: Int,
+    splitMode: DownloadSplitMode,
+    splitMinutesText: String,
+    customRangeStartText: String,
+    customRangeEndText: String,
+    sampleDurationSec: Int,
+    onSelectQuality: (Int) -> Unit,
+    onSelectSplitMode: (DownloadSplitMode) -> Unit,
+    onUpdateSplitMinutes: (String) -> Unit,
+    onUpdateCustomRange: (startText: String, endText: String) -> Unit,
+) {
+    val splitMin = splitMinutesText.toIntOrNull()?.coerceIn(1, 240) ?: 15
+    val previewClips = remember(splitMode, splitMin, customRangeStartText, customRangeEndText, sampleDurationSec) {
+        if (sampleDurationSec <= 0) emptyList()
+        else DownloadFormatUtils.computeSplitRangesMs(
+            durationMs = sampleDurationSec * 1000L,
+            mode = splitMode,
+            splitMinutes = splitMin,
+            customStartSec = DownloadFormatUtils.parseClockSeconds(customRangeStartText),
+            customEndSec = DownloadFormatUtils.parseClockSeconds(customRangeEndText),
+        )
+    }
+
+    DarkStudioCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Quality",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary,
+            )
+            Spacer(Modifier.weight(1f))
+            Box(modifier = Modifier.width(200.dp)) {
+                SegmentedToggle(
+                    options = listOf("HD 720P", "SD 360P"),
+                    selectedIndex = if (selectedQn == 64) 0 else 1,
+                    onSelect = { idx -> onSelectQuality(if (idx == 0) 64 else 16) },
+                    testTagPrefix = "bili_quality_toggle",
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        HorizontalDivider(color = SubtleBorder)
+        Spacer(Modifier.height(12.dp))
+
+        Text(
+            text = "Save mode",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        SegmentedToggle(
+            options = listOf("By episode", "Every N min", "Custom range"),
+            selectedIndex = splitMode.ordinal,
+            onSelect = { idx -> onSelectSplitMode(DownloadSplitMode.entries[idx]) },
+            testTagPrefix = "download_split_mode",
+        )
+
+        AnimatedVisibility(visible = splitMode == DownloadSplitMode.EVERY_N_MINUTES) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = splitMinutesText,
+                    onValueChange = onUpdateSplitMinutes,
+                    label = { Text("Minutes per clip") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = CardSurfaceElevated,
+                        unfocusedContainerColor = CardSurfaceElevated,
+                        focusedBorderColor = EmberRed,
+                        unfocusedBorderColor = SubtleBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_split_minutes_input"),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(5, 10, 15, 30).forEach { preset ->
+                        FilterChip(
+                            selected = splitMin == preset,
+                            onClick = { onUpdateSplitMinutes(preset.toString()) },
+                            label = { Text("${preset}m") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = EmberSoft,
+                                selectedLabelColor = EmberRed,
+                                containerColor = CardSurfaceElevated,
+                                labelColor = TextSecondary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("split_preset_$preset"),
+                        )
+                    }
+                }
+                Text(
+                    text = if (previewClips.size > 1) {
+                        "Will split into ${previewClips.size} clips (${splitMin}m each)."
+                    } else {
+                        "Each clip will be cut to $splitMin minute(s) after download."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = splitMode == DownloadSplitMode.CUSTOM_RANGE) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = customRangeStartText,
+                        onValueChange = { onUpdateCustomRange(it, customRangeEndText) },
+                        label = { Text("Start") },
+                        placeholder = { Text("0:00", color = TextMuted) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = CardSurfaceElevated,
+                            unfocusedContainerColor = CardSurfaceElevated,
+                            focusedBorderColor = EmberRed,
+                            unfocusedBorderColor = SubtleBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("download_range_start_input"),
+                    )
+                    OutlinedTextField(
+                        value = customRangeEndText,
+                        onValueChange = { onUpdateCustomRange(customRangeStartText, it) },
+                        label = { Text("End") },
+                        placeholder = { Text("0:00", color = TextMuted) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = CardSurfaceElevated,
+                            unfocusedContainerColor = CardSurfaceElevated,
+                            focusedBorderColor = EmberRed,
+                            unfocusedBorderColor = SubtleBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("download_range_end_input"),
+                    )
+                }
+                Text(
+                    text = "Use mm:ss or hh:mm:ss. Leave End as 0:00 to keep until the end.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
             }
         }
     }
@@ -460,7 +843,9 @@ fun BilibiliDownloaderScreen(
 
 @Composable
 private fun BilibiliPartCard(
+    coverUrl: String,
     page: BilibiliPage,
+    totalParts: Int,
     onToggle: () -> Unit,
 ) {
     Surface(
@@ -470,29 +855,38 @@ private fun BilibiliPartCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onToggle),
+            .clickable(onClick = onToggle)
+            .testTag("download_part_card_${page.pageNumber}"),
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            ThumbnailWithDuration(
+                coverUrl = coverUrl,
+                durationSec = page.durationSec,
+                contentDescription = page.title,
+                widthDp = 82,
+                heightDp = 50,
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "P${page.pageNumber} • ${page.title}",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     color = TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Part ${page.pageNumber} • ${VideoMetadataHelper.formatDuration(page.durationSec * 1000L)}",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Part ${page.pageNumber} of $totalParts",
+                    style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
             }
             Box(
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(26.dp)
                     .clip(CircleShape)
                     .background(if (page.selected) EmberRed else CardSurfaceElevated),
                 contentAlignment = Alignment.Center,
@@ -502,7 +896,7 @@ private fun BilibiliPartCard(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = "Selected",
                         tint = TextPrimary,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -608,14 +1002,10 @@ private fun SelfHostedServerCard(
     var draftToken by remember { mutableStateOf(serverToken) }
 
     LaunchedEffect(serverUrl) {
-        if (serverUrl != draftUrl && serverUrl.isNotBlank()) {
-            draftUrl = serverUrl
-        }
+        if (serverUrl != draftUrl && serverUrl.isNotBlank()) draftUrl = serverUrl
     }
     LaunchedEffect(serverToken) {
-        if (serverToken != draftToken && serverToken.isNotBlank()) {
-            draftToken = serverToken
-        }
+        if (serverToken != draftToken && serverToken.isNotBlank()) draftToken = serverToken
     }
 
     val isConfigured = serverUrl.isNotBlank()
@@ -647,7 +1037,7 @@ private fun SelfHostedServerCard(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Advanced: Custom Server (Optional)",
+                    text = "Custom Server (Optional)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = TextPrimary,
@@ -660,18 +1050,6 @@ private fun SelfHostedServerCard(
                     color = TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = if (isConfigured) SuccessGreenBg else CardSurfaceElevated,
-                border = BorderStroke(1.dp, if (isConfigured) SuccessGreenBorder else SubtleBorder),
-            ) {
-                Text(
-                    text = if (isConfigured) "Server ON" else "Optional",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isConfigured) SuccessGreen else TextSecondary,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
             Icon(
@@ -688,16 +1066,11 @@ private fun SelfHostedServerCard(
                     .padding(top = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "Render.com / Docker VPS / Termux (/server) URL ထည့်ပါ။ ထည့်ထားရင် link အားလုံးကို ကိုယ်ပိုင် Server နဲ့ အရင်ဒေါင်းပေးပါမယ်။",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
                 OutlinedTextField(
                     value = draftUrl,
                     onValueChange = { draftUrl = it },
                     label = { Text("Server URL") },
-                    placeholder = { Text("https://my-dl.onrender.com or http://127.0.0.1:8080", color = TextMuted) },
+                    placeholder = { Text("https://my-dl.onrender.com", color = TextMuted) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(

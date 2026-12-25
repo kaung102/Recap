@@ -335,7 +335,7 @@ fun VoiceOverScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Nara Mini v1 • Kokoro TTS",
+                                    text = "Nara Mini v1 • Kokoro ONNX (by hexgrad)",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                 )

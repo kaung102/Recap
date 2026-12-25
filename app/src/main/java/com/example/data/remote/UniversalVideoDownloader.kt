@@ -160,12 +160,19 @@ class UniversalVideoDownloader(
             if (biliInfo != null) return@withContext biliInfo
         }
 
-        // 2b) Telegram public post embed scraper (fast, handles single & album videos, rejects private links clearly)
+        // 2b) Telegram: private t.me/c/... via signed-in TDLib; public posts via fast embed scraper (with TDLib fallback for >20MB videos)
         var telegramEmbedHint: String? = null
         var fetchTargetUrl = url
         if (platform == VideoPlatform.TELEGRAM) {
             val parsedTg = parseTelegramLink(url)
             if (parsedTg is TelegramLinkInfo.PrivateOrUnsupported) {
+                if (TelegramTdLibClient.extractPrivateChannelAndPost(url) != null) {
+                    if (TelegramTdLibClient.isReady()) {
+                        return@withContext TelegramTdLibClient.fetchPostInfo(url)
+                    } else {
+                        error("Private Telegram channel/group link (t.me/c/...) ဒေါင်းရန် အောက်က 'Telegram Login (Private Links)' card တွင် သင့် Telegram အကောင့်ကို ချိတ်ဆက်ပေးပါ။")
+                    }
+                }
                 error(parsedTg.reason)
             }
             val publicTg = parsedTg as TelegramLinkInfo.PublicPost
@@ -174,6 +181,12 @@ class UniversalVideoDownloader(
             val tgInfo = tgResult.getOrNull()?.first
             if (tgInfo != null) return@withContext tgInfo
             telegramEmbedHint = tgResult.getOrNull()?.second
+
+            // Public video >20MB or web-embed restricted: use signed-in TDLib directly if available!
+            if (TelegramTdLibClient.isReady()) {
+                val tdInfo = runCatching { TelegramTdLibClient.fetchPostInfo(fetchTargetUrl) }.getOrNull()
+                if (tdInfo != null) return@withContext tdInfo
+            }
         }
 
         // 3) Default engine: Built-in on-device yt-dlp + ffmpeg (ZERO server setup required!)
@@ -270,6 +283,229 @@ class UniversalVideoDownloader(
         }
     }
 
+    /**
+     * Queue-aware downloader with real HTTP `Range` Pause/Resume, live MB/speed/ETA telemetry,
+     * and optional post-download splitting (`Every N minutes` or `Custom range`).
+     *
+     * Returns the number of saved MP4 files in `Movies/RecapStudio`.
+     */
+    suspend fun downloadQueueItemWithSplit(
+        context: Context,
+        item: DownloadQueueItem,
+        partialFile: File,
+        customServerToken: String = "",
+        onTelemetry: (DownloadTelemetry) -> Unit,
+    ): Int = withContext(Dispatchers.IO) {
+        val info = item.info
+        val page = item.page
+        val qn = item.qn
+        val safeTitle = "${info.title}_P${page.pageNumber}"
+            .replace(Regex("[^a-zA-Z0-9_\\-\\u1000-\\u109F\\u4e00-\\u9fa5]"), "_")
+            .trim('_')
+            .take(44)
+            .ifBlank { "${info.platformLabel}_${System.currentTimeMillis() % 10000}" }
+
+        // Authenticated TDLib or built-in yt-dlp engines save straight to MediaStore first
+        if (info.bvid.startsWith("tdlib_") || page.directUrl?.startsWith("tdlib://") == true) {
+            val tdUri = page.directUrl ?: error("Missing Telegram file reference.")
+            val savedUri = TelegramTdLibClient.downloadToGallery(
+                context = context,
+                tdlibUri = tdUri,
+                displayTitle = safeTitle,
+            ) { pct -> onTelemetry(DownloadTelemetry(percent = pct)) }
+            return@withContext maybeSplitSavedUri(context, savedUri, safeTitle, item, onTelemetry)
+        }
+
+        val isEmbeddedYtDlp = info.bvid.startsWith("ytdlp_") || page.directUrl?.startsWith("ytdlp://") == true
+        if (isEmbeddedYtDlp) {
+            val targetUrl = page.directUrl?.removePrefix("ytdlp://")?.takeIf { it.startsWith("http") } ?: info.sourceUrl
+            val savedUri = EmbeddedYtDlpEngine.downloadToGallery(
+                context = context,
+                sourceUrl = targetUrl,
+                displayTitle = safeTitle,
+                qn = qn,
+            ) { pct -> onTelemetry(DownloadTelemetry(percent = pct)) }
+            return@withContext maybeSplitSavedUri(context, savedUri, safeTitle, item, onTelemetry)
+        }
+
+        // Resumable HTTP stream download (Bilibili native, Telegram embed, TikTok, YouTube, Custom Server, Direct MP4)
+        val isFromCustomServer = info.bvid.startsWith("srv_") || info.platformLabel.contains("My Server")
+        if (!isFromCustomServer && (info.platformLabel == VideoPlatform.BILIBILI.label || info.bvid.startsWith("BV"))) {
+            bilibiliService.downloadPageToLocalFile(context, info, page, qn, partialFile, onTelemetry)
+        } else {
+            val candidates = linkedSetOf<String>()
+            if (qn == 16 && !page.fallbackDirectUrl.isNullOrBlank()) candidates.add(page.fallbackDirectUrl)
+            if (!page.directUrl.isNullOrBlank()) candidates.add(page.directUrl)
+            if (!page.fallbackDirectUrl.isNullOrBlank()) candidates.add(page.fallbackDirectUrl)
+
+            val platform = detectPlatform(info.sourceUrl)
+            if (candidates.isEmpty()) {
+                val qualityStr = if (qn == 64) "720" else "360"
+                resolveCobaltStreamUrl(info.sourceUrl, qualityStr)?.let { candidates.add(it) }
+                if (platform == VideoPlatform.YOUTUBE) {
+                    extractYouTubeVideoId(info.sourceUrl)?.let { ytId ->
+                        fetchYouTubeStreamsFromPipedOrInvidious(ytId, preferHd = qn == 64)?.let { res ->
+                            res.first?.let { candidates.add(it) }
+                            res.second?.let { candidates.add(it) }
+                        }
+                    }
+                }
+            }
+            if (candidates.isEmpty()) {
+                error("No downloadable video stream found for this ${info.platformLabel} link.")
+            }
+            val referer = when (platform) {
+                VideoPlatform.TIKTOK -> "https://www.tiktok.com/"
+                VideoPlatform.YOUTUBE -> "https://www.youtube.com/"
+                VideoPlatform.TELEGRAM -> "https://t.me/"
+                VideoPlatform.INSTAGRAM -> "https://www.instagram.com/"
+                VideoPlatform.FACEBOOK -> "https://www.facebook.com/"
+                else -> info.sourceUrl
+            }
+            val headers = buildMap {
+                put("User-Agent", userAgent)
+                put("Referer", referer)
+                put("Accept", "*/*")
+                if (isFromCustomServer && customServerToken.isNotBlank()) put("X-API-Key", customServerToken.trim())
+            }
+            try {
+                downloadWithResumeToFile(client, candidates.toList(), partialFile, headers, onTelemetry)
+            } catch (firstErr: Exception) {
+                if (platform != VideoPlatform.TELEGRAM) throw firstErr
+                val parsedTg = parseTelegramLink(info.sourceUrl) as? TelegramLinkInfo.PublicPost ?: throw firstErr
+                val freshInfo = runCatching { fetchTelegramInfo(parsedTg).first }.getOrNull() ?: throw firstErr
+                val freshUrl = freshInfo.pages.firstOrNull { it.pageNumber == page.pageNumber }?.directUrl
+                    ?: freshInfo.pages.firstOrNull()?.directUrl
+                    ?: throw firstErr
+                partialFile.delete()
+                downloadWithResumeToFile(client, listOf(freshUrl), partialFile, headers, onTelemetry)
+            }
+        }
+
+        // Download finished -> either split/trim into Movies/RecapStudio OR save whole file
+        val durationMs = (page.durationSec.takeIf { it > 0 } ?: info.durationSec).coerceAtLeast(0) * 1000L
+        val probedDurationMs = if (durationMs > 0L) durationMs else runCatching {
+            com.example.media.VideoMetadataHelper.probeVideo(context, Uri.fromFile(partialFile)).durationMs
+        }.getOrDefault(0L)
+        val ranges = DownloadFormatUtils.computeSplitRangesMs(
+            durationMs = probedDurationMs,
+            mode = item.splitMode,
+            splitMinutes = item.splitMinutes,
+            customStartSec = item.customStartSec,
+            customEndSec = item.customEndSec,
+        )
+
+        return@withContext try {
+            if (ranges.isNotEmpty()) {
+                onTelemetry(
+                    DownloadTelemetry(
+                        percent = 99,
+                        downloadedBytes = partialFile.length(),
+                        totalBytes = partialFile.length(),
+                        statusText = "Splitting into ${ranges.size} clip(s)...",
+                    ),
+                )
+                val out = com.example.media.FastVideoTools.splitVideoIntoEpisodes(
+                    context = context,
+                    sourceUri = Uri.fromFile(partialFile),
+                    baseTitle = safeTitle,
+                    sourceSizeBytes = partialFile.length(),
+                    rangesMs = ranges,
+                ) { prog ->
+                    onTelemetry(
+                        DownloadTelemetry(
+                            percent = prog.percent.coerceIn(0, 99),
+                            downloadedBytes = prog.writtenBytes,
+                            totalBytes = prog.totalBytes,
+                            speedBytesPerSec = prog.speedBytesPerSec,
+                            etaSeconds = prog.etaSec,
+                            statusText = prog.activeLabel.ifBlank { "Splitting..." },
+                        ),
+                    )
+                }
+                out.size.coerceAtLeast(1)
+            } else {
+                saveLocalFileToGallery(context, partialFile, safeTitle)
+                1
+            }
+        } finally {
+            partialFile.delete()
+        }
+    }
+
+    private suspend fun maybeSplitSavedUri(
+        context: Context,
+        savedUri: Uri,
+        safeTitle: String,
+        item: DownloadQueueItem,
+        onTelemetry: (DownloadTelemetry) -> Unit,
+    ): Int {
+        if (item.splitMode == DownloadSplitMode.BY_EPISODE) return 1
+        val probe = runCatching { com.example.media.VideoMetadataHelper.probeVideo(context, savedUri) }.getOrNull()
+            ?: return 1
+        val ranges = DownloadFormatUtils.computeSplitRangesMs(
+            durationMs = probe.durationMs,
+            mode = item.splitMode,
+            splitMinutes = item.splitMinutes,
+            customStartSec = item.customStartSec,
+            customEndSec = item.customEndSec,
+        )
+        if (ranges.isEmpty()) return 1
+        onTelemetry(DownloadTelemetry(percent = 99, statusText = "Splitting into ${ranges.size} clip(s)..."))
+        val out = com.example.media.FastVideoTools.splitVideoIntoEpisodes(
+            context = context,
+            sourceUri = savedUri,
+            baseTitle = safeTitle,
+            sourceSizeBytes = probe.fileSizeBytes,
+            rangesMs = ranges,
+        ) { prog ->
+            onTelemetry(
+                DownloadTelemetry(
+                    percent = prog.percent.coerceIn(0, 99),
+                    downloadedBytes = prog.writtenBytes,
+                    totalBytes = prog.totalBytes,
+                    speedBytesPerSec = prog.speedBytesPerSec,
+                    etaSeconds = prog.etaSec,
+                    statusText = prog.activeLabel.ifBlank { "Splitting..." },
+                ),
+            )
+        }
+        return out.size.coerceAtLeast(1)
+    }
+
+    private fun saveLocalFileToGallery(context: Context, file: File, displayTitle: String): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "${displayTitle}_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/RecapStudio")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        val resolver = context.contentResolver
+        val itemUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("Could not save video to Gallery.")
+        try {
+            resolver.openOutputStream(itemUri)?.use { out ->
+                FileInputStream(file).use { input ->
+                    input.copyTo(out, bufferSize = 512 * 1024)
+                }
+            } ?: error("Failed writing to MediaStore.")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                resolver.update(
+                    itemUri,
+                    ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) },
+                    null,
+                    null,
+                )
+            }
+            return itemUri
+        } catch (e: Exception) {
+            resolver.delete(itemUri, null, null)
+            throw e
+        }
+    }
+
     suspend fun downloadPageToGallery(
         context: Context,
         info: BilibiliVideoInfo,
@@ -283,6 +519,17 @@ class UniversalVideoDownloader(
             .trim('_')
             .take(48)
             .ifBlank { "${info.platformLabel}_${System.currentTimeMillis() % 10000}" }
+
+        // Route authenticated TDLib Telegram downloads directly to TelegramTdLibClient
+        if (info.bvid.startsWith("tdlib_") || page.directUrl?.startsWith("tdlib://") == true) {
+            val tdUri = page.directUrl ?: error("Missing Telegram file reference.")
+            return@withContext TelegramTdLibClient.downloadToGallery(
+                context = context,
+                tdlibUri = tdUri,
+                displayTitle = safeTitleForFile,
+                onProgress = onProgress,
+            )
+        }
 
         // Route built-in on-device yt-dlp items directly to EmbeddedYtDlpEngine
         val isEmbeddedYtDlp = info.bvid.startsWith("ytdlp_") || page.directUrl?.startsWith("ytdlp://") == true
