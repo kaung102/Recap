@@ -55,6 +55,8 @@ class AssemblyAiService {
     suspend fun uploadAudio(
         apiKey: String,
         audioFile: File,
+        isCancelled: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
+        onActiveCall: (okhttp3.Call?) -> Unit = {},
         onProgress: (Int) -> Unit = {},
     ): String = withContext(Dispatchers.IO) {
         val totalBytes = audioFile.length().coerceAtLeast(1L)
@@ -63,11 +65,14 @@ class AssemblyAiService {
             override fun contentLength() = totalBytes
 
             override fun writeTo(sink: BufferedSink) {
-                val buf = ByteArray(64 * 1024)
+                val buf = ByteArray(256 * 1024)
                 var uploaded = 0L
                 var lastPct = -1
                 FileInputStream(audioFile).use { input ->
                     while (true) {
+                        if (isCancelled.get()) {
+                            throw kotlinx.coroutines.CancellationException("Upload cancelled.")
+                        }
                         val read = input.read(buf)
                         if (read <= 0) break
                         sink.write(buf, 0, read)
@@ -88,13 +93,19 @@ class AssemblyAiService {
             .post(body)
             .build()
 
-        client.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val errMsg = runCatching { JSONObject(raw).optString("error") }.getOrNull()
-                error("အသံဖိုင် Upload မအောင်မြင်ပါ (${response.code}): ${errMsg.orEmpty().ifBlank { raw }}")
+        val call = client.newCall(request)
+        onActiveCall(call)
+        try {
+            call.execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errMsg = runCatching { JSONObject(raw).optString("error") }.getOrNull()
+                    error("အသံဖိုင် Upload မအောင်မြင်ပါ (${response.code}): ${errMsg.orEmpty().ifBlank { raw }}")
+                }
+                JSONObject(raw).getString("upload_url")
             }
-            JSONObject(raw).getString("upload_url")
+        } finally {
+            onActiveCall(null)
         }
     }
 
@@ -103,6 +114,8 @@ class AssemblyAiService {
         uploadUrl: String,
         sourceLanguage: String,
         betterMode: Boolean,
+        isCancelled: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
+        onActiveCall: (okhttp3.Call?) -> Unit = {},
         onStatusUpdate: (String) -> Unit,
     ): List<TranscribedSegment> = withContext(Dispatchers.IO) {
         val candidateModels: List<List<String>?> = if (betterMode) {
@@ -123,6 +136,8 @@ class AssemblyAiService {
         var lastError: String? = null
         var forceAutoDetect = false
         for (models in candidateModels) {
+            if (isCancelled.get()) throw kotlinx.coroutines.CancellationException("Transcription cancelled.")
+            currentCoroutineContext().ensureActive()
             val payload = JSONObject().apply {
                 put("audio_url", uploadUrl)
                 put("punctuate", true)
@@ -143,31 +158,39 @@ class AssemblyAiService {
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
 
-            client.newCall(createRequest).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (response.isSuccessful) {
-                    createdTranscriptId = JSONObject(raw).getString("id")
-                } else {
-                    val errMsg = runCatching { JSONObject(raw).optString("error") }.getOrNull()
-                    val cleanErr = errMsg.orEmpty().ifBlank { raw }
-                    lastError = "စာသားဖော်ခြင်း စတင်မရပါ (${response.code}): $cleanErr"
-                    val isUnsupportedLang = response.code == 400 &&
-                        (cleanErr.contains("language", ignoreCase = true) && !forceAutoDetect)
-                    val isModelIssue = response.code == 400 && cleanErr.contains("model", ignoreCase = true)
-                    if (isUnsupportedLang) {
-                        forceAutoDetect = true
-                    } else if (!isModelIssue) {
-                        error(lastError!!)
+            val createCall = client.newCall(createRequest)
+            onActiveCall(createCall)
+            try {
+                createCall.execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (response.isSuccessful) {
+                        createdTranscriptId = JSONObject(raw).getString("id")
+                    } else {
+                        val errMsg = runCatching { JSONObject(raw).optString("error") }.getOrNull()
+                        val cleanErr = errMsg.orEmpty().ifBlank { raw }
+                        lastError = "စာသားဖော်ခြင်း စတင်မရပါ (${response.code}): $cleanErr"
+                        val isUnsupportedLang = response.code == 400 &&
+                            (cleanErr.contains("language", ignoreCase = true) && !forceAutoDetect)
+                        val isModelIssue = response.code == 400 && cleanErr.contains("model", ignoreCase = true)
+                        if (isUnsupportedLang) {
+                            forceAutoDetect = true
+                        } else if (!isModelIssue) {
+                            error(lastError!!)
+                        }
                     }
                 }
+            } finally {
+                onActiveCall(null)
             }
             if (createdTranscriptId != null) break
         }
         val transcriptId = createdTranscriptId ?: error(lastError ?: "Transcription start failed.")
 
-        // Poll until completed
+        // Adaptive fast polling until completed
         var completedJson: JSONObject? = null
+        var pollCount = 0
         while (true) {
+            if (isCancelled.get()) throw kotlinx.coroutines.CancellationException("Transcription cancelled.")
             currentCoroutineContext().ensureActive()
             val pollReq = Request.Builder()
                 .url("https://api.assemblyai.com/v2/transcript/$transcriptId")
@@ -175,12 +198,18 @@ class AssemblyAiService {
                 .get()
                 .build()
 
-            val json = client.newCall(pollReq).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    error("Polling transcript failed (${response.code}): $raw")
+            val pollCall = client.newCall(pollReq)
+            onActiveCall(pollCall)
+            val json = try {
+                pollCall.execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        error("Polling transcript failed (${response.code}): $raw")
+                    }
+                    JSONObject(raw)
                 }
-                JSONObject(raw)
+            } finally {
+                onActiveCall(null)
             }
 
             when (val status = json.optString("status")) {
@@ -192,14 +221,21 @@ class AssemblyAiService {
                     error("AssemblyAI transcription error: ${json.optString("error", "Unknown error")}")
                 }
                 else -> {
+                    pollCount++
                     onStatusUpdate("AssemblyAI status: $status")
-                    delay(2500L)
+                    val waitMs = when {
+                        pollCount <= 5 -> 1_000L
+                        pollCount <= 15 -> 1_500L
+                        else -> 2_200L
+                    }
+                    delay(waitMs)
                 }
             }
         }
 
+        if (isCancelled.get()) throw kotlinx.coroutines.CancellationException("Transcription cancelled.")
         onStatusUpdate("Fetching timestamped sentences...")
-        val sentences = fetchSentences(apiKey.trim(), transcriptId)
+        val sentences = fetchSentences(apiKey.trim(), transcriptId, onActiveCall)
         if (sentences.isNotEmpty()) {
             return@withContext mergeShortSegments(sentences)
         }
@@ -225,31 +261,41 @@ class AssemblyAiService {
         }
     }
 
-    private fun fetchSentences(apiKey: String, transcriptId: String): List<TranscribedSegment> {
+    private fun fetchSentences(
+        apiKey: String,
+        transcriptId: String,
+        onActiveCall: (okhttp3.Call?) -> Unit = {},
+    ): List<TranscribedSegment> {
         val req = Request.Builder()
             .url("https://api.assemblyai.com/v2/transcript/$transcriptId/sentences")
             .header("Authorization", apiKey)
             .get()
             .build()
 
-        return runCatching {
-            client.newCall(req).execute().use { response ->
-                if (!response.isSuccessful) return emptyList()
-                val raw = response.body?.string().orEmpty()
-                val arr = JSONObject(raw).optJSONArray("sentences") ?: return emptyList()
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        val text = obj.optString("text").trim()
-                        val start = obj.optLong("start", 0L)
-                        val end = obj.optLong("end", start + 1500L)
-                        if (text.isNotBlank()) {
-                            add(TranscribedSegment(startMs = start, endMs = end.coerceAtLeast(start + 500L), text = text))
+        val call = client.newCall(req)
+        onActiveCall(call)
+        return try {
+            runCatching {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) return emptyList()
+                    val raw = response.body?.string().orEmpty()
+                    val arr = JSONObject(raw).optJSONArray("sentences") ?: return emptyList()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.getJSONObject(i)
+                            val text = obj.optString("text").trim()
+                            val start = obj.optLong("start", 0L)
+                            val end = obj.optLong("end", start + 1500L)
+                            if (text.isNotBlank()) {
+                                add(TranscribedSegment(startMs = start, endMs = end.coerceAtLeast(start + 500L), text = text))
+                            }
                         }
                     }
                 }
-            }
-        }.getOrDefault(emptyList())
+            }.getOrDefault(emptyList())
+        } finally {
+            onActiveCall(null)
+        }
     }
 
     private fun buildSegmentsFromWords(words: JSONArray): List<TranscribedSegment> {

@@ -11,6 +11,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.example.ui.theme.MyanmarSubtitleFont
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -46,20 +51,27 @@ class RenderRepository(private val context: Context) {
 
         val timelineBuilder = OnDeviceVideoRenderer(context)
         val initialSegments = if (!settings.isSubtitleMode) {
-            segments.mapIndexed { idx, seg ->
-                if (cancelled.get()) throw InterruptedException("Render ကို ရပ်တန့်လိုက်ပါပြီ")
-                while (paused.get() && !cancelled.get()) Thread.sleep(150L)
-                if (seg.voiceAudioPath.isNotBlank()) {
-                    val wavFile = File(seg.voiceAudioPath)
-                    val trimmedMs = Mp4Tools.measureTrimmedWavDurationMs(wavFile, trimSilence = true)
-                    if (trimmedMs != null && trimmedMs > 0L) {
-                        seg.copy(voiceDurationMs = trimmedMs)
-                    } else {
-                        seg
+            val wavSemaphore = Semaphore(6)
+            coroutineScope {
+                segments.map { seg ->
+                    async(Dispatchers.IO) {
+                        wavSemaphore.withPermit {
+                            if (cancelled.get()) throw InterruptedException("Render ကို ရပ်တန့်လိုက်ပါပြီ")
+                            while (paused.get() && !cancelled.get()) Thread.sleep(150L)
+                            if (seg.voiceAudioPath.isNotBlank()) {
+                                val wavFile = File(seg.voiceAudioPath)
+                                val trimmedMs = Mp4Tools.measureTrimmedWavDurationMs(wavFile, trimSilence = true)
+                                if (trimmedMs != null && trimmedMs > 0L) {
+                                    seg.copy(voiceDurationMs = trimmedMs)
+                                } else {
+                                    seg
+                                }
+                            } else {
+                                seg
+                            }
+                        }
                     }
-                } else {
-                    seg
-                }
+                }.awaitAll()
             }
         } else {
             segments
@@ -198,7 +210,15 @@ class RenderRepository(private val context: Context) {
                 }
                 val preparedTexts = settings.overlay.textOverlays.mapNotNull { item ->
                     if (item.text.isBlank()) return@mapNotNull null
-                    PreparedTextOverlay(item, GlPartRenderer.renderTextOverlayBitmap(item.text, item.colorArgb))
+                    PreparedTextOverlay(
+                        item,
+                        GlPartRenderer.renderTextOverlayBitmap(
+                            text = item.text,
+                            colorArgb = item.colorArgb,
+                            showBackdrop = item.showBackdrop,
+                            backdropOpacity = item.backdropOpacity,
+                        ),
+                    )
                 }
                 try {
                     GlPartRenderer(context).renderAllPartsSingleSession(

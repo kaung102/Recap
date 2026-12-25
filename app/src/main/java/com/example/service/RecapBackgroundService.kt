@@ -199,7 +199,10 @@ class RecapBackgroundService : Service() {
             return match.groupValues.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 100)
         }
 
+        private const val RESULTS_CHANNEL_ID = "recap_download_results"
+
         fun resolveNotificationTitle(taskKey: String): String = when {
+            taskKey.startsWith("video_dl_") -> "Downloading Video"
             taskKey.startsWith("download_voice_") -> "Downloading Voice Pack"
             taskKey.startsWith("episode_split") -> "Splitting Episodes"
             taskKey.startsWith("combine_clips") -> "Combining Videos"
@@ -209,6 +212,40 @@ class RecapBackgroundService : Service() {
             taskKey.startsWith("transcribe_") -> "Transcribing Video"
             taskKey.startsWith("subtitle_") -> "Burning Subtitles"
             else -> "Movie Recap Task"
+        }
+
+        fun notifyResult(
+            context: Context,
+            tag: String,
+            success: Boolean,
+            title: String,
+            body: String,
+        ) {
+            val appCtx = context.applicationContext
+            ensureResultsChannel(appCtx)
+            val openIntent = Intent(appCtx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val notifId = 8000 + (tag.hashCode() and 0x7FFF) % 1000
+            val pendingIntent = PendingIntent.getActivity(
+                appCtx,
+                notifId,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification = NotificationCompat.Builder(appCtx, RESULTS_CHANNEL_ID)
+                .setSmallIcon(
+                    if (success) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error
+                )
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build()
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            runCatching { nm.notify(notifId, notification) }
         }
 
         fun updateTask(context: Context, taskKey: String, label: String) {
@@ -290,6 +327,22 @@ class RecapBackgroundService : Service() {
                         setShowBadge(false)
                         enableVibration(false)
                         setSound(null, null)
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+            }
+        }
+
+        private fun ensureResultsChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (nm.getNotificationChannel(RESULTS_CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        RESULTS_CHANNEL_ID,
+                        "Download Results",
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    ).apply {
+                        description = "Alerts when a video download finishes or fails."
                     }
                     nm.createNotificationChannel(channel)
                 }

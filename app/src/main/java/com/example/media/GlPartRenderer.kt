@@ -98,6 +98,51 @@ class GlPartRenderer(private val context: Context) {
         private const val SEQUENTIAL_SKIP_WINDOW_US = 8_000_000L
         const val DEFAULT_IFRAME_INTERVAL_SEC = 2
 
+        /**
+         * Creates the device's explicit hardware encoder (falling back to default mime lookup)
+         * and configures realtime priority + high operating rate so SoC encoders run at max
+         * offline speed instead of throttling to 30fps wallclock. Falls back cleanly if a vendor
+         * codec rejects the optional tuning keys.
+         */
+        internal fun createAndConfigureFastEncoder(
+            outMime: String,
+            codecInfo: HardwareCodecInfo,
+            useHevc: Boolean,
+            width: Int,
+            height: Int,
+            bitrate: Int,
+            targetFps: Int,
+        ): MediaCodec {
+            val preferredName = if (useHevc) codecInfo.hevcEncoderName else codecInfo.h264EncoderName
+            val isPreferredHw = if (useHevc) codecInfo.hevcIsHardware else codecInfo.h264IsHardware
+            val encoder = if (preferredName != null && isPreferredHw) {
+                runCatching { MediaCodec.createByCodecName(preferredName) }
+                    .getOrElse { MediaCodec.createEncoderByType(outMime) }
+            } else {
+                MediaCodec.createEncoderByType(outMime)
+            }
+
+            fun buildFormat(withTurboTuning: Boolean): MediaFormat =
+                MediaFormat.createVideoFormat(outMime, width, height).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, DEFAULT_IFRAME_INTERVAL_SEC)
+                    if (withTurboTuning) {
+                        setInteger(MediaFormat.KEY_PRIORITY, 0)
+                        setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(targetFps * 4, 120))
+                    }
+                }
+
+            try {
+                encoder.configure(buildFormat(withTurboTuning = true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (_: Exception) {
+                runCatching { encoder.reset() }
+                encoder.configure(buildFormat(withTurboTuning = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            }
+            return encoder
+        }
+
         fun inspectSourceVideo(sourceFile: File): SourceVideoSpecs {
             val retriever = MediaMetadataRetriever()
             var rotation = 0
@@ -352,22 +397,38 @@ class GlPartRenderer(private val context: Context) {
             return bitmap
         }
 
-        fun renderTextOverlayBitmap(text: String, colorArgb: Long, sizeScale: Float = 1.0f): Bitmap {
+        fun renderTextOverlayBitmap(
+            text: String,
+            colorArgb: Long,
+            sizeScale: Float = 1.0f,
+            showBackdrop: Boolean = false,
+            backdropOpacity: Float = 0.78f,
+        ): Bitmap {
             val clean = text.trim().ifEmpty { " " }
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = colorArgb.toInt()
                 textSize = (46f * sizeScale.coerceIn(0.5f, 2.0f)).coerceIn(22f, 96f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                setShadowLayer(5f, 0f, 2f, Color.argb(210, 0, 0, 0))
+                if (!showBackdrop) {
+                    setShadowLayer(5f, 0f, 2f, Color.argb(210, 0, 0, 0))
+                }
             }
-            val padX = 24
-            val padY = 14
+            val padX = if (showBackdrop) 30 else 24
+            val padY = if (showBackdrop) 18 else 14
             val w = (paint.measureText(clean) + padX * 2).toInt().coerceIn(80, 960)
             val fm = paint.fontMetrics
             val h = ((fm.descent - fm.ascent) + padY * 2).toInt().coerceIn(48, 220)
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             canvas.drawColor(Color.TRANSPARENT)
+            if (showBackdrop) {
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb((backdropOpacity.coerceIn(0.15f, 1f) * 255f).toInt(), 0, 0, 0)
+                    style = Paint.Style.FILL
+                }
+                val radius = (h * 0.24f).coerceIn(10f, 28f)
+                canvas.drawRoundRect(0f, 0f, w.toFloat(), h.toFloat(), radius, radius, bgPaint)
+            }
             canvas.drawText(clean, padX.toFloat(), padY - fm.ascent, paint)
             return bitmap
         }
@@ -429,14 +490,15 @@ class GlPartRenderer(private val context: Context) {
         val useHevc = settings.preferHevc && codecInfo.hevcEncoderName != null
         val outMime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
 
-        val encFormat = MediaFormat.createVideoFormat(outMime, outputDims.width, outputDims.height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, outputDims.bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, DEFAULT_IFRAME_INTERVAL_SEC)
-        }
-
-        val encoder = MediaCodec.createEncoderByType(outMime)
+        val encoder = createAndConfigureFastEncoder(
+            outMime = outMime,
+            codecInfo = codecInfo,
+            useHevc = useHevc,
+            width = outputDims.width,
+            height = outputDims.height,
+            bitrate = outputDims.bitrate,
+            targetFps = targetFps,
+        )
         var eglSurface: EglCodecSurface? = null
         var textureSurface: GlOutputTextureSurface? = null
         var glScene: GlPartScene? = null
@@ -456,7 +518,6 @@ class GlPartRenderer(private val context: Context) {
         val targetDurationUs = maxOf(expectedVideoUs, targetDurationMs * 1000L)
 
         try {
-            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val inputSurface = encoder.createInputSurface()
             encoder.start()
 
@@ -804,13 +865,6 @@ class GlPartRenderer(private val context: Context) {
         val useHevc = settings.preferHevc && codecInfo.hevcEncoderName != null
         val outMime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
 
-        val encFormat = MediaFormat.createVideoFormat(outMime, outputDims.width, outputDims.height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, outputDims.bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, DEFAULT_IFRAME_INTERVAL_SEC)
-        }
-
         val scales = RenderPipelineMath.computeViewportScales(
             sourceWidth = sourceSpecs.displayWidth,
             sourceHeight = sourceSpecs.displayHeight,
@@ -832,7 +886,15 @@ class GlPartRenderer(private val context: Context) {
         val logoDims = cachedLogoBitmap?.takeIf { overlay.hasLegacyLogo }?.let { it.width to it.height }
         val watermarkDims = cachedWatermarkBitmap?.takeIf { overlay.hasWatermark }?.let { it.width to it.height }
 
-        val encoder = MediaCodec.createEncoderByType(outMime)
+        val encoder = createAndConfigureFastEncoder(
+            outMime = outMime,
+            codecInfo = codecInfo,
+            useHevc = useHevc,
+            width = outputDims.width,
+            height = outputDims.height,
+            bitrate = outputDims.bitrate,
+            targetFps = targetFps,
+        )
         var eglSurface: EglCodecSurface? = null
         var textureSurface: GlOutputTextureSurface? = null
         var glScene: GlPartScene? = null
@@ -850,6 +912,7 @@ class GlPartRenderer(private val context: Context) {
         var lastDecodedSourceUs = -1L
         var extractorAtEof = false
         var lastStMatrix: FloatArray? = null
+        val lastStMatrixBuf = FloatArray(16)
 
         val partStartsUs = ArrayList<Long>(timeline.size)
         val partEndsUs = ArrayList<Long>(timeline.size)
@@ -896,7 +959,6 @@ class GlPartRenderer(private val context: Context) {
         }
 
         try {
-            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val inputSurface = encoder.createInputSurface()
             encoder.start()
 
@@ -1096,7 +1158,8 @@ class GlPartRenderer(private val context: Context) {
                                 if (partFirstPtsUs < 0L) partFirstPtsUs = monotonicPtsUs
                                 partLastPtsUs = monotonicPtsUs
                                 lastOutputPtsUs = monotonicPtsUs
-                                lastStMatrix = stMatrix.copyOf()
+                                System.arraycopy(stMatrix, 0, lastStMatrixBuf, 0, minOf(stMatrix.size, 16))
+                                lastStMatrix = lastStMatrixBuf
 
                                 val localTimeUs = (monotonicPtsUs - partFirstPtsUs).coerceAtLeast(0L)
                                 val globalTimeSec = monotonicPtsUs / 1_000_000f

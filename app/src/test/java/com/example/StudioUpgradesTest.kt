@@ -6,9 +6,12 @@ import com.example.data.local.TranslationStyle
 import com.example.data.remote.GeminiKeyPool
 import com.example.data.remote.GeminiTranslationService
 import com.example.data.remote.StoryPickerPresets
+import com.example.data.remote.StoryPickerService
 import com.example.media.BlurBoxSpec
+import com.example.media.FfmpegNativeTools
 import com.example.media.RenderPipelineMath
 import com.example.media.RenderStudioConfig
+import com.example.service.RecapBackgroundService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -89,15 +92,16 @@ class StudioUpgradesTest {
             style = TranslationStyle.RETELL,
             includeNotesSchema = true,
         )
-        assertTrue(retellPrompt.contains("telling it to a close friend"))
+        assertTrue(retellPrompt.contains("THIRD-PERSON YouTube Movie Recap NARRATOR"))
         assertTrue(retellPrompt.contains("EXPLAIN THE WHY"))
-        assertTrue(retellPrompt.contains("DIRECT speech, short, without a speech tag"))
+        assertTrue(retellPrompt.contains("NO DIRECT CHARACTER DIALOGUE (STRICT RULE)"))
         assertTrue(retellPrompt.contains("glossary <= 60 entries"))
-        assertFalse(retellPrompt.contains("NO DIRECT CHARACTER DIALOGUE (STRICT)"))
+        assertFalse(retellPrompt.contains("Put only important, dramatic or funny sentences in as DIRECT speech"))
 
         val retellSys = service.buildSystemInstruction(TargetLanguage.MYANMAR, TranslationStyle.RETELL)
-        assertTrue(retellSys.contains("close friend"))
-        assertFalse(retellSys.contains("NEVER translate lines literally as direct character dialogue"))
+        assertTrue(retellSys.contains("THIRD-PERSON"))
+        assertTrue(retellSys.contains("NEVER output direct character dialogue"))
+        assertFalse(retellSys.contains("use short direct speech only"))
 
         val translatePrompt = service.buildPartPrompt(
             segments = segs,
@@ -123,5 +127,67 @@ class StudioUpgradesTest {
         assertTrue(yt.startsWith("https://www.youtube.com/results?search_query="))
         assertTrue(yt.contains("system+donghua+2025"))
         assertTrue(bili.startsWith("https://www.bilibili.tv/en/search-result?q="))
+    }
+
+    @Test
+    fun ffmpegExtractAudioArgsUseFastCompactFlags() {
+        val m4aArgs = FfmpegNativeTools.buildExtractAudioArgs("/tmp/in.mp4", "/tmp/out.m4a", useAacM4a = true).toList()
+        val m4aInputIdx = m4aArgs.indexOf("-i")
+        assertTrue(m4aInputIdx >= 0)
+        assertTrue("Output flag -vn must follow -i", m4aArgs.indexOf("-vn") > m4aInputIdx)
+        assertTrue("Output flag -sn must follow -i", m4aArgs.indexOf("-sn") > m4aInputIdx)
+        assertTrue("Output flag -dn must follow -i", m4aArgs.indexOf("-dn") > m4aInputIdx)
+        assertTrue(m4aArgs.contains("-threads") && m4aArgs[m4aArgs.indexOf("-threads") + 1] == "0")
+        assertEquals("1", m4aArgs[m4aArgs.indexOf("-ac") + 1])
+        assertEquals("16000", m4aArgs[m4aArgs.indexOf("-ar") + 1])
+        assertEquals("aac", m4aArgs[m4aArgs.indexOf("-c:a") + 1])
+        assertEquals("mp4", m4aArgs[m4aArgs.indexOf("-f") + 1])
+
+        val wavArgs = FfmpegNativeTools.buildExtractAudioArgs("/tmp/in.mp4", "/tmp/out.wav", useAacM4a = false).toList()
+        val wavInputIdx = wavArgs.indexOf("-i")
+        assertTrue(wavInputIdx >= 0)
+        assertTrue("Output flag -vn must follow -i", wavArgs.indexOf("-vn") > wavInputIdx)
+        assertEquals("1", wavArgs[wavArgs.indexOf("-ac") + 1])
+        assertEquals("16000", wavArgs[wavArgs.indexOf("-ar") + 1])
+        assertEquals("pcm_s16le", wavArgs[wavArgs.indexOf("-c:a") + 1])
+        assertEquals("wav", wavArgs[wavArgs.indexOf("-f") + 1])
+    }
+
+    @Test
+    fun textOverlayBackdropPersistsInConfigJson() {
+        val item = com.example.media.TextOverlayItem(
+            id = "txt_1",
+            text = "အလင်း ကာမြေ",
+            colorArgb = 0xFFFF2D2DL,
+            opacity = 0.9f,
+            showBackdrop = true,
+            backdropOpacity = 0.85f,
+        )
+        val cfg = RenderStudioConfig(textOverlays = listOf(item))
+        val restored = RenderStudioConfig.fromJson(cfg.toJson())
+        assertEquals(1, restored.textOverlays.size)
+        val r = restored.textOverlays.first()
+        assertEquals(0xFFFF2D2DL, r.colorArgb)
+        assertTrue(r.showBackdrop)
+        assertEquals(0.85f, r.backdropOpacity, 0.001f)
+    }
+
+    @Test
+    fun storyPickerExtractsUrlAndTitleFromBilibiliShareText() {
+        val share = "[Everyone survives in wooden cabins, winter is coming, he upgrades his shelter step by step through planting, trading, and alliances, the rating system begins, and he must survive the extreme cold and beast tides.-bilibili] https://b23.tv/Dp9mxJb"
+        val (url, title) = StoryPickerService.parseShareInput(share)
+        assertEquals("https://b23.tv/Dp9mxJb", url)
+        assertTrue(title.startsWith("Everyone survives in wooden cabins"))
+        assertFalse(title.endsWith("-bilibili"))
+
+        val (plainUrl, plainTitle) = StoryPickerService.parseShareInput("https://b23.tv/Dp9mxJb")
+        assertEquals("https://b23.tv/Dp9mxJb", plainUrl)
+        assertEquals("", plainTitle)
+    }
+
+    @Test
+    fun backgroundServiceUsesDownloadingVideoTitle() {
+        assertEquals("Downloading Video", RecapBackgroundService.resolveNotificationTitle("video_dl_test_123"))
+        assertEquals(42, RecapBackgroundService.extractPercent("My Video • 42% • 1.2 MB/s"))
     }
 }

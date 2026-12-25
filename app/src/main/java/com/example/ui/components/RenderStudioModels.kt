@@ -35,10 +35,13 @@ val STUDIO_COLOR_SWATCHES: List<Long> = listOf(
     0xFFFFFFFFL, // White
     0xFFFFD54FL, // Warm Yellow
     0xFFFF7043L, // Ember Coral
+    0xFFFF2D2DL, // Vivid Red
     0xFF4FC3F7L, // Sky Cyan
+    0xFF2979FFL, // Vivid Blue
     0xFF81C784L, // Mint Green
     0xFFCE93D8L, // Soft Purple
     0xFFFF8A80L, // Rose Red
+    0xFF000000L, // Black
     0xFF212121L, // Charcoal
 )
 

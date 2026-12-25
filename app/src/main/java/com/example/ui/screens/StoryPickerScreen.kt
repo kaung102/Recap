@@ -228,7 +228,7 @@ fun StoryPickerScreen(
                                 value = uiState.urlInput,
                                 onValueChange = onUpdateUrlInput,
                                 placeholder = {
-                                    Text(tr("https://... Link ကူးထည့်ပါ", "Paste https://... video link"), color = TextMuted)
+                                    Text(tr("Link (သို့) Bilibili Share စာသား ကူးထည့်ပါ", "Paste video link or share text"), color = TextMuted)
                                 },
                                 singleLine = true,
                                 trailingIcon = {

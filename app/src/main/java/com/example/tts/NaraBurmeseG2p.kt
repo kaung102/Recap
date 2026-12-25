@@ -29,8 +29,12 @@ class NaraBurmeseG2p(
         private val CONS_OR_INDEP_REGEX = Regex("[$CONS$INDEP]")
         private val LATIN_RUN_REGEX = Regex("[A-Za-z][A-Za-z']*")
         private val SYLLABLE_PARSE_REGEX = Regex(
-            "^([$CONS])([ျြွှ]*)([ါာိီုူေဲ]*)(?:([$CONS])်)?(ံ?)(့?)(း?)(့?)$"
+            "^([$CONS])([ျြွှ]*)([ါာိီုူေဲ]*)(့?)(?:([$CONS])်)?(ံ?)(့?)(း?)(့?)$"
         )
+        private val SILENT_CODA_REGEX = Regex("^[$CONS][ျြွှ]?်$")
+        private val MEDIAL_AFTER_E_REGEX = Regex("ေ([ျြွှ]+)")
+        private val PRE_VOWEL_DOT_REGEX = Regex("့([ါာိီုူေဲ]+)")
+        private val DUP_MARK_REGEX = Regex("([ါာိီုူေဲံ့း်])\\1+")
         private val ENGLISH_TOKEN_REGEX = Regex("[A-Za-zæðθŋʒɐ-ʯᵻˈˌː]")
         private val WORD_START_REGEX = Regex("^[^\\W\\d]")
         private val DIGIT_CHECK_REGEX = Regex("[0-9၀-၉]")
@@ -95,9 +99,9 @@ class NaraBurmeseG2p(
             "ို" to ("o" to "˧"),
         )
 
-        private const val F_K = "ကဂ"
-        private const val F_S = "စဇ"
-        private const val F_T = "တဒပဗဋဍသ"
+        private const val F_K = "ကဂခဃ"
+        private const val F_S = "စဇဆဈ"
+        private const val F_T = "တဒပဗဋဍသထဓဖဘဌဎ"
         private const val F_N = "နမဏ"
         private const val F_NG = "င"
         private const val F_NY = "ဉ"
@@ -110,26 +114,54 @@ class NaraBurmeseG2p(
             ("ု" to "F_T") to "oʊʔ",
             ("ွ" to "F_T") to "ʊʔ",
             ("ို" to "F_K") to "aɪʔ",
+            ("ို" to "F_S") to "aɪʔ",
+            ("ို" to "F_T") to "aɪʔ",
             ("ော" to "F_K") to "aʊʔ",
+            ("ော" to "F_N") to "oʊɴ",
             ("ွ" to "F_S") to "ɪʔ",
             ("ိ" to "F_S") to "ɪʔ",
             ("ု" to "F_S") to "ʊʔ",
             ("" to "F_NG") to "ɪɴ",
             ("" to "F_NY") to "ɪɴ",
             ("" to "F_N") to "aɴ",
+            ("ာ" to "F_K") to "aʔ",
+            ("ာ" to "F_S") to "aʔ",
             ("ာ" to "F_T") to "aʔ",
             ("ာ" to "F_N") to "aɴ",
-            ("ေ" to "F_T") to "ɪʔ",
-            ("ု" to "F_K") to "oʊʔ",
+            ("ာ" to "F_NG") to "aɴ",
             ("ာ" to "F_NY") to "ɪɴ",
+            ("ေ" to "F_K") to "eɪʔ",
+            ("ေ" to "F_S") to "eɪʔ",
+            ("ေ" to "F_T") to "ɪʔ",
+            ("ေ" to "F_N") to "eɪɴ",
+            ("ေ" to "F_NG") to "eɪɴ",
+            ("ေ" to "F_NY") to "eɪɴ",
+            ("ဲ" to "F_K") to "ɛʔ",
+            ("ဲ" to "F_S") to "ɛʔ",
+            ("ဲ" to "F_T") to "ɛʔ",
+            ("ု" to "F_K") to "oʊʔ",
+            ("ု" to "F_NG") to "oʊɴ",
+            ("ု" to "F_NY") to "oʊɴ",
+            ("ူ" to "F_K") to "ʊʔ",
+            ("ူ" to "F_S") to "ʊʔ",
+            ("ူ" to "F_T") to "ʊʔ",
+            ("ူ" to "F_N") to "ʊɴ",
+            ("ူ" to "F_NG") to "ʊɴ",
+            ("ူ" to "F_NY") to "ʊɴ",
             ("ိ" to "F_K") to "eɪʔ",
             ("ိ" to "F_NG") to "eɪɴ",
+            ("ိ" to "F_NY") to "eɪɴ",
+            ("ီ" to "F_N") to "ɪɴ",
+            ("ီ" to "F_NG") to "ɪɴ",
+            ("ီ" to "F_NY") to "ɪɴ",
             ("ို" to "F_N") to "aɪɴ",
             ("ိ" to "F_N") to "eɪɴ",
             ("ု" to "F_N") to "oʊɴ",
             ("ွ" to "F_N") to "ʊɴ",
             ("ို" to "F_NG") to "aɪɴ",
+            ("ို" to "F_NY") to "aɪɴ",
             ("ော" to "F_NG") to "aʊɴ",
+            ("ော" to "F_NY") to "aʊɴ",
         )
 
         private val PUNCT_MAP = mapOf(
@@ -181,6 +213,10 @@ class NaraBurmeseG2p(
             "oʊʔ" to listOf("O", "ʔ"),
             "aɪʔ" to listOf("I", "ʔ"),
             "aʊʔ" to listOf("W", "ʔ"),
+            "eɪ" to listOf("A"),
+            "oʊ" to listOf("O"),
+            "aɪ" to listOf("I"),
+            "aʊ" to listOf("W"),
             "a" to listOf("a"),
             "i" to listOf("i"),
             "u" to listOf("u"),
@@ -286,7 +322,13 @@ class NaraBurmeseG2p(
                 var rem = clause
                 while (rem.length > limit) {
                     var cut = rem.lastIndexOf(' ', limit)
-                    if (cut <= 0) cut = limit
+                    if (cut <= 0) {
+                        cut = limit
+                        while (cut > 1 && isMyanmarContinuationChar(rem[cut])) {
+                            cut--
+                        }
+                        if (cut <= 1) cut = limit
+                    }
                     units.add(rem.substring(0, cut).trim())
                     rem = rem.substring(cut).trim()
                 }
@@ -425,9 +467,22 @@ class NaraBurmeseG2p(
         return sb.toString()
     }
 
+    private fun isMyanmarContinuationChar(c: Char): Boolean =
+        c in '\u102B'..'\u103E' || c == AW_PLACEHOLDER
+
     private fun normalize(raw: String): String {
-        var text = raw.replace("\u200B", "").replace("\uFEFF", "")
+        var text = raw
+            .replace("\u200B", "")
+            .replace("\u200C", "")
+            .replace("\u200D", "")
+            .replace("\u00AD", "")
+            .replace("\uFEFF", "")
+        // Fix common Myanmar keyboard/OCR confusions before INDEP_TO_A replaces ဥ -> အု
+        text = text.replace("ဥာ", "ဉာ").replace("ဦ", "ဦ").replace("ဥ်", "ဉ်")
         text = text.replace("့်", "့်")
+        text = MEDIAL_AFTER_E_REGEX.replace(text) { "${it.groupValues[1]}ေ" }
+        text = PRE_VOWEL_DOT_REGEX.replace(text) { "${it.groupValues[1]}့" }
+        text = DUP_MARK_REGEX.replace(text) { it.groupValues[1] }
         text = text.replace("သြော်", "ဪ")
         text = text.replace("သြ", "ဩ")
         for ((a, b) in INDEP_TO_A) {
@@ -531,7 +586,13 @@ class NaraBurmeseG2p(
         fun closeRun() {
             if (runSyl.isEmpty()) return
             val parses = ArrayList<String?>(runSyl.size)
-            for (s in runSyl) {
+            for (idx in runSyl.indices) {
+                val s = runSyl[idx]
+                // Skip trailing killed coda consonant from double-coda loanwords (e.g. နိုက်+စ်, ပေ့+ချ်, ဆိုက်+ဒ်)
+                if (idx > 0 && SILENT_CODA_REGEX.matches(s)) {
+                    parses.add(null)
+                    continue
+                }
                 val parsed = when {
                     s == AW_PLACEHOLDER.toString() -> "ʔ-ɔ-˧"
                     s.contains(AW_PLACEHOLDER) -> {
@@ -575,7 +636,8 @@ class NaraBurmeseG2p(
             when {
                 CONS_OR_INDEP_REGEX.matches(chStr) -> {
                     val isFinal = i + 1 < n && text[i + 1] == ASAT
-                    if (cur.isNotEmpty() && !isFinal) {
+                    val curAlreadyClosed = cur.contains(ASAT)
+                    if (cur.isNotEmpty() && (!isFinal || curAlreadyClosed)) {
                         out.add(cur.toString())
                         cur.clear()
                     }
@@ -622,12 +684,13 @@ class NaraBurmeseG2p(
         val base = m.groupValues[1]
         val meds = m.groupValues[2]
         val vowsRaw = m.groupValues[3]
-        val fin = m.groupValues[4]
-        val anusvara = m.groupValues[5]
-        val dot1 = m.groupValues[6]
-        val visarga = m.groupValues[7]
-        val dot2 = m.groupValues[8]
-        val hasDot = dot1.isNotEmpty() || dot2.isNotEmpty()
+        val preDot = m.groupValues[4]
+        val fin = m.groupValues[5]
+        val anusvara = m.groupValues[6]
+        val dot1 = m.groupValues[7]
+        val visarga = m.groupValues[8]
+        val dot2 = m.groupValues[9]
+        val hasDot = preDot.isNotEmpty() || dot1.isNotEmpty() || dot2.isNotEmpty()
 
         var onset = ONSET[base] ?: return null
         var medial = ""
@@ -658,11 +721,18 @@ class NaraBurmeseG2p(
         if (fin.isNotEmpty() || anusvara.isNotEmpty()) {
             val fc = if (anusvara.isNotEmpty()) "F_N" else finalClass(fin)
             when {
+                // Loanwords written with aukmyit (့) before a killed final consonant
+                // (e.g. ဘော့စ်, ဟော့တ်, ရှော့ပ်, လော့ခ်, ဆော့ဖ်, ပို့စ်, ဖေ့စ်, ကေ့စ်, မာ့ခ်, ကာ့ဒ်)
+                preDot.isNotEmpty() && fin.isNotEmpty() && vkey.isNotEmpty() -> {
+                    val vt = OPEN_VOWELS[vkey] ?: return null
+                    rhyme = vt.first
+                    tone = "ˀ"
+                }
                 fin == "ယ" -> {
                     rhyme = if (vkey == "ို") "o" else "ɛ"
                     tone = "˧"
                 }
-                fin == "လ" || fin == "ဟ" -> {
+                fin == "လ" || fin == "ဟ" || fin == "ရ" || fin == "ဝ" -> {
                     val vt = OPEN_VOWELS[vkey] ?: return null
                     rhyme = vt.first
                     tone = "˧"
@@ -678,18 +748,30 @@ class NaraBurmeseG2p(
                     } else {
                         vkey
                     }
-                    var closedRhyme = RHYME_CLOSED[wkey to fc] ?: return null
-                    if (base == "ဝ" && vkey.isEmpty()) {
-                        closedRhyme = when (closedRhyme) {
-                            "aʔ" -> "ʊʔ"
-                            "aɴ" -> "ʊɴ"
-                            else -> closedRhyme
+                    val mapped = RHYME_CLOSED[wkey to fc]
+                    if (mapped != null) {
+                        var closedRhyme = mapped
+                        if (base == "ဝ" && vkey.isEmpty()) {
+                            closedRhyme = when (closedRhyme) {
+                                "aʔ" -> "ʊʔ"
+                                "aɴ" -> "ʊɴ"
+                                else -> closedRhyme
+                            }
                         }
+                        rhyme = closedRhyme
+                        tone = if (rhyme.endsWith("ʔ")) null else "˧"
+                    } else {
+                        // Safe open-vowel fallback so rare loanword vowel+final combinations are never silently skipped
+                        val vt = OPEN_VOWELS[vkey] ?: return null
+                        rhyme = vt.first
+                        tone = if (hasDot || fc == "F_K" || fc == "F_S" || fc == "F_T") "ˀ" else "˧"
                     }
-                    rhyme = closedRhyme
-                    tone = if (rhyme.endsWith("ʔ")) null else "˧"
                 }
-                else -> return null
+                else -> {
+                    val vt = OPEN_VOWELS[vkey] ?: return null
+                    rhyme = vt.first
+                    tone = if (hasDot) "ˀ" else "˧"
+                }
             }
         } else {
             val vt = OPEN_VOWELS[vkey] ?: return null

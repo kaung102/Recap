@@ -186,7 +186,7 @@ fun BilibiliDownloaderScreen(
                                 contentDescription = "Accounts and download engine settings",
                                 tint = TextPrimary,
                             )
-                            if (telegramReady || serverUrl.isNotBlank()) {
+                            if (telegramReady) {
                                 Box(
                                     modifier = Modifier
                                         .size(9.dp)
@@ -376,7 +376,7 @@ fun BilibiliDownloaderScreen(
                                             .testTag("telegram_status_pill"),
                                     ) {
                                         Text(
-                                            text = if (telegramReady) "Private t.me/c ready" else "Sign in for t.me/c/...",
+                                            text = if (telegramReady) "Telegram ready (t.me/c & >20MB)" else "Sign in (t.me/c & >20MB)",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (telegramReady) SuccessGreen else TextSecondary,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

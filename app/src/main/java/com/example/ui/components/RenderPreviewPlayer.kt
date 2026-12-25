@@ -60,11 +60,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -761,13 +763,33 @@ fun RenderPreviewPlayer(
                                         }
                                     } else Modifier
                                 )
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                .then(
+                                    if (t.showBackdrop) {
+                                        Modifier.background(
+                                            color = Color.Black.copy(alpha = (t.backdropOpacity * t.opacity).coerceIn(0f, 1f)),
+                                            shape = RoundedCornerShape(6.dp),
+                                        )
+                                    } else Modifier
+                                )
+                                .padding(
+                                    horizontal = if (t.showBackdrop) 8.dp else 4.dp,
+                                    vertical = if (t.showBackdrop) 4.dp else 2.dp,
+                                ),
                         ) {
                             Text(
                                 text = t.text,
                                 fontSize = textSp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(t.colorArgb).copy(alpha = t.opacity.coerceIn(0f, 1f)),
+                                style = if (!t.showBackdrop) {
+                                    TextStyle(
+                                        shadow = Shadow(
+                                            color = Color.Black.copy(alpha = 0.85f * t.opacity.coerceIn(0f, 1f)),
+                                            offset = Offset(0f, 1.5f),
+                                            blurRadius = 4f,
+                                        ),
+                                    )
+                                } else TextStyle.Default,
                             )
                         }
                     }

@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
 enum class HookMode(val id: String) {
     TEASER("teaser"),
     STORY_SHORT("story_short"),
+    COLD_OPEN("cold_open"),
 }
 
 data class HookClipPlan(
@@ -37,11 +38,30 @@ data class HookPlanResult(
 )
 
 /**
- * Uses Gemini to analyze subtitles/segments from a finished recap video and assemble an
- * exciting, non-spoiler teaser trailer (~1 to 10 min, default 5 min) ordered with the
- * strongest cliffhanger hook first.
+ * Uses Gemini to analyze subtitles/segments from a finished recap video and assemble either:
+ * - A cold-open dramatic hook clip (~5–15s) placed before the full video (0:00 → end),
+ * - A natural chronological short recap (STORY_SHORT), or
+ * - A non-spoiler teaser trailer (TEASER).
  */
 class HookPlannerService {
+
+    companion object {
+        /**
+         * Builds the export clip sequence for Cold-Open Hook mode:
+         * 1) The selected dramatic hook clip [hookStartMs..hookEndMs]
+         * 2) The full original video starting back at 0:00 [0L..fullDurationMs]
+         */
+        fun buildColdOpenExportRanges(
+            hookStartMs: Long,
+            hookEndMs: Long,
+            fullDurationMs: Long,
+        ): List<Pair<Long, Long>> {
+            val safeFull = fullDurationMs.coerceAtLeast(2_000L)
+            val safeHookStart = hookStartMs.coerceIn(0L, (safeFull - 1_000L).coerceAtLeast(0L))
+            val safeHookEnd = hookEndMs.coerceIn(safeHookStart + 1_000L, safeFull)
+            return listOf(safeHookStart to safeHookEnd, 0L to safeFull)
+        }
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -62,6 +82,7 @@ class HookPlannerService {
         totalDurationMs: Long,
         targetMinutes: Int,
         hookMode: HookMode = HookMode.TEASER,
+        coldOpenHookSeconds: Int = 8,
         onStatus: (String) -> Unit = {},
     ): HookPlanResult = planHooks(
         apiKeys = GeminiKeyPool.parseKeys(apiKey),
@@ -69,6 +90,7 @@ class HookPlannerService {
         totalDurationMs = totalDurationMs,
         targetMinutes = targetMinutes,
         hookMode = hookMode,
+        coldOpenHookSeconds = coldOpenHookSeconds,
         onStatus = onStatus,
     )
 
@@ -78,27 +100,39 @@ class HookPlannerService {
         totalDurationMs: Long,
         targetMinutes: Int,
         hookMode: HookMode = HookMode.TEASER,
+        coldOpenHookSeconds: Int = 8,
         onStatus: (String) -> Unit = {},
     ): HookPlanResult = withContext(Dispatchers.IO) {
         val safeTotalMs = totalDurationMs.coerceAtLeast(15_000L)
+        val safeHookSec = coldOpenHookSeconds.coerceIn(3, 20)
+        val safeHookMs = (safeHookSec * 1000L).coerceAtMost((safeTotalMs / 2L).coerceAtLeast(3_000L))
         val targetMs = (targetMinutes.coerceIn(1, 10) * 60_000L).coerceAtMost(safeTotalMs)
 
-        // If no SRT/segments or no Gemini key, generate a clean evenly-spaced preview plan
+        // If no SRT/segments or no Gemini key, generate a clean fallback plan
         val candidateKeys = GeminiKeyPool.orderedCandidates(apiKeys)
         if (candidateKeys.isEmpty() || cues.isEmpty()) {
             val reason = when {
+                cues.isEmpty() && hookMode == HookMode.COLD_OPEN ->
+                    "စာတန်းမရှိသေးသောကြောင့် ဗီဒီယိုအလယ်ပိုင်းမှ အဖွင့် Hook ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။"
+                hookMode == HookMode.COLD_OPEN ->
+                    "Gemini Key မရှိသေးသောကြောင့် အဖွင့် Hook ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။"
                 cues.isEmpty() -> "No subtitles provided — created evenly spaced highlight clips."
                 else -> "No Gemini API key set — created evenly spaced highlight clips."
             }
+            val fallbackClips = if (hookMode == HookMode.COLD_OPEN) {
+                buildColdOpenFallbackClips(safeTotalMs, safeHookMs, cues)
+            } else {
+                buildFallbackClips(safeTotalMs, targetMs, cues)
+            }
             return@withContext HookPlanResult(
-                clips = buildFallbackClips(safeTotalMs, targetMs, cues),
+                clips = fallbackClips,
                 usedFallback = true,
                 modelUsed = "Auto Highlight Split",
                 summaryNote = reason,
             )
         }
 
-        val prompt = buildHookPrompt(cues, safeTotalMs, targetMinutes, hookMode)
+        val prompt = buildHookPrompt(cues, safeTotalMs, targetMinutes, hookMode, safeHookSec)
         var lastError: Throwable? = null
         val mediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -159,11 +193,21 @@ class HookPlannerService {
                         val parsed = parseHookClipsJson(text, safeTotalMs)
                         if (parsed.isNotEmpty()) {
                             GeminiKeyPool.markSuccess(cleanKey)
+                            val finalClips = if (hookMode == HookMode.COLD_OPEN) {
+                                normalizeColdOpenClips(parsed, safeTotalMs, safeHookMs)
+                            } else {
+                                parsed
+                            }
+                            val note = if (hookMode == HookMode.COLD_OPEN) {
+                                "AI ရွေးပေးတဲ့ ဒရာမာအဆန်ဆုံး အဖွင့် Hook ${finalClips.size} ခု — #1 ကို အလိုအလျောက် ရွေးထားပါတယ်"
+                            } else {
+                                "AI selected ${finalClips.size} high-tension hook moments."
+                            }
                             return@withContext HookPlanResult(
-                                clips = parsed,
+                                clips = finalClips,
                                 usedFallback = false,
                                 modelUsed = modelId,
-                                summaryNote = "AI selected ${parsed.size} high-tension hook moments.",
+                                summaryNote = note,
                             )
                         }
                         lastError = IllegalStateException("Model $modelId returned empty hook list.")
@@ -176,11 +220,20 @@ class HookPlannerService {
         }
 
         // Graceful fallback if all Gemini models fail temporarily
+        val fallbackClips = if (hookMode == HookMode.COLD_OPEN) {
+            buildColdOpenFallbackClips(safeTotalMs, safeHookMs, cues)
+        } else {
+            buildFallbackClips(safeTotalMs, targetMs, cues)
+        }
         HookPlanResult(
-            clips = buildFallbackClips(safeTotalMs, targetMs, cues),
+            clips = fallbackClips,
             usedFallback = true,
             modelUsed = "Fallback Highlights",
-            summaryNote = "Gemini unavailable (${lastError?.message?.take(60) ?: "network"}) — generated draft clips you can adjust.",
+            summaryNote = if (hookMode == HookMode.COLD_OPEN) {
+                "Gemini ချိတ်မရသဖြင့် (${lastError?.message?.take(60) ?: "network"}) အဖွင့် Hook ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။"
+            } else {
+                "Gemini unavailable (${lastError?.message?.take(60) ?: "network"}) — generated draft clips you can adjust."
+            },
         )
     }
 
@@ -189,11 +242,12 @@ class HookPlannerService {
         totalDurationMs: Long,
         targetMinutes: Int,
         hookMode: HookMode = HookMode.TEASER,
+        coldOpenHookSeconds: Int = 8,
     ): String {
         val totalSec = totalDurationMs / 1000L
         val targetSec = (targetMinutes.coerceIn(1, 10) * 60L).coerceAtMost(totalSec)
 
-        // Downsample cues if a very long recap has > 280 lines so prompt stays fast and cheap
+        // Downsample cues if a very long recap has > 240 lines so prompt stays fast and cheap
         val maxLines = 240
         val sampled = if (cues.size <= maxLines) {
             cues
@@ -207,6 +261,44 @@ class HookPlannerService {
             val eSec = (c.endUs / 1_000_000L).coerceAtLeast(sSec + 1L)
             val clean = c.text.replace('\n', ' ').replace('\u001E', ' ').trim().take(120)
             "[${formatMmSs(sSec)}-${formatMmSs(eSec)} | ${sSec}s-${eSec}s] $clean"
+        }
+
+        if (hookMode == HookMode.COLD_OPEN) {
+            val hookSec = coldOpenHookSeconds.coerceIn(3, 20)
+            val minHookSec = (hookSec - 2).coerceAtLeast(3)
+            val maxHookSec = (hookSec + 3).coerceAtMost(20)
+            val earliestSec = if (totalSec >= 60L) (totalSec * 0.05).toLong().coerceAtLeast(10L) else 0L
+            val latestEndSec = if (totalSec >= 60L) (totalSec * 0.90).toLong().coerceAtLeast(earliestSec + hookSec) else totalSec
+            return """
+You are a viral movie-recap & drama editor selecting a COLD-OPEN HOOK clip.
+After this short opening hook plays for a few seconds at the very start of the video, the viewer will jump BACK TO 0:00 and watch the FULL original video normally.
+
+Your job: scan the timestamped transcript below (total video length: ${totalSec}s) and find the MOST DRAMATIC, SHOCKING, HEART-POUNDING, EMOTIONALLY INTENSE scene — for example a slap, screaming confrontation, sudden betrayal, deadly attack, shocking accusation, crying breakdown, or jaw-dropping reveal — that makes viewers immediately freeze and keep watching to find out HOW this happened!
+
+RULES:
+1. Return 3 to 4 ranked candidate clips, with index 0 as the ABSOLUTE #1 strongest cold-open hook.
+2. Each clip MUST be short and punchy: roughly ${hookSec} seconds long (strictly between ${minHookSec}s and ${maxHookSec}s).
+3. AVOID the opening (${0}s–${earliestSec}s) so the hook does not repeat the very start of the video.
+4. AVOID the final ending/credits/victory resolution (keep endSec <= ${latestEndSec}s) so you create curiosity instead of spoiling the finale.
+5. Start and end cleanly on complete lines/actions (do not cut in the middle of a sentence).
+6. Keep startSec and endSec strictly within [${earliestSec}, $latestEndSec].
+7. Write `label` and `reason` in short, vivid SPOKEN Burmese (မြန်မာလို).
+
+OUTPUT ONLY VALID JSON matching this exact schema:
+{
+  "clips": [
+    {
+      "startSec": 252,
+      "endSec": 260,
+      "label": "အမေက မင်းသမီးကို ပါးရိုက်လိုက်တဲ့ အခန်း",
+      "reason": "စိတ်လှုပ်ရှားမှုအပြင်းထန်ဆုံးဖြစ်ပြီး ဘာလို့ဖြစ်ရတာလဲလို့ သိချင်အောင် ဆွဲဆောင်မယ့် အဖွင့် Hook"
+    }
+  ]
+}
+
+TRANSCRIPT:
+$transcriptBlock
+            """.trimIndent()
         }
 
         if (hookMode == HookMode.STORY_SHORT) {
@@ -310,6 +402,68 @@ $transcriptBlock
             }
             out
         }.getOrDefault(emptyList())
+    }
+
+    internal fun normalizeColdOpenClips(
+        clips: List<HookClipPlan>,
+        totalDurationMs: Long,
+        targetHookMs: Long,
+    ): List<HookClipPlan> {
+        val maxDurMs = (targetHookMs + 5_000L).coerceAtMost(20_000L)
+        return clips.take(4).mapIndexed { idx, clip ->
+            val safeStart = clip.startMs.coerceIn(0L, (totalDurationMs - 3_000L).coerceAtLeast(0L))
+            val rawEnd = clip.endMs.coerceAtLeast(safeStart + 3_000L)
+            val safeEnd = rawEnd.coerceAtMost((safeStart + maxDurMs).coerceAtMost(totalDurationMs))
+            clip.copy(
+                startMs = safeStart,
+                endMs = safeEnd,
+                enabled = (idx == 0),
+            )
+        }
+    }
+
+    internal fun buildColdOpenFallbackClips(
+        totalDurationMs: Long,
+        hookDurationMs: Long,
+        cues: List<SubtitleCue>,
+    ): List<HookClipPlan> {
+        val safeTotal = totalDurationMs.coerceAtLeast(6_000L)
+        val safeHookMs = hookDurationMs.coerceIn(3_000L, (safeTotal / 2L).coerceAtLeast(3_000L))
+        // Skip opening 5% (0:00) and final 10% ending when video is long enough
+        val minStart = if (safeTotal >= 60_000L) (safeTotal * 0.05).toLong() else 0L
+        val maxEnd = if (safeTotal >= 60_000L) (safeTotal * 0.90).toLong() else safeTotal
+        val maxStart = (maxEnd - safeHookMs).coerceAtLeast(minStart)
+        val fractions = listOf(0.26, 0.50, 0.72)
+        val titles = listOf(
+            "အဖွင့် Hook ရွေးချယ်စရာ #1 (အကြံပြု)",
+            "အဖွင့် Hook ရွေးချယ်စရာ #2",
+            "အဖွင့် Hook ရွေးချယ်စရာ #3",
+        )
+        val reasons = listOf(
+            "ဇာတ်ရှိန်တက်စပြုတဲ့ အခန်း — Hook ပြီးရင် 0:00 ကနေ ပြန်ဆက်ပြမည်",
+            "ဗီဒီယိုအလယ်ပိုင်း ဒရာမာအလှည့်အပြောင်း အခန်း",
+            "အဆုံးမရောက်ခင် စိတ်လှုပ်ရှားစရာ အခန်း",
+        )
+        return fractions.mapIndexed { idx, frac ->
+            val rawStart = (safeTotal * frac).toLong()
+            val startMs = rawStart.coerceIn(minStart, maxStart)
+            val endMs = (startMs + safeHookMs).coerceAtMost(safeTotal)
+            val cueHint = cues.firstOrNull { (it.startUs / 1000L) in startMs..endMs }
+                ?.text
+                ?.replace('\n', ' ')
+                ?.replace('\u001E', ' ')
+                ?.trim()
+                ?.take(48)
+                .orEmpty()
+            HookClipPlan(
+                id = "cold_fb_${idx}_$startMs",
+                startMs = startMs,
+                endMs = endMs,
+                label = if (cueHint.isNotBlank()) cueHint else titles[idx],
+                reason = reasons[idx],
+                enabled = (idx == 0),
+            )
+        }
     }
 
     internal fun buildFallbackClips(

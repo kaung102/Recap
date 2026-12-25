@@ -229,6 +229,109 @@ object FfmpegNativeTools {
         }
     }
 
+    /** Builds fast native C FFmpeg arguments for extracting compact speech-ready audio. */
+    internal fun buildExtractAudioArgs(
+        inputPath: String,
+        outputPath: String,
+        useAacM4a: Boolean,
+    ): Array<String> = if (useAacM4a) {
+        arrayOf(
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel", "error",
+            "-threads", "0",
+            "-y",
+            "-i", inputPath,
+            "-vn", "-sn", "-dn",
+            "-ac", "1",
+            "-ar", "16000",
+            "-c:a", "aac",
+            "-b:a", "48k",
+            "-movflags", "+faststart",
+            "-f", "mp4",
+            outputPath,
+        )
+    } else {
+        arrayOf(
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel", "error",
+            "-threads", "0",
+            "-y",
+            "-i", inputPath,
+            "-vn", "-sn", "-dn",
+            "-ac", "1",
+            "-ar", "16000",
+            "-c:a", "pcm_s16le",
+            "-f", "wav",
+            outputPath,
+        )
+    }
+
+    /**
+     * Extracts speech-optimized 16 kHz mono audio using native C FFmpeg (`-vn -ac 1 -ar 16000`).
+     * Prefers compact 48 kbps AAC `.m4a` (5x smaller upload than WAV for 90m+ videos), and
+     * automatically falls back to `pcm_s16le` `.wav` if AAC fails.
+     * Supports instant cancellation via coroutine cancellation -> `FFmpegKit.cancel(sessionId)`.
+     */
+    suspend fun extractAudioForTranscription(
+        videoFile: File,
+        outputDir: File,
+        durationMs: Long,
+        onProgress: (Int) -> Unit,
+    ): File? {
+        outputDir.mkdirs()
+        val m4aOut = File(outputDir, "extracted_audio.m4a")
+        val wavOut = File(outputDir, "extracted_audio.wav")
+        val safeDurMs = durationMs.coerceAtLeast(1_000L)
+
+        // 1) Try ultra-compact AAC M4A (fast native C encode + tiny upload)
+        if (m4aOut.exists()) m4aOut.delete()
+        val aacResult = runCatching {
+            executeWithStats(
+                args = buildExtractAudioArgs(videoFile.absolutePath, m4aOut.absolutePath, useAacM4a = true),
+                totalDurationMs = safeDurMs,
+                onProgress = { frac, _ -> onProgress((frac * 100f).toInt().coerceIn(0, 99)) },
+            )
+        }.getOrElse { t ->
+            if (t is CancellationException) {
+                m4aOut.delete()
+                throw t
+            }
+            Log.w(TAG, "FFmpeg AAC audio extract failed: ${t.message}")
+            ExecResult(false, -1, 0L, t.message.orEmpty())
+        }
+        if (aacResult.success && m4aOut.exists() && m4aOut.length() > 1024L) {
+            if (wavOut.exists()) wavOut.delete()
+            onProgress(100)
+            return m4aOut
+        }
+        m4aOut.delete()
+
+        // 2) Fallback: native C PCM 16kHz Mono WAV (universally supported by all FFmpegKit builds)
+        if (wavOut.exists()) wavOut.delete()
+        val wavResult = runCatching {
+            executeWithStats(
+                args = buildExtractAudioArgs(videoFile.absolutePath, wavOut.absolutePath, useAacM4a = false),
+                totalDurationMs = safeDurMs,
+                onProgress = { frac, _ -> onProgress((frac * 100f).toInt().coerceIn(0, 99)) },
+            )
+        }.getOrElse { t ->
+            if (t is CancellationException) {
+                wavOut.delete()
+                throw t
+            }
+            Log.w(TAG, "FFmpeg WAV audio extract failed: ${t.message}")
+            ExecResult(false, -1, 0L, t.message.orEmpty())
+        }
+        if (wavResult.success && wavOut.exists() && wavOut.length() > 44L) {
+            onProgress(100)
+            return wavOut
+        }
+        wavOut.delete()
+        return null
+    }
+
     private data class ExecResult(
         val success: Boolean,
         val returnCode: Int,

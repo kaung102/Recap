@@ -54,7 +54,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -470,6 +472,7 @@ private fun OverlayToolPanel(
     var subTab by remember { mutableStateOf(0) } // 0=Photo, 1=Text
     var newTextDraft by remember { mutableStateOf("") }
     var newTextColor by remember { mutableStateOf(STUDIO_COLOR_SWATCHES.first()) }
+    var newTextBackdrop by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -626,6 +629,7 @@ private fun OverlayToolPanel(
                             id = "txt_${System.currentTimeMillis()}",
                             text = newTextDraft.trim(),
                             colorArgb = newTextColor,
+                            showBackdrop = newTextBackdrop,
                         )
                         onUpdateConfig(config.copy(textOverlays = config.textOverlays + item))
                         onSelectText(item.id)
@@ -637,10 +641,16 @@ private fun OverlayToolPanel(
                 }
             }
         }
+        val activeTxt = config.textOverlays.firstOrNull { it.id == selectedTextId } ?: config.textOverlays.firstOrNull()
         Spacer(Modifier.height(8.dp))
-        ColorSwatchRow(selectedArgb = newTextColor) { c ->
+        Text(
+            text = tr("စာတန်း အရောင်", "Text color"),
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary,
+        )
+        Spacer(Modifier.height(4.dp))
+        ColorSwatchRow(selectedArgb = activeTxt?.colorArgb ?: newTextColor) { c ->
             newTextColor = c
-            val activeTxt = config.textOverlays.firstOrNull { it.id == selectedTextId }
             if (activeTxt != null) {
                 onUpdateConfig(
                     config.copy(
@@ -651,7 +661,6 @@ private fun OverlayToolPanel(
                 )
             }
         }
-        val activeTxt = config.textOverlays.firstOrNull { it.id == selectedTextId } ?: config.textOverlays.firstOrNull()
         if (config.textOverlays.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Row(
@@ -661,21 +670,35 @@ private fun OverlayToolPanel(
             ) {
                 config.textOverlays.forEach { t ->
                     val active = t.id == activeTxt?.id
+                    val rawColor = Color(t.colorArgb)
+                    val isDarkText = rawColor.luminance() < 0.14f
+                    val chipBg = when {
+                        t.showBackdrop && !isDarkText -> Color.Black
+                        isDarkText -> Color(0xFFE5E7EB)
+                        active -> EmberSoft
+                        else -> ObsidianBg
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (active) EmberSoft else ObsidianBg,
-                        border = BorderStroke(1.dp, if (active) EmberRed else SubtleBorder),
+                        color = chipBg,
+                        border = BorderStroke(if (active) 2.dp else 1.dp, if (active) EmberRed else SubtleBorder),
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelectText(t.id) },
+                            .clickable {
+                                onSelectText(t.id)
+                                newTextColor = t.colorArgb
+                                newTextBackdrop = t.showBackdrop
+                            },
                     ) {
-                        Text(
-                            text = t.text,
-                            color = Color(t.colorArgb),
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = t.text,
+                                color = rawColor,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
                     }
                 }
                 if (activeTxt != null) {
@@ -690,8 +713,45 @@ private fun OverlayToolPanel(
                 }
             }
         }
+        Spacer(Modifier.height(6.dp))
+        SwitchSettingRow(
+            title = tr("စာတန်း နောက်ခံအမည်း", "Text black background"),
+            subtitle = if (activeTxt?.showBackdrop ?: newTextBackdrop) {
+                tr("ဖွင့်ထားသည် (စာသားပိုပေါ်လွင်မည်)", "On — crisp black box behind text")
+            } else {
+                tr("ပိတ်ထားသည်", "Off")
+            },
+            checked = activeTxt?.showBackdrop ?: newTextBackdrop,
+            onCheckedChange = { enabled ->
+                newTextBackdrop = enabled
+                if (activeTxt != null) {
+                    onUpdateConfig(
+                        config.copy(
+                            textOverlays = config.textOverlays.map {
+                                if (it.id == activeTxt.id) it.copy(showBackdrop = enabled) else it
+                            }
+                        )
+                    )
+                }
+            },
+        )
         if (activeTxt != null) {
-            Spacer(Modifier.height(6.dp))
+            if (activeTxt.showBackdrop) {
+                SliderLabeled(
+                    label = tr("နောက်ခံ အမှောင် (BG Opacity)", "BG OPACITY"),
+                    valueText = "${(activeTxt.backdropOpacity * 100).roundToInt()}%",
+                    value = activeTxt.backdropOpacity,
+                    range = 0.2f..1.0f,
+                ) { bgA ->
+                    onUpdateConfig(
+                        config.copy(
+                            textOverlays = config.textOverlays.map {
+                                if (it.id == activeTxt.id) it.copy(backdropOpacity = bgA) else it
+                            }
+                        )
+                    )
+                }
+            }
             SliderLabeled("SIZE", "${(activeTxt.sizeFraction * 100).roundToInt()}%", activeTxt.sizeFraction, 0.03f..0.18f) { s ->
                 onUpdateConfig(
                     config.copy(
@@ -1226,18 +1286,27 @@ private fun SwitchSettingRow(title: String, subtitle: String, checked: Boolean, 
 private fun ColorSwatchRow(selectedArgb: Long, onSelect: (Long) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         STUDIO_COLOR_SWATCHES.forEach { argb ->
             val selected = argb == selectedArgb
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(argb))
-                    .border(if (selected) 2.5.dp else 1.dp, if (selected) EmberRed else SubtleBorder, CircleShape)
                     .clickable { onSelect(argb) },
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color(argb))
+                        .border(if (selected) 2.5.dp else 1.dp, if (selected) EmberRed else SubtleBorder, CircleShape),
+                )
+            }
         }
     }
 }

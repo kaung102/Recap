@@ -312,6 +312,7 @@ data class HookMakerUiState(
     val sourceDurationMs: Long = 0L,
     val cues: List<SubtitleCue> = emptyList(),
     val targetMinutes: Int = 5,
+    val coldOpenHookSeconds: Int = 8,
     val clips: List<HookClipPlan> = emptyList(),
     val isAnalyzing: Boolean = false,
     val isExporting: Boolean = false,
@@ -408,6 +409,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     val hookState: StateFlow<HookMakerUiState> = _hookState.asStateFlow()
 
     private val transcriptionJobs = mutableMapOf<Long, Job>()
+    private val transcriptionCancelFlags = mutableMapOf<Long, java.util.concurrent.atomic.AtomicBoolean>()
+    private val transcriptionActiveCalls = mutableMapOf<Long, okhttp3.Call>()
     private val translationJobs = mutableMapOf<Long, Job>()
     private val voiceJobs = mutableMapOf<Long, Job>()
     private val renderJobs = mutableMapOf<Long, Job>()
@@ -735,6 +738,9 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+            transcriptionCancelFlags[projectId] = cancelFlag
+
             try {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
                 val apiKey = settingsRepo.getCurrentSettings().assemblyAiApiKey
@@ -754,15 +760,26 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val projectDir = File(project.videoPath).parentFile ?: appContext.filesDir
+                var lastExtractNotifyMs = 0L
                 val audioFile = AudioExtractor.extractAudio(
                     videoFile = File(project.videoPath),
                     outputDir = projectDir,
+                    durationMs = project.durationMs,
+                    isCancelled = cancelFlag,
                 ) { pct ->
-                    RecapBackgroundService.updateTask(appContext, taskKey, "Transcribing $shortName • Audio $pct%")
-                    updateTranscriptionState(projectId) {
-                        it.copy(statusMessage = "Extracting audio... $pct%")
+                    if (!cancelFlag.get()) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastExtractNotifyMs >= 450L || pct == 100) {
+                            lastExtractNotifyMs = now
+                            RecapBackgroundService.updateTask(appContext, taskKey, "Transcribing $shortName • Audio $pct%")
+                        }
+                        updateTranscriptionState(projectId) {
+                            it.copy(statusMessage = "Extracting audio... $pct%")
+                        }
                     }
                 }
+
+                if (cancelFlag.get()) throw CancellationException("Transcription cancelled.")
 
                 RecapBackgroundService.updateTask(appContext, taskKey, "Uploading audio: $shortName")
                 updateTranscriptionState(projectId) {
@@ -772,10 +789,29 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val uploadUrl = assemblyAiService.uploadAudio(apiKey, audioFile) { pct ->
-                    RecapBackgroundService.updateTask(appContext, taskKey, "Uploading $shortName • $pct%")
-                    updateTranscriptionState(projectId) {
-                        it.copy(statusMessage = "Uploading audio... $pct%")
+                var lastUploadNotifyMs = 0L
+                val uploadUrl = assemblyAiService.uploadAudio(
+                    apiKey = apiKey,
+                    audioFile = audioFile,
+                    isCancelled = cancelFlag,
+                    onActiveCall = { call ->
+                        if (call != null) {
+                            transcriptionActiveCalls[projectId] = call
+                            if (cancelFlag.get()) call.cancel()
+                        } else {
+                            transcriptionActiveCalls.remove(projectId)
+                        }
+                    },
+                ) { pct ->
+                    if (!cancelFlag.get()) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastUploadNotifyMs >= 450L || pct == 100) {
+                            lastUploadNotifyMs = now
+                            RecapBackgroundService.updateTask(appContext, taskKey, "Uploading $shortName • $pct%")
+                        }
+                        updateTranscriptionState(projectId) {
+                            it.copy(statusMessage = "Uploading audio... $pct%")
+                        }
                     }
                 }
 
@@ -792,6 +828,15 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     uploadUrl = uploadUrl,
                     sourceLanguage = project.sourceLanguage,
                     betterMode = project.betterMode,
+                    isCancelled = cancelFlag,
+                    onActiveCall = { call ->
+                        if (call != null) {
+                            transcriptionActiveCalls[projectId] = call
+                            if (cancelFlag.get()) call.cancel()
+                        } else {
+                            transcriptionActiveCalls.remove(projectId)
+                        }
+                    },
                 ) { statusMsg ->
                     RecapBackgroundService.updateTask(appContext, taskKey, "$shortName • $statusMsg")
                     updateTranscriptionState(projectId) { it.copy(statusMessage = statusMsg) }
@@ -855,15 +900,36 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 timerJob.cancel()
-                transcriptionJobs.remove(projectId)
-                RecapBackgroundService.finishTask(appContext, taskKey)
+                val wasRemoved = transcriptionCancelFlags.remove(projectId, cancelFlag)
+                if (wasRemoved) {
+                    transcriptionActiveCalls.remove(projectId)
+                    transcriptionJobs.remove(projectId)
+                    RecapBackgroundService.finishTask(appContext, taskKey)
+                }
             }
         }
         transcriptionJobs[projectId] = job
     }
 
     fun cancelTranscription(projectId: Long) {
+        transcriptionCancelFlags.remove(projectId)?.set(true)
+        transcriptionActiveCalls.remove(projectId)?.cancel()
         transcriptionJobs.remove(projectId)?.cancel()
+        RecapBackgroundService.finishTask(appContext, "transcribe_$projectId")
+        updateTranscriptionState(projectId) {
+            it.copy(
+                isRunning = false,
+                statusMessage = "ရပ်တန့်လိုက်ပါပြီ",
+                errorMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            dao.getProject(projectId)?.let { p ->
+                if (p.step2Status == StepStatus.IN_PROGRESS.name) {
+                    dao.updateProject(p.copy(step2Status = StepStatus.READY.name))
+                }
+            }
+        }
     }
 
     fun clearTranscriptionError(projectId: Long) {
@@ -2466,7 +2532,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
 
-                        val semaphore = Semaphore(3)
+                        val semaphore = Semaphore(5)
                         val completedCounter = AtomicInteger(alreadyDone)
                         val generatedCounter = AtomicInteger(0)
 
@@ -2577,7 +2643,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
 
-                        val semaphore = Semaphore(2)
+                        val geminiWorkers = currentSettings.geminiApiKeys.size.coerceIn(2, 4)
+                        val semaphore = Semaphore(geminiWorkers)
                         val completedCounter = AtomicInteger(alreadyDone)
                         val generatedCounter = AtomicInteger(0)
 
@@ -2757,6 +2824,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
                         var skipped = 0
                         var generated = 0
+                        var lastNotifyMs = 0L
                         segments.forEachIndexed { idx, seg ->
                             val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
                             if (textToSpeak.isNotBlank()) {
@@ -2771,11 +2839,15 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                     return@forEachIndexed
                                 }
-                                RecapBackgroundService.updateTask(
-                                    appContext,
-                                    taskKey,
-                                    "Voice Over $shortName • ${idx + 1}/${segments.size}",
-                                )
+                                val nowNotify = System.currentTimeMillis()
+                                if (nowNotify - lastNotifyMs >= 350L || idx == segments.lastIndex) {
+                                    lastNotifyMs = nowNotify
+                                    RecapBackgroundService.updateTask(
+                                        appContext,
+                                        taskKey,
+                                        "Voice Over $shortName • ${idx + 1}/${segments.size}",
+                                    )
+                                }
                                 val wavFile = File(voiceDir, "seg_${seg.id}_${project.selectedVoiceId}.wav")
                                 val durationMs = ttsMutex.withLock {
                                     ttsEngine.synthesizeToWav(
@@ -2854,6 +2926,17 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelVoiceGeneration(projectId: Long) {
         voiceJobs.remove(projectId)?.cancel()
+        RecapBackgroundService.finishTask(appContext, "voice_$projectId")
+        updateVoiceOverProjectState(projectId) {
+            it.copy(isGenerating = false, generationProgressText = "ရပ်တန့်လိုက်ပါပြီ")
+        }
+        viewModelScope.launch {
+            dao.getProject(projectId)?.let { p ->
+                if (p.step4Status == StepStatus.IN_PROGRESS.name) {
+                    dao.updateProject(p.copy(step4Status = StepStatus.READY.name))
+                }
+            }
+        }
     }
 
     fun togglePlayAudio(path: String) {
@@ -3360,6 +3443,17 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelRender(projectId: Long) {
         activeRenderers.remove(projectId)?.cancelRender()
         renderJobs.remove(projectId)?.cancel()
+        RecapBackgroundService.finishTask(appContext, "render_$projectId")
+        updateRenderState(projectId) {
+            it.copy(isRendering = false, infoMessage = "Render ရပ်တန့်လိုက်ပါပြီ")
+        }
+        viewModelScope.launch {
+            dao.getProject(projectId)?.let { p ->
+                if (p.step5Status == StepStatus.IN_PROGRESS.name) {
+                    dao.updateProject(p.copy(step5Status = StepStatus.READY.name))
+                }
+            }
+        }
     }
 
     fun saveRenderedVideoToGallery(project: ProjectEntity) {
@@ -3526,6 +3620,8 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         val partialFile = File(item.partialFilePath ?: File(appContext.cacheDir, "dl_part_${item.id}.mp4").absolutePath)
         activeDownloadJobs[item.id]?.cancel()
 
+        val taskKey = "video_dl_${item.id}"
+        val shortTitle = item.info.title.ifBlank { item.page.title }.take(32)
         val job = viewModelScope.launch {
             updateQueueItem(item.id) {
                 it.copy(
@@ -3535,6 +3631,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     canResume = false,
                 )
             }
+            RecapBackgroundService.updateTask(
+                appContext,
+                taskKey,
+                "$shortTitle • 0% • ${if (partialFile.exists() && partialFile.length() > 0L) "Resuming..." else "Starting..."}",
+            )
             syncLegacyDownloadBanner()
 
             try {
@@ -3550,6 +3651,9 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         com.example.data.remote.DownloadQueueStatus.DOWNLOADING
                     }
+                    val statusLabel = t.statusText.ifBlank {
+                        if (nextStatus == com.example.data.remote.DownloadQueueStatus.SPLITTING) "Splitting..." else "Downloading..."
+                    }
                     updateQueueItem(item.id) { prev ->
                         prev.copy(
                             status = nextStatus,
@@ -3558,11 +3662,18 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                             totalBytes = t.totalBytes.takeIf { it > 0L } ?: prev.totalBytes,
                             speedBytesPerSec = t.speedBytesPerSec,
                             etaSeconds = t.etaSeconds,
-                            statusText = t.statusText.ifBlank {
-                                if (nextStatus == com.example.data.remote.DownloadQueueStatus.SPLITTING) "Splitting..." else "Downloading..."
-                            },
+                            statusText = statusLabel,
                         )
                     }
+                    val speedText = if (t.speedBytesPerSec > 0L) {
+                        " • ${com.example.data.remote.DownloadFormatUtils.formatSpeed(t.speedBytesPerSec)}"
+                    } else ""
+                    val pct = t.percent.coerceIn(0, 100)
+                    RecapBackgroundService.updateTask(
+                        appContext,
+                        taskKey,
+                        "$shortTitle • $pct%$speedText • $statusLabel",
+                    )
                     syncLegacyDownloadBanner()
                 }
                 updateQueueItem(item.id) { prev ->
@@ -3577,32 +3688,48 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         canResume = false,
                     )
                 }
-                _bilibiliState.update {
-                    it.copy(
-                        infoMessage = if (savedCount > 1) {
-                            "Saved $savedCount clips to Movies/RecapStudio."
-                        } else {
-                            "Saved ${item.info.platformLabel} video to Movies/RecapStudio."
-                        },
-                    )
+                val doneMsg = if (savedCount > 1) {
+                    "Saved $savedCount clips to Movies/RecapStudio."
+                } else {
+                    "Saved ${item.info.platformLabel} video to Movies/RecapStudio."
                 }
+                _bilibiliState.update { it.copy(infoMessage = doneMsg) }
+                RecapBackgroundService.finishTask(appContext, taskKey)
+                RecapBackgroundService.notifyResult(
+                    context = appContext,
+                    tag = taskKey,
+                    success = true,
+                    title = "Download ပြီးပါပြီ",
+                    body = "$shortTitle • $doneMsg",
+                )
             } catch (ce: CancellationException) {
                 // Pause or Cancel handler already updated the target status cleanly
+                RecapBackgroundService.finishTask(appContext, taskKey)
                 throw ce
             } catch (e: Exception) {
                 val hasPartial = partialFile.exists() && partialFile.length() > 1024L
+                val errMsg = e.localizedMessage ?: "Download failed."
                 updateQueueItem(item.id) { prev ->
                     prev.copy(
                         status = com.example.data.remote.DownloadQueueStatus.FAILED,
                         speedBytesPerSec = 0L,
                         etaSeconds = -1L,
-                        errorMessage = e.localizedMessage ?: "Download failed.",
-                        statusText = e.localizedMessage ?: "Failed",
+                        errorMessage = errMsg,
+                        statusText = errMsg,
                         canResume = hasPartial || prev.info.bvid.startsWith("BV") || !prev.page.directUrl.isNullOrBlank(),
                     )
                 }
+                RecapBackgroundService.finishTask(appContext, taskKey)
+                RecapBackgroundService.notifyResult(
+                    context = appContext,
+                    tag = taskKey,
+                    success = false,
+                    title = "Download မအောင်မြင်ပါ",
+                    body = "$shortTitle • $errMsg",
+                )
             } finally {
                 activeDownloadJobs.remove(item.id)
+                RecapBackgroundService.finishTask(appContext, taskKey)
                 syncLegacyDownloadBanner()
             }
         }
@@ -3623,6 +3750,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         activeDownloadJobs[id]?.cancel()
+        RecapBackgroundService.finishTask(appContext, "video_dl_$id")
         syncLegacyDownloadBanner()
     }
 
@@ -3645,12 +3773,14 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         activeDownloadJobs[id]?.cancel()
+        RecapBackgroundService.finishTask(appContext, "video_dl_$id")
         syncLegacyDownloadBanner()
     }
 
     fun dismissDownloadItem(id: String) {
         val item = _bilibiliState.value.downloadQueue.firstOrNull { it.id == id }
         activeDownloadJobs[id]?.cancel()
+        RecapBackgroundService.finishTask(appContext, "video_dl_$id")
         item?.partialFilePath?.let { path ->
             runCatching { File(path).delete() }
         }
@@ -5140,6 +5270,10 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         _hookState.update { it.copy(targetMinutes = minutes.coerceIn(1, 10)) }
     }
 
+    fun selectHookColdOpenSeconds(seconds: Int) {
+        _hookState.update { it.copy(coldOpenHookSeconds = seconds.coerceIn(3, 15)) }
+    }
+
     fun analyzeHookMoments() {
         val state = _hookState.value
         val uri = state.sourceUri ?: return
@@ -5161,6 +5295,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     totalDurationMs = state.sourceDurationMs.coerceAtLeast(30_000L),
                     targetMinutes = state.targetMinutes,
                     hookMode = state.hookMode,
+                    coldOpenHookSeconds = state.coldOpenHookSeconds,
                     onStatus = { msg -> _hookState.update { it.copy(statusText = msg) } },
                 )
                 _hookState.update {
@@ -5189,7 +5324,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleHookClip(clipId: String) {
         _hookState.update { state ->
-            state.copy(clips = state.clips.map { if (it.id == clipId) it.copy(enabled = !it.enabled) else it })
+            if (state.hookMode == com.example.data.remote.HookMode.COLD_OPEN) {
+                state.copy(clips = state.clips.map { it.copy(enabled = it.id == clipId) })
+            } else {
+                state.copy(clips = state.clips.map { if (it.id == clipId) it.copy(enabled = !it.enabled) else it })
+            }
         }
     }
 
@@ -5221,8 +5360,27 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectHookMode(mode: com.example.data.remote.HookMode) {
         _hookState.update { state ->
+            val wasColdOpen = state.hookMode == com.example.data.remote.HookMode.COLD_OPEN
+            val isColdOpen = mode == com.example.data.remote.HookMode.COLD_OPEN
+            val crossingColdOpen = wasColdOpen != isColdOpen
             val nextTarget = if (mode == com.example.data.remote.HookMode.STORY_SHORT && state.targetMinutes > 3) 1 else state.targetMinutes
-            state.copy(hookMode = mode, targetMinutes = nextTarget)
+            state.copy(
+                hookMode = mode,
+                targetMinutes = nextTarget,
+                clips = if (crossingColdOpen) emptyList() else state.clips,
+                planNote = if (crossingColdOpen) "" else state.planNote,
+                outputResult = if (crossingColdOpen) null else state.outputResult,
+                endingCtaEnabled = when {
+                    isColdOpen -> false
+                    wasColdOpen -> true
+                    else -> state.endingCtaEnabled
+                },
+                shortsSafeCap = when {
+                    isColdOpen -> false
+                    wasColdOpen -> true
+                    else -> state.shortsSafeCap
+                },
+            )
         }
     }
 
@@ -5242,25 +5400,41 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             _hookState.update { it.copy(errorMessage = "Select at least 1 hook clip.") }
             return
         }
+        val isColdOpen = state.hookMode == com.example.data.remote.HookMode.COLD_OPEN
         val taskKey = "hook_maker"
         hookJob?.cancel()
         hookJob = viewModelScope.launch {
-            RecapBackgroundService.updateTask(appContext, taskKey, "Hook Trailer: ${state.sourceTitle.take(24)}")
+            val taskPrefix = if (isColdOpen) "Cold-Open Hook" else "Hook Trailer"
+            RecapBackgroundService.updateTask(appContext, taskKey, "$taskPrefix: ${state.sourceTitle.take(24)}")
             _hookState.update {
                 it.copy(
                     isExporting = true,
                     exportPercent = 0,
-                    statusText = "Preparing hook clips...",
+                    statusText = if (isColdOpen) "Preparing opening hook + full video..." else "Preparing hook clips...",
                     errorMessage = null,
                     outputResult = null,
                 )
             }
             try {
                 val baseTitle = state.sourceTitle.substringBeforeLast('.').ifBlank { "Recap" }
-                val outTitle = "${baseTitle}_Hook_${state.targetMinutes}m"
-                val ranges = enabled.map { it.startMs to it.endMs }
-                val ctaText = if (state.endingCtaEnabled) state.endingCtaText.trim() else ""
-                val applyShortsCap = state.shortsSafeCap && state.targetMinutes <= 3
+                val hookClip = enabled.first()
+                val hookSec = (hookClip.durationMs / 1000L).coerceAtLeast(1L)
+                val outTitle = if (isColdOpen) {
+                    "${baseTitle}_ColdOpenHook_${hookSec}s"
+                } else {
+                    "${baseTitle}_Hook_${state.targetMinutes}m"
+                }
+                val ranges = if (isColdOpen) {
+                    com.example.data.remote.HookPlannerService.buildColdOpenExportRanges(
+                        hookStartMs = hookClip.startMs,
+                        hookEndMs = hookClip.endMs,
+                        fullDurationMs = state.sourceDurationMs.coerceAtLeast(hookClip.endMs),
+                    )
+                } else {
+                    enabled.map { it.startMs to it.endMs }
+                }
+                val ctaText = if (!isColdOpen && state.endingCtaEnabled) state.endingCtaText.trim() else ""
+                val applyShortsCap = !isColdOpen && state.shortsSafeCap && state.targetMinutes <= 3
                 val result = FastVideoTools.buildHookTrailer(
                     context = appContext,
                     sourceUri = sourceUri,
@@ -5272,7 +5446,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     shortsVertical916 = state.shortsVertical916,
                     popCaptionsCues = if (state.burnPopCaptions) state.cues else emptyList(),
                 ) { prog ->
-                    RecapBackgroundService.updateTask(appContext, taskKey, "Hook Trailer ${prog.percent}%")
+                    RecapBackgroundService.updateTask(appContext, taskKey, "$taskPrefix ${prog.percent}%")
                     _hookState.update {
                         it.copy(
                             exportPercent = prog.percent,

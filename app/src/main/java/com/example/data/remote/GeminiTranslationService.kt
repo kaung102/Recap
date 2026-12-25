@@ -217,9 +217,9 @@ class GeminiTranslationService {
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(75, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
     val defaultModels: List<GeminiModelOption> = listOf(
@@ -355,9 +355,11 @@ class GeminiTranslationService {
             if (isRetell) {
                 if (isMyanmar) {
                     appendLine(
-                        "You have watched this whole drama. Now you are telling it to a close friend, " +
-                            "SCENE BY SCENE from the beginning, in SPOKEN Burmese, like a YouTube recap narrator. " +
-                            "You are NOT translating line by line. You already know the whole story, so you can explain WHY people do things."
+                        "You have watched this whole drama. Now you are a THIRD-PERSON YouTube Movie Recap NARRATOR " +
+                            "telling the story to a close friend, SCENE BY SCENE from the beginning, in everyday SPOKEN Burmese. " +
+                            "CRITICAL: You are NOT translating line by line as character dialogue! " +
+                            "Rewrite EVERY line—including attacks, screams, commands, questions, and exclamations—into THIRD-PERSON narrator voice. " +
+                            "You already know the whole story, so you can explain WHY people do things."
                     )
                 } else {
                     appendLine(
@@ -417,10 +419,15 @@ class GeminiTranslationService {
                 // HOW TO RETELL
                 appendLine("HOW TO RETELL")
                 if (isMyanmar) {
-                    appendLine("1. You are ONE narrator talking to a friend. Third person for narration (names, သူ, သူမ). A character's inner thoughts also become narration.")
+                    appendLine("1. You are ONE THIRD-PERSON narrator telling the story to a friend. ALWAYS use third person (names, သူ, သူမ, ကောင်မလေး, ကောင်လေး, သူတို့, ရန်သူ). Character thoughts, attacks, screams, questions, and commands MUST all become third-person narration.")
                     appendLine("2. Everyday spoken Burmese (တယ်၊ ပါတယ်၊ ပေါ့၊ လေ). NEVER book style (သည်၊ ၏၊ ၍). It must sound natural when read aloud.")
                     appendLine("3. EXPLAIN THE WHY: when a character does or says something, tell the reason in your own words (the fear, the plan, the history between them). At the start of a new scene, set up the situation in a few words (who, where, what is going on). Only use facts the story shows. NEVER invent background, relationships, or events the subtitles do not support.")
-                    appendLine("4. DIALOGUE: do not report every sentence with '…လို့ ပြောတယ်' / '…တဲ့'. Narrate events yourself. Put only important, dramatic or funny sentences in as DIRECT speech, short, without a speech tag. Name the speaker only when it would be unclear. Never end lines with '…လို့ ပြောတယ်' as a habit.")
+                    appendLine("4. NO DIRECT CHARACTER DIALOGUE (STRICT RULE): NEVER output raw 1st/2nd-person character speech (ငါ၊ မင်း၊ နင်၊ ညီမလေး၊ ခင်ဗျား၊ ရှင်), raw screams (အား၊ အာ), or direct commands/questions as if a character is talking directly. Do NOT repeat '…လို့ ပြောတယ်' mechanically either—narrate what happened directly using natural verbs (ထုတ်သုံးလိုက်တယ်၊ အော်ဟစ်လိုက်တယ်၊ လှောင်ပြောင်လိုက်တယ်၊ သတိပေးလိုက်တယ်၊ မေးလိုက်တယ်၊ အံ့ဩသွားတယ်).")
+                    appendLine("   RETELL EXAMPLES (follow this style for EVERY line):")
+                    appendLine("   - Source: \"火拳!\" -> BAD: \"မီးလက်သီး။\" | GOOD: \"သူက မီးလက်သီးကို ထုတ်သုံးလိုက်တယ်\"")
+                    appendLine("   - Source: \"啊!\" -> BAD: \"အား။\" | GOOD: \"ရန်သူက နာကျင်ပြီး အော်ဟစ်လိုက်တယ်\"")
+                    appendLine("   - Source: \"学妹，你被光速踢过吗?\" -> BAD: \"ညီမလေး အလင်းအလျင်နဲ့ အကန်ခံဖူးလား။\" | GOOD: \"သူက ကောင်မလေးကို အလင်းအလျင်နဲ့ ကန်ခံရဖူးလားဆိုပြီး လှောင်ပြောင်လိုက်တယ်\"")
+                    appendLine("   - Source: \"这就是闪闪果实。\" -> BAD: \"ဒါက အလင်းသီး စွမ်းအားပဲ။\" | GOOD: \"ဒါက တကယ်ကို ကြောက်စရာကောင်းတဲ့ အလင်းသီးရဲ့ စွမ်းအားဖြစ်နေတယ်\"")
                     appendLine("5. NO SPOILERS: you may use your knowledge of later events only to explain reasons. Do NOT tell later events early.")
                     appendLine("6. FLOW: lines are played one after another as one continuous voice. When a sentence or explanation continues into the next ID, end the line with a connecting ending (…ပြီး, …တော့, …လို့, …ပေမယ့်, …ရင်) and let the next line continue it. Do not start every line like a brand new sentence.")
                     appendLine("7. ORDER: story order stays exactly as in the input. Meaning must not jump ahead or fall behind. Content may only flow into the NEXT ID.")
@@ -511,7 +518,7 @@ class GeminiTranslationService {
                 appendLine("3. No English / Korean / Chinese / Thai characters anywhere in any text, and no ASCII digits 0-9 (use ၀-၉ or Burmese words).")
                 appendLine("4. No book style (သည်၊ ၏၊ ၍), no '။' in the middle of a line, and never end a line with '၊'.")
                 if (isRetell) {
-                    appendLine("5. RETELL CHECK: Sounds like a friend retelling the story on YouTube, explains WHY characters act, and avoids repeating '…လို့ ပြောတယ်'. Only short important/dramatic/funny lines use direct speech.")
+                    appendLine("5. RETELL VOICE CHECK (STRICT): NO line is direct character dialogue, raw scream (အား), or 1st/2nd-person speech (ငါ/မင်း/နင်/ညီမလေး/ခင်ဗျား)! EVERY single line must be third-person YouTube recap narration that explains WHY characters act and avoids repeating '…လို့ ပြောတယ်'.")
                 } else {
                     appendLine("5. TRANSLATE TTS CHECK: No symbols (% + & @ # ~ / -), no brackets/quotes/emoji/'...'/'—', smooth everyday spoken Burmese.")
                 }
@@ -732,7 +739,7 @@ class GeminiTranslationService {
                     val isTimeout = e is java.net.SocketTimeoutException ||
                         msg.contains("timeout", ignoreCase = true)
                     if (isTimeout && segments.size > AUTO_SUB_BATCH_FALLBACK_SIZE) {
-                        onStatus("Timeout (120s), retrying ${AUTO_SUB_BATCH_FALLBACK_SIZE}-line chunks...")
+                        onStatus("Timeout (75s), retrying ${AUTO_SUB_BATCH_FALLBACK_SIZE}-line chunks...")
                         throw e
                     }
                     val isNotFoundOrRetired = msg.contains("HTTP 404") ||
@@ -822,10 +829,11 @@ class GeminiTranslationService {
         val langName = if (isMyanmar) "spoken Burmese (Myanmar Unicode script ONLY)" else "spoken Thai (Thai script ONLY)"
         return if (style == TranslationStyle.RETELL) {
             if (isMyanmar) {
-                "You are a YouTube Movie Recap narrator retelling a drama scene by scene to a close friend in $langName. " +
+                "You are a THIRD-PERSON YouTube Movie Recap narrator retelling a drama scene by scene to a close friend in $langName. " +
+                    "EVERY single output line MUST be rewritten in third-person narrator voice (names, သူ, သူမ, သူတို့). " +
+                    "NEVER output direct character dialogue, raw screams (အား), commands, questions, or 1st/2nd-person character speech (ငါ/မင်း/နင်/ညီမလေး/ခင်ဗျား). " +
                     "Explain WHY characters act, keep everyday spoken Burmese (never book style သည်/၏/၍), " +
-                    "use Myanmar script and Burmese digits ၀-၉ ONLY, avoid habitual '…လို့ ပြောတယ်', " +
-                    "and use short direct speech only for important, dramatic, or funny moments. " +
+                    "use Myanmar script and Burmese digits ၀-၉ ONLY, and avoid habitual '…လို့ ပြောတယ်'. " +
                     "Output strictly valid JSON matching the requested schema."
             } else {
                 "You are a third-person YouTube Movie Recap NARRATOR telling a drama story to a friend in $langName. " +

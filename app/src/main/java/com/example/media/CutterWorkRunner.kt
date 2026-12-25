@@ -63,7 +63,12 @@ class CutterWorkRunner(private val context: Context) {
         }
         val preparedTexts = settings.overlay.textOverlays.mapNotNull { item ->
             if (item.text.isBlank()) return@mapNotNull null
-            val bmp = GlPartRenderer.renderTextOverlayBitmap(item.text, item.colorArgb)
+            val bmp = GlPartRenderer.renderTextOverlayBitmap(
+                text = item.text,
+                colorArgb = item.colorArgb,
+                showBackdrop = item.showBackdrop,
+                backdropOpacity = item.backdropOpacity,
+            )
             PreparedTextOverlay(item, bmp)
         }
 

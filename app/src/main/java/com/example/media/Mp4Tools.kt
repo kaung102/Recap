@@ -748,8 +748,9 @@ object Mp4Tools {
             sonic.flush()
 
             val inBytes = ByteBuffer.allocateDirect(wav.samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-            wav.samples.forEach { inBytes.putShort(it) }
-            inBytes.flip()
+            inBytes.asShortBuffer().put(wav.samples)
+            inBytes.limit(wav.samples.size * 2)
+            inBytes.position(0)
 
             val outChunks = mutableListOf<ShortArray>()
             var totalOut = 0
@@ -762,7 +763,8 @@ object Mp4Tools {
                     val count = outBuf.remaining() / 2
                     if (count > 0) {
                         val arr = ShortArray(count)
-                        for (i in 0 until count) arr[i] = outBuf.short
+                        outBuf.asShortBuffer().get(arr)
+                        outBuf.position(outBuf.position() + count * 2)
                         outChunks.add(arr)
                         totalOut += count
                     }

@@ -94,9 +94,39 @@ class StoryPickerService {
         "gemini-2.5-flash-lite",
     )
 
+    companion object {
+        private val SHARE_TITLE_BRACKET_REGEX = Regex("""^\s*[\[\【]([^\]\】]{4,300})[\]\】]""")
+        private val TRAILING_PLATFORM_SUFFIX_REGEX = Regex("""\s*[-–—|]\s*(?:bilibili|哔哩哔哩|b站|youtube|tiktok|douyin)\s*$""", RegexOption.IGNORE_CASE)
+
+        /**
+         * Extracts a clean http/https (or bare t.me) URL and an optional share-sheet title
+         * from pasted text such as "[Everyone survives ...-bilibili] https://b23.tv/Dp9mxJb".
+         */
+        internal fun parseShareInput(rawInput: String): Pair<String?, String> {
+            val trimmed = rawInput.trim()
+            val url = UniversalVideoDownloader.extractUrl(trimmed)
+            val bracketTitle = SHARE_TITLE_BRACKET_REGEX.find(trimmed)
+                ?.groupValues?.getOrNull(1)
+                ?.let { TRAILING_PLATFORM_SUFFIX_REGEX.replace(it, "").trim() }
+                .orEmpty()
+            val fallbackTitle = if (bracketTitle.isNotBlank()) {
+                bracketTitle
+            } else if (url != null) {
+                trimmed.replace(url, "")
+                    .trim(' ', '\n', '\r', '-', '|', '[', ']', '【', '】')
+                    .let { TRAILING_PLATFORM_SUFFIX_REGEX.replace(it, "").trim() }
+                    .takeIf { it.length >= 6 && !it.startsWith("http", ignoreCase = true) }
+                    .orEmpty()
+            } else {
+                ""
+            }
+            return url to fallbackTitle
+        }
+    }
+
     /**
-     * Evaluates any video URL for Burmese YouTube/TikTok recap appeal (0–100 score, verdict,
-     * strengths/risks, hook potential, and suggested Burmese titles).
+     * Evaluates any video URL or pasted share text (e.g. Bilibili "[Title-bilibili] https://b23.tv/...")
+     * for Burmese YouTube/TikTok recap appeal (0–100 score, verdict, strengths/risks, hook potential, and titles).
      */
     suspend fun evaluateLink(
         context: Context,
@@ -104,10 +134,10 @@ class StoryPickerService {
         rawUrl: String,
     ): Result<StoryEvaluationResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanUrl = rawUrl.trim()
-            require(cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
-                "ကျေးဇူးပြု၍ http:// သို့မဟုတ် https:// ပါသော Link အပြည့်အစုံ ထည့်ပါ။"
-            }
+            val (extractedUrl, shareTitleHint) = parseShareInput(rawUrl)
+            val cleanUrl = extractedUrl ?: error(
+                "ကျေးဇူးပြု၍ http:// သို့မဟုတ် https:// ပါသော Link (သို့) Share စာသား ထည့်ပါ။"
+            )
             val orderedKeys = GeminiKeyPool.orderedCandidates(apiKeys)
             require(orderedKeys.isNotEmpty()) {
                 "Settings ထဲမှာ GEMINI_API_KEY အရင်ထည့်ပေးပါ။"
@@ -126,6 +156,12 @@ class StoryPickerService {
                 val (htmlTitle, htmlDesc) = fetchHtmlMeta(cleanUrl)
                 title = htmlTitle
                 description = htmlDesc
+            }
+            if (title.isBlank() && shareTitleHint.isNotBlank()) {
+                title = shareTitleHint
+            }
+            if (description.isBlank() && shareTitleHint.isNotBlank() && shareTitleHint != title) {
+                description = shareTitleHint
             }
             if (title.isBlank()) {
                 title = cleanUrl.substringAfter("://").substringBefore("?").take(120)

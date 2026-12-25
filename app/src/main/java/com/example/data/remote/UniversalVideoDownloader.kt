@@ -1264,7 +1264,7 @@ class UniversalVideoDownloader(
                 val lower = html.lowercase()
                 val hint = when {
                     lower.contains("media is too big") || lower.contains("too big") ->
-                        "ဒီ Telegram ဗီဒီယိုက ဖိုင်အရွယ်အစားကြီးလွန်းသဖြင့် Telegram web embed မှ တိုက်ရိုက်မပေးပါ။ Telegram app မှ သိမ်းပြီး App ထဲသို့ Import လုပ်ပေးပါ။"
+                        "ဒီ Telegram ဗီဒီယိုက 20MB ထက်ကြီးလို့ Telegram web မှ တိုက်ရိုက်မပေးပါ။ အပေါ်က 'Sign in (t.me/c & >20MB)' ကိုနှိပ်ပြီး Telegram အကောင့်ချိတ်ရင် ဒီ app ထဲမှာပဲ တိုက်ရိုက်ဒေါင်းလို့ရပါတယ် (သို့) Telegram app မှ သိမ်းပြီး Import လုပ်ပေးပါ။"
                     lower.contains("not found") || lower.contains("doesn't exist") || lower.contains("post not found") ->
                         "ဒီ Telegram post ကို မတွေ့ပါ (သို့) ဖျက်ထား/private ဖြစ်နေနိုင်ပါသည်။"
                     lower.contains("saving content") || lower.contains("protected") || lower.contains("not supported") ->

@@ -91,14 +91,18 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
 
         val metadata = parseVoiceMetadata(voiceJsonFile.readText(Charsets.UTF_8))
         val env = OrtEnvironment.getEnvironment()
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-        val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(threads)
-            setInterOpNumThreads(1)
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val (encoder, decoder) = OrtSession.SessionOptions().use { opts ->
+            opts.setIntraOpNumThreads(threads)
+            opts.setInterOpNumThreads(1)
+            opts.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+            opts.setMemoryPatternOptimization(true)
+            opts.setCPUArenaAllocator(true)
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            val enc = env.createSession(encoderFile.absolutePath, opts)
+            val dec = env.createSession(decoderFile.absolutePath, opts)
+            enc to dec
         }
-        val encoder = env.createSession(encoderFile.absolutePath, opts)
-        val decoder = env.createSession(decoderFile.absolutePath, opts)
 
         return LoadedVoiceSession(voiceId, env, encoder, decoder, metadata).also {
             cachedSession = it
@@ -510,11 +514,13 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
         totalFrames: Int,
     ): FloatArray {
         val out = FloatArray(dim * totalFrames)
+        val srcSize = src.size
         for (c in 0 until dim) {
             val srcRowOffset = c * tLen
             var outIdx = c * totalFrames
             for (t in 0 until tLen) {
-                val valAtT = src.getOrElse(srcRowOffset + t) { 0f }
+                val srcIdx = srcRowOffset + t
+                val valAtT = if (srcIdx < srcSize) src[srcIdx] else 0f
                 val repeat = frameCounts[t]
                 for (r in 0 until repeat) {
                     out[outIdx++] = valAtT
@@ -526,9 +532,12 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
 
     private fun transposeTimeToChannelFirst(src: FloatArray, tLen: Int, dim: Int): FloatArray {
         val out = FloatArray(dim * tLen)
+        val srcSize = src.size
         for (t in 0 until tLen) {
+            val tBase = t * dim
             for (c in 0 until dim) {
-                out[c * tLen + t] = src.getOrElse(t * dim + c) { 0f }
+                val srcIdx = tBase + c
+                out[c * tLen + t] = if (srcIdx < srcSize) src[srcIdx] else 0f
             }
         }
         return out
@@ -706,15 +715,23 @@ class NaraOnnxTtsEngine(private val downloader: NaraModelDownloader) {
             putInt(dataBytes)
         }.array()
 
-        val pcmBuffer = ByteBuffer.allocate(dataBytes).order(ByteOrder.LITTLE_ENDIAN)
-        for (sample in samples) {
-            val clamped = sample.coerceIn(-1f, 1f)
-            pcmBuffer.putShort((clamped * 32767f).toInt().toShort())
+        val pcmBytes = ByteArray(dataBytes)
+        var pos = 0
+        for (i in samples.indices) {
+            val s = samples[i]
+            val clamped = when {
+                s > 1f -> 1f
+                s < -1f -> -1f
+                else -> s
+            }
+            val sample16 = (clamped * 32767f).toInt()
+            pcmBytes[pos++] = (sample16 and 0xFF).toByte()
+            pcmBytes[pos++] = ((sample16 ushr 8) and 0xFF).toByte()
         }
 
         FileOutputStream(outFile).use { out ->
             out.write(header)
-            out.write(pcmBuffer.array())
+            out.write(pcmBytes)
             out.flush()
         }
     }

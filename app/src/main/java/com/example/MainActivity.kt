@@ -267,6 +267,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onPickVideo = { uri -> viewModel.pickHookVideo(uri) },
                     onPickSrt = { uri -> viewModel.pickHookSrt(uri) },
                     onSelectTargetMinutes = { mins -> viewModel.selectHookTargetMinutes(mins) },
+                    onSelectColdOpenSeconds = { sec -> viewModel.selectHookColdOpenSeconds(sec) },
                     onAnalyzeHooks = { viewModel.analyzeHookMoments() },
                     onToggleClip = { id -> viewModel.toggleHookClip(id) },
                     onMoveClip = { from, to -> viewModel.moveHookClip(from, to) },

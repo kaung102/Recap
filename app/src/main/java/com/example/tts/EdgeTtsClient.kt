@@ -310,18 +310,21 @@ class EdgeTtsClient {
                     start()
                 }
 
-                RandomAccessFile(outputWav, "rw").use { raf ->
-                    raf.setLength(0L)
-                    raf.write(ByteArray(44))
+                var sampleRateFinal = sampleRate
+                var channelsFinal = channels
+                var totalPcmBytesFinal = 0L
+                java.io.BufferedOutputStream(java.io.FileOutputStream(outputWav), 128 * 1024).use { pcmOut ->
+                    pcmOut.write(ByteArray(44))
 
                     val bufferInfo = MediaCodec.BufferInfo()
                     var sawInputEos = false
                     var sawOutputEos = false
                     var totalPcmBytes = 0L
+                    var scratch = ByteArray(16 * 1024)
 
                     while (!sawOutputEos) {
                         if (!sawInputEos) {
-                            val inIdx = codec.dequeueInputBuffer(10_000L)
+                            val inIdx = codec.dequeueInputBuffer(2_000L)
                             if (inIdx >= 0) {
                                 val inBuf = codec.getInputBuffer(inIdx)!!
                                 val sampleSize = extractor.readSampleData(inBuf, 0)
@@ -337,17 +340,20 @@ class EdgeTtsClient {
                             }
                         }
 
-                        val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                        val outIdx = codec.dequeueOutputBuffer(bufferInfo, 2_000L)
                         when {
                             outIdx >= 0 -> {
                                 val outBuf = codec.getOutputBuffer(outIdx)
-                                if (outBuf != null && bufferInfo.size > 0) {
+                                val size = bufferInfo.size
+                                if (outBuf != null && size > 0) {
                                     outBuf.position(bufferInfo.offset)
-                                    outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                    val chunk = ByteArray(bufferInfo.size)
-                                    outBuf.get(chunk)
-                                    raf.write(chunk)
-                                    totalPcmBytes += chunk.size
+                                    outBuf.limit(bufferInfo.offset + size)
+                                    if (scratch.size < size) {
+                                        scratch = ByteArray(size.coerceAtLeast(scratch.size * 2))
+                                    }
+                                    outBuf.get(scratch, 0, size)
+                                    pcmOut.write(scratch, 0, size)
+                                    totalPcmBytes += size
                                 }
                                 codec.releaseOutputBuffer(outIdx, false)
                                 if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -365,12 +371,18 @@ class EdgeTtsClient {
                             }
                         }
                     }
+                    pcmOut.flush()
+                    sampleRateFinal = sampleRate
+                    channelsFinal = channels
+                    totalPcmBytesFinal = totalPcmBytes
+                }
 
+                RandomAccessFile(outputWav, "rw").use { raf ->
                     AudioLoudnessNormalizer.writePcm16WavHeader(
                         raf = raf,
-                        sampleRate = sampleRate,
-                        channels = channels,
-                        dataBytes = totalPcmBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                        sampleRate = sampleRateFinal,
+                        channels = channelsFinal,
+                        dataBytes = totalPcmBytesFinal.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                     )
                 }
             } finally {
@@ -439,7 +451,8 @@ class EdgeTtsClient {
             val rateStr = if (safeRate >= 0) "+$safeRate%" else "$safeRate%"
             val safePitch = pitchHz.coerceIn(-30, 30)
             val pitchStr = if (safePitch >= 0) "+${safePitch}Hz" else "${safePitch}Hz"
-            val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>" +
+            val langTag = voiceId.split('-').take(2).takeIf { it.size == 2 }?.joinToString("-") ?: "my-MM"
+            val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$langTag'>" +
                 "<voice name='$voiceId'>" +
                 "<prosody pitch='$pitchStr' rate='$rateStr' volume='+0%'>$escapedText</prosody>" +
                 "</voice></speak>"

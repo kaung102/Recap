@@ -54,6 +54,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -104,6 +106,7 @@ fun HookMakerScreen(
     onPickVideo: (Uri) -> Unit,
     onPickSrt: (Uri) -> Unit,
     onSelectTargetMinutes: (Int) -> Unit,
+    onSelectColdOpenSeconds: (Int) -> Unit = {},
     onAnalyzeHooks: () -> Unit,
     onToggleClip: (String) -> Unit,
     onMoveClip: (fromIndex: Int, toIndex: Int) -> Unit,
@@ -135,12 +138,18 @@ fun HookMakerScreen(
         if (uri != null) onPickSrt(uri)
     }
 
+    val isColdOpen = uiState.hookMode == com.example.data.remote.HookMode.COLD_OPEN
     val enabledClips = uiState.clips.filter { it.enabled }
+    val selectedHookClip = enabledClips.firstOrNull()
     val selectedTotalMs = enabledClips.sumOf { it.durationMs }
     val targetTotalMs = uiState.targetMinutes * 60_000L
-    val shortsCapActive = uiState.shortsSafeCap && uiState.targetMinutes <= 3
+    val shortsCapActive = !isColdOpen && uiState.shortsSafeCap && uiState.targetMinutes <= 3
     val effectiveTargetMs = if (shortsCapActive) minOf(targetTotalMs, 175_000L) else targetTotalMs
-    val effectiveExportMs = if (shortsCapActive) minOf(selectedTotalMs, 175_000L) else selectedTotalMs
+    val effectiveExportMs = when {
+        isColdOpen && selectedHookClip != null -> selectedHookClip.durationMs + uiState.sourceDurationMs
+        shortsCapActive -> minOf(selectedTotalMs, 175_000L)
+        else -> selectedTotalMs
+    }
 
     Scaffold(
         containerColor = ObsidianBg,
@@ -342,7 +351,44 @@ fun HookMakerScreen(
                         )
                         Spacer(Modifier.height(10.dp))
 
-                        // Mode selector: Story Short (natural cohesive arc) vs Teaser Trailer
+                        // Mode selector: Cold-Open Hook + Full Video (featured), Story Short, Teaser Trailer
+                        val coldOpenActive = uiState.hookMode == com.example.data.remote.HookMode.COLD_OPEN
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (coldOpenActive) EmberRed else CardSurface,
+                            border = BorderStroke(1.dp, if (coldOpenActive) EmberRed else SubtleBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectHookMode(com.example.data.remote.HookMode.COLD_OPEN) }
+                                .testTag("hook_mode_${com.example.data.remote.HookMode.COLD_OPEN.id}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (coldOpenActive) Color.White else EmberRed,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = tr("အဖွင့် Hook + ဗီဒီယိုအပြည့် (Cold-Open)", "Cold-Open Hook + Full Video"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (coldOpenActive) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = if (coldOpenActive) TextPrimary else TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -358,12 +404,15 @@ fun HookMakerScreen(
                                     border = BorderStroke(1.dp, if (active) EmberRed else SubtleBorder),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { onSelectHookMode(mode) }
                                         .testTag("hook_mode_${mode.id}"),
                                 ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                                    ) {
                                         Text(
                                             text = label,
                                             style = MaterialTheme.typography.labelLarge,
@@ -378,13 +427,16 @@ fun HookMakerScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = if (uiState.hookMode == com.example.data.remote.HookMode.STORY_SHORT) {
-                                tr(
+                            text = when (uiState.hookMode) {
+                                com.example.data.remote.HookMode.COLD_OPEN -> tr(
+                                    "ဗီဒီယိုထဲက ဒရာမာအဆန်ဆုံး၊ ရင်ခုန်စရာအကောင်းဆုံး အခန်းလေးတစ်ခုကို ရွေးပြီး အစဆုံးမှာ စက္ကန့်အနည်းငယ် ပြပါမယ် — Hook ပြီးရင် ဗီဒီယိုအစ (0:00) ကနေ ပုံမှန်အတိုင်း ပြန်ဆက်ပြပါမယ်။",
+                                    "Picks the single most dramatic moment and plays it first for a few seconds, then jumps back to 0:00 and plays the full video normally.",
+                                )
+                                com.example.data.remote.HookMode.STORY_SHORT -> tr(
                                     "Recap အရှည်ထဲက အဖွင့်ဟွတ်ခ် + အဓိကဇာတ်လမ်းအဆင့်ဆင့် + အဆုံးသတ်ကို သဘာဝကျကျ မပျက်ဘဲ ဆွဲဆောင်မှုရှိတဲ့ အတိုပြန်စီပေးပါမယ်။",
                                     "Condenses your long recap into a natural, chronological mini-story (Hook → Setup → Twist → Ending).",
                                 )
-                            } else {
-                                tr(
+                                com.example.data.remote.HookMode.TEASER -> tr(
                                     "Spoiler မပါဘဲ လူစိတ်ဝင်စားဆုံး အခန်းများကို ကြော်ငြာ (Trailer) ပုံစံ ရွေးထုတ်ပေးပါမယ်။",
                                     "Selects gripping non-spoiler moments ordered like a cliffhanger trailer.",
                                 )
@@ -393,72 +445,114 @@ fun HookMakerScreen(
                             color = TextSecondary,
                         )
                         Spacer(Modifier.height(10.dp))
-                        val durations = listOf(1, 2, 3, 5, 7, 10)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            durations.forEach { mins ->
-                                val active = uiState.targetMinutes == mins
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (active) EmberRed else CardSurface,
-                                    border = BorderStroke(1.dp, if (active) EmberRed else SubtleBorder),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onSelectTargetMinutes(mins) }
-                                        .testTag("hook_duration_$mins"),
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                        contentAlignment = Alignment.Center,
+                        if (isColdOpen) {
+                            Text(
+                                text = tr("အဖွင့် Hook ပြသချိန်", "Opening Hook Duration"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(bottom = 6.dp),
+                            )
+                            val hookSecondsOptions = listOf(5, 8, 10, 15)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                hookSecondsOptions.forEach { sec ->
+                                    val active = uiState.coldOpenHookSeconds == sec
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (active) EmberRed else CardSurface,
+                                        border = BorderStroke(1.dp, if (active) EmberRed else SubtleBorder),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onSelectColdOpenSeconds(sec) }
+                                            .testTag("hook_cold_open_sec_$sec"),
                                     ) {
-                                        Text(
-                                            text = tr("$mins မိနစ်", "$mins min"),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (active) TextPrimary else TextSecondary,
-                                        )
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = tr("$sec စက္ကန့်", "${sec}s"),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (active) TextPrimary else TextSecondary,
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if (uiState.targetMinutes <= 3) {
-                            Spacer(Modifier.height(10.dp))
+                        } else {
+                            val durations = listOf(1, 2, 3, 5, 7, 10)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = tr("YouTube Shorts Safe (≤ 2:55)", "YouTube Shorts Safe (≤ 2:55)"),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TextPrimary,
-                                    )
-                                    Text(
-                                        text = tr(
-                                            "3:00 မကျော်အောင် အလိုအလျောက် ကန့်သတ်ပေးမည်",
-                                            "Caps output at 2:55 so it always qualifies as a Short",
+                                durations.forEach { mins ->
+                                    val active = uiState.targetMinutes == mins
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (active) EmberRed else CardSurface,
+                                        border = BorderStroke(1.dp, if (active) EmberRed else SubtleBorder),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onSelectTargetMinutes(mins) }
+                                            .testTag("hook_duration_$mins"),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = tr("$mins မိနစ်", "$mins min"),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (active) TextPrimary else TextSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (uiState.targetMinutes <= 3) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tr("YouTube Shorts Safe (≤ 2:55)", "YouTube Shorts Safe (≤ 2:55)"),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextPrimary,
+                                        )
+                                        Text(
+                                            text = tr(
+                                                "3:00 မကျော်အောင် အလိုအလျောက် ကန့်သတ်ပေးမည်",
+                                                "Caps output at 2:55 so it always qualifies as a Short",
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Switch(
+                                        checked = uiState.shortsSafeCap,
+                                        onCheckedChange = onToggleShortsSafeCap,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = SuccessGreen,
                                         ),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextSecondary,
+                                        modifier = Modifier.testTag("hook_shorts_cap_switch"),
                                     )
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                Switch(
-                                    checked = uiState.shortsSafeCap,
-                                    onCheckedChange = onToggleShortsSafeCap,
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = SuccessGreen,
-                                    ),
-                                    modifier = Modifier.testTag("hook_shorts_cap_switch"),
-                                )
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -544,7 +638,11 @@ fun HookMakerScreen(
                             }
                         } else {
                             EmberGradientButton(
-                                text = tr("AI နဲ့ Hook အခန်းများ ရွေးမည်", "Analyze & Pick Hook Clips"),
+                                text = if (isColdOpen) {
+                                    tr("AI နဲ့ ဒရာမာအဆန်ဆုံး Hook ရှာမည်", "Find Best Dramatic Hook")
+                                } else {
+                                    tr("AI နဲ့ Hook အခန်းများ ရွေးမည်", "Analyze & Pick Hook Clips")
+                                },
                                 icon = Icons.Rounded.AutoAwesome,
                                 enabled = uiState.sourceUri != null && !uiState.isExporting,
                                 onClick = onAnalyzeHooks,
@@ -571,7 +669,11 @@ fun HookMakerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = tr("၃။ ရွေးချယ်ထားသော အခန်းများ (${enabledClips.size})", "3. Selected Hook Clips (${enabledClips.size})"),
+                                text = if (isColdOpen) {
+                                    tr("၃။ အဖွင့် Hook အခန်း ရွေးချယ်ရန် (၁ ခု)", "3. Pick 1 Opening Hook Clip")
+                                } else {
+                                    tr("၃။ ရွေးချယ်ထားသော အခန်းများ (${enabledClips.size})", "3. Selected Hook Clips (${enabledClips.size})")
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
@@ -580,11 +682,42 @@ fun HookMakerScreen(
                                 color = EmberSoft,
                             ) {
                                 Text(
-                                    text = "${VideoMetadataHelper.formatDuration(effectiveExportMs)} / ${VideoMetadataHelper.formatDuration(effectiveTargetMs)}",
+                                    text = if (isColdOpen && selectedHookClip != null) {
+                                        "${selectedHookClip.durationMs / 1000L}s + ${VideoMetadataHelper.formatDuration(uiState.sourceDurationMs)}"
+                                    } else {
+                                        "${VideoMetadataHelper.formatDuration(effectiveExportMs)} / ${VideoMetadataHelper.formatDuration(effectiveTargetMs)}"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = EmberRed,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
+                            }
+                        }
+                        if (isColdOpen && selectedHookClip != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = CardSurface,
+                                border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = tr("ထွက်ရှိမည့် အစီအစဉ် (Playback Order)", "Output Playback Order"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                    )
+                                    Text(
+                                        text = "① Hook (${VideoMetadataHelper.formatDuration(selectedHookClip.startMs)} → ${VideoMetadataHelper.formatDuration(selectedHookClip.endMs)}, ${selectedHookClip.durationMs / 1000L}s)  ➜  ② " +
+                                            tr("ဗီဒီယိုအပြည့် (0:00 → ${VideoMetadataHelper.formatDuration(uiState.sourceDurationMs)})", "Full Video (0:00 → ${VideoMetadataHelper.formatDuration(uiState.sourceDurationMs)})"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextPrimary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -594,14 +727,15 @@ fun HookMakerScreen(
                             index = idx,
                             totalCount = uiState.clips.size,
                             clip = clip,
+                            singleSelectMode = isColdOpen,
                             onToggle = { onToggleClip(clip.id) },
                             onMoveUp = { onMoveClip(idx, idx - 1) },
                             onMoveDown = { onMoveClip(idx, idx + 1) },
                         )
                     }
 
-                    // Ending Call-to-Action Card (auto-burned onto final seconds of Hook)
-                    item {
+                    // Ending Call-to-Action Card (auto-burned onto final seconds of Teaser / Story Short)
+                    if (!isColdOpen) item {
                         DarkStudioCard {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -845,10 +979,17 @@ fun HookMakerScreen(
                                     )
                                 }
                                 EmberGradientButton(
-                                    text = tr(
-                                        "Hook Trailer MP4 ထုတ်မည် (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
-                                        "Export Hook Trailer MP4 (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
-                                    ),
+                                    text = if (isColdOpen) {
+                                        tr(
+                                            "အဖွင့် Hook + ဗီဒီယိုအပြည့် ထုတ်မည် (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
+                                            "Export Hook + Full Video (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
+                                        )
+                                    } else {
+                                        tr(
+                                            "Hook Trailer MP4 ထုတ်မည် (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
+                                            "Export Hook Trailer MP4 (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
+                                        )
+                                    },
                                     icon = Icons.Rounded.MovieFilter,
                                     enabled = enabledClips.isNotEmpty(),
                                     onClick = onExportTrailer,
@@ -871,7 +1012,11 @@ fun HookMakerScreen(
                                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(28.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = tr("Hook Trailer အဆင်သင့်ဖြစ်ပါပြီ!", "Hook Trailer Saved!"),
+                                        text = if (isColdOpen) {
+                                            tr("Cold-Open Hook + ဗီဒီယိုအပြည့် အဆင်သင့်ဖြစ်ပါပြီ!", "Cold-Open Hook Video Saved!")
+                                        } else {
+                                            tr("Hook Trailer အဆင်သင့်ဖြစ်ပါပြီ!", "Hook Trailer Saved!")
+                                        },
                                         style = MaterialTheme.typography.titleMedium,
                                         color = TextPrimary,
                                     )
@@ -882,27 +1027,29 @@ fun HookMakerScreen(
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(8.dp))
-                            val isShortsReady = result.totalDurationMs <= 180_000L
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isShortsReady) SuccessGreen.copy(alpha = 0.16f) else WarningAmber.copy(alpha = 0.16f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isShortsReady) SuccessGreenBorder else WarningAmber.copy(alpha = 0.5f),
-                                ),
-                            ) {
-                                Text(
-                                    text = if (isShortsReady) {
-                                        tr("YouTube Shorts Ready ✓ (3:00 အောက်)", "YouTube Shorts Ready ✓ (≤ 3:00)")
-                                    } else {
-                                        tr("Long Video (> 3:00) — Short တင်လိုလျှင် Shorts Safe ဖွင့်ထုတ်ပါ", "Long Video (> 3:00) — Enable Shorts Safe for Shorts")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isShortsReady) SuccessGreen else WarningAmber,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
+                            if (!isColdOpen) {
+                                Spacer(Modifier.height(8.dp))
+                                val isShortsReady = result.totalDurationMs <= 180_000L
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isShortsReady) SuccessGreen.copy(alpha = 0.16f) else WarningAmber.copy(alpha = 0.16f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isShortsReady) SuccessGreenBorder else WarningAmber.copy(alpha = 0.5f),
+                                    ),
+                                ) {
+                                    Text(
+                                        text = if (isShortsReady) {
+                                            tr("YouTube Shorts Ready ✓ (3:00 အောက်)", "YouTube Shorts Ready ✓ (≤ 3:00)")
+                                        } else {
+                                            tr("Long Video (> 3:00) — Short တင်လိုလျှင် Shorts Safe ဖွင့်ထုတ်ပါ", "Long Video (> 3:00) — Enable Shorts Safe for Shorts")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isShortsReady) SuccessGreen else WarningAmber,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
                             }
                             Spacer(Modifier.height(10.dp))
                             val baseRecapTitle = uiState.sourceTitle.substringBeforeLast('.').ifBlank { "Full Recap" }
@@ -970,6 +1117,7 @@ private fun HookClipCard(
     index: Int,
     totalCount: Int,
     clip: HookClipPlan,
+    singleSelectMode: Boolean = false,
     onToggle: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -977,8 +1125,11 @@ private fun HookClipCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (clip.enabled) CardSurface else CardSurface.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, if (clip.enabled) EmberRed.copy(alpha = 0.4f) else SubtleBorder),
-        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, if (clip.enabled) EmberRed.copy(alpha = 0.55f) else SubtleBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .then(if (singleSelectMode) Modifier.clickable(onClick = onToggle) else Modifier),
     ) {
         Row(
             modifier = Modifier
@@ -986,19 +1137,47 @@ private fun HookClipCard(
                 .padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Checkbox(
-                checked = clip.enabled,
-                onCheckedChange = { onToggle() },
-                colors = CheckboxDefaults.colors(checkedColor = EmberRed, uncheckedColor = TextMuted),
-                modifier = Modifier.testTag("hook_clip_toggle_$index"),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "#${index + 1} · ${VideoMetadataHelper.formatDuration(clip.startMs)} – ${VideoMetadataHelper.formatDuration(clip.endMs)} (${clip.durationMs / 1000L}s)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (clip.enabled) EmberRed else TextMuted,
-                    fontWeight = FontWeight.Bold,
+            if (singleSelectMode) {
+                RadioButton(
+                    selected = clip.enabled,
+                    onClick = onToggle,
+                    colors = RadioButtonDefaults.colors(selectedColor = EmberRed, unselectedColor = TextMuted),
+                    modifier = Modifier.testTag("hook_clip_toggle_$index"),
                 )
+            } else {
+                Checkbox(
+                    checked = clip.enabled,
+                    onCheckedChange = { onToggle() },
+                    colors = CheckboxDefaults.colors(checkedColor = EmberRed, uncheckedColor = TextMuted),
+                    modifier = Modifier.testTag("hook_clip_toggle_$index"),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "#${index + 1} · ${VideoMetadataHelper.formatDuration(clip.startMs)} – ${VideoMetadataHelper.formatDuration(clip.endMs)} (${clip.durationMs / 1000L}s)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (clip.enabled) EmberRed else TextMuted,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (singleSelectMode && index == 0) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = EmberSoft,
+                        ) {
+                            Text(
+                                text = tr("အကြံပြု", "Best"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmberRed,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = clip.label,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1011,35 +1190,37 @@ private fun HookClipCard(
                         text = clip.reason,
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            Column {
-                IconButton(
-                    onClick = onMoveUp,
-                    enabled = index > 0,
-                    modifier = Modifier.testTag("hook_clip_up_$index"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowUpward,
-                        contentDescription = "Move clip up",
-                        tint = if (index > 0) TextPrimary else TextMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onMoveDown,
-                    enabled = index < totalCount - 1,
-                    modifier = Modifier.testTag("hook_clip_down_$index"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowDownward,
-                        contentDescription = "Move clip down",
-                        tint = if (index < totalCount - 1) TextPrimary else TextMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
+            if (!singleSelectMode) {
+                Column {
+                    IconButton(
+                        onClick = onMoveUp,
+                        enabled = index > 0,
+                        modifier = Modifier.testTag("hook_clip_up_$index"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = "Move clip up",
+                            tint = if (index > 0) TextPrimary else TextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onMoveDown,
+                        enabled = index < totalCount - 1,
+                        modifier = Modifier.testTag("hook_clip_down_$index"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDownward,
+                            contentDescription = "Move clip down",
+                            tint = if (index < totalCount - 1) TextPrimary else TextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }

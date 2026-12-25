@@ -121,6 +121,8 @@ data class TextOverlayItem(
     val sizeFraction: Float = 0.07f,
     val opacity: Float = 1.0f,
     val colorArgb: Long = 0xFFFFFFFFL,
+    val showBackdrop: Boolean = false,
+    val backdropOpacity: Float = 0.78f,
 )
 
 data class BlurBoxSpec(
@@ -396,6 +398,8 @@ data class RenderStudioConfig(
                         put("sizeFraction", t.sizeFraction.toDouble())
                         put("opacity", t.opacity.toDouble())
                         put("colorArgb", t.colorArgb)
+                        put("showBackdrop", t.showBackdrop)
+                        put("backdropOpacity", t.backdropOpacity.toDouble())
                     })
                 }
             })
@@ -471,6 +475,8 @@ data class RenderStudioConfig(
                                     sizeFraction = t.optDouble("sizeFraction", 0.07).toFloat(),
                                     opacity = t.optDouble("opacity", 1.0).toFloat(),
                                     colorArgb = t.optLong("colorArgb", 0xFFFFFFFFL),
+                                    showBackdrop = t.optBoolean("showBackdrop", false),
+                                    backdropOpacity = t.optDouble("backdropOpacity", 0.78).toFloat().coerceIn(0.15f, 1.0f),
                                 )
                             )
                         }
