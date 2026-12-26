@@ -140,6 +140,12 @@ fun ImportVideoScreen(
                             color = EmberRed,
                             backgroundColor = EmberSoft,
                         )
+                    } else if (state.isShortRecapMode) {
+                        StatusPill(
+                            text = "Short Recap (15m)",
+                            color = EmberRed,
+                            backgroundColor = EmberSoft,
+                        )
                     }
                 }
 

@@ -44,6 +44,7 @@ import com.example.data.remote.GeminiModelOption
 import com.example.data.remote.UniversalVideoDownloader
 import com.example.data.remote.GeminiThumbnailService
 import com.example.data.remote.GeminiTranslationService
+import com.example.data.remote.ShortRecapScriptService
 import com.example.data.remote.HookClipPlan
 import com.example.data.remote.HookPlannerService
 import com.example.data.remote.ThumbnailGenre
@@ -135,6 +136,7 @@ data class ImportUiState(
     val projectName: String = "",
     val betterMode: Boolean = false,
     val isSubtitleMode: Boolean = false,
+    val isShortRecapMode: Boolean = false,
     val isCopying: Boolean = false,
     val copyProgress: Int = 0,
     val errorMessage: String? = null,
@@ -160,6 +162,7 @@ data class TranslationUiState(
     val lastManualIgnoredPartNumber: Int = 0,
     val lastManualMissingIds: List<Int> = emptyList(),
     val manualDeletedNotice: String? = null,
+    val shortRecapTargetMinutes: Int = ShortRecapScriptService.DEFAULT_TARGET_MINUTES,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
 )
@@ -343,6 +346,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
     private val videoDownloader = UniversalVideoDownloader()
     private val geminiService = GeminiTranslationService()
     private val hookPlannerService = HookPlannerService()
+    private val shortRecapService = ShortRecapScriptService()
     private val thumbnailAiService = GeminiThumbnailService()
     private val modelDownloader = NaraModelDownloader(appContext)
     private val ttsEngine = NaraOnnxTtsEngine(modelDownloader)
@@ -583,8 +587,11 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== Step 1: Video Import ====================
 
-    fun resetImportState(isSubtitleMode: Boolean = false) {
-        _importState.value = ImportUiState(isSubtitleMode = isSubtitleMode)
+    fun resetImportState(isSubtitleMode: Boolean = false, isShortRecapMode: Boolean = false) {
+        _importState.value = ImportUiState(
+            isSubtitleMode = isSubtitleMode && !isShortRecapMode,
+            isShortRecapMode = isShortRecapMode,
+        )
     }
 
     fun onVideoSelected(uri: Uri) {
@@ -655,6 +662,23 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         step4Status = StepStatus.COMPLETED.name,
                         step5Status = StepStatus.LOCKED.name,
                         projectMode = ProjectMode.SUBTITLE.name,
+                    )
+                } else if (state.isShortRecapMode) {
+                    ProjectEntity(
+                        name = cleanName,
+                        videoPath = videoFile.absolutePath,
+                        thumbnailPath = thumbFile?.absolutePath.orEmpty(),
+                        durationMs = probe.durationMs,
+                        width = probe.width,
+                        height = probe.height,
+                        fileSizeBytes = videoFile.length(),
+                        hasAudio = probe.hasAudio,
+                        betterMode = state.betterMode,
+                        selectedVoiceId = defaults.preferredVoiceId,
+                        voiceSpeed = defaults.preferredSpeechSpeed,
+                        translationStyle = TranslationStyle.RETELL.name,
+                        originalAudioVolume = 0.0f,
+                        projectMode = ProjectMode.SHORT_RECAP.name,
                     )
                 } else {
                     ProjectEntity(
@@ -1194,6 +1218,139 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage = null,
             )
         }
+    }
+
+    fun selectShortRecapTargetMinutes(projectId: Long, minutes: Int) {
+        updateTranslationState(projectId) {
+            it.copy(shortRecapTargetMinutes = minutes.coerceIn(5, 30))
+        }
+    }
+
+    fun buildShortRecapManualPrompt(
+        project: ProjectEntity,
+        segments: List<SegmentEntity>,
+        targetMinutes: Int,
+    ): String {
+        val targetLang = TargetLanguage.valueOf(project.targetLanguage)
+        return ShortRecapScriptService.buildManualShortRecapPrompt(
+            movieTitle = project.name,
+            sourceSegments = segments,
+            targetMinutes = targetMinutes,
+            targetLanguage = targetLang,
+        )
+    }
+
+    fun applyShortRecapManualJson(projectId: Long, rawJson: String, targetMinutes: Int) {
+        viewModelScope.launch {
+            runCatching {
+                val project = dao.getProject(projectId) ?: error("Project not found.")
+                val sourceSegments = dao.getSegments(projectId)
+                val targetLang = TargetLanguage.valueOf(project.targetLanguage)
+                val beats = ShortRecapScriptService.parseShortRecapJson(rawJson, sourceSegments, targetLang)
+                check(beats.isNotEmpty()) { "JSON ထဲက Recap စာကြောင်းတွေကို ဖတ်မရပါ" }
+                val newSegments = ShortRecapScriptService.toSegmentEntities(projectId, beats)
+                dao.deleteSegmentsForProject(projectId)
+                dao.insertSegments(newSegments)
+                dao.updateProject(
+                    project.copy(
+                        step3Status = StepStatus.COMPLETED.name,
+                        step4Status = if (project.step4Status == StepStatus.LOCKED.name) StepStatus.READY.name else project.step4Status,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                )
+                beats.size
+            }.onSuccess { count ->
+                updateTranslationState(projectId) {
+                    it.copy(
+                        errorMessage = null,
+                        infoMessage = "Short Recap $count ခန်း ($targetMinutes မိနစ်စာ) ထည့်ပြီးပါပြီ!",
+                    )
+                }
+            }.onFailure { err ->
+                updateTranslationState(projectId) {
+                    it.copy(errorMessage = err.message ?: "Short Recap JSON မမှန်ပါ")
+                }
+            }
+        }
+    }
+
+    fun startShortRecapGeneration(projectId: Long, targetMinutes: Int) {
+        if (translationJobs[projectId]?.isActive == true) return
+        val taskKey = "translate_$projectId"
+        val job = viewModelScope.launch {
+            try {
+                val project = dao.getProject(projectId) ?: error("Project not found.")
+                val sourceSegments = dao.getSegments(projectId)
+                if (sourceSegments.isEmpty()) error("Transcription စာကြောင်းများ မရှိသေးပါ။ Step 2 ကို အရင်ပြီးအောင် လုပ်ပါ။")
+                val apiKeys = settingsRepo.getCurrentSettings().geminiApiKeys
+                val targetLang = TargetLanguage.valueOf(project.targetLanguage)
+
+                updateTranslationState(projectId) {
+                    it.copy(
+                        isRunning = true,
+                        shortRecapTargetMinutes = targetMinutes,
+                        progressText = "AI က $targetMinutes မိနစ်စာ ဇာတ်လမ်းအနှစ်ချုပ် ရေးနေပါသည်...",
+                        errorMessage = null,
+                        infoMessage = null,
+                    )
+                }
+                dao.updateProject(project.copy(step3Status = StepStatus.IN_PROGRESS.name))
+                RecapBackgroundService.updateTask(appContext, taskKey, "Short Recap ${targetMinutes}m: ${project.name.take(20)}")
+
+                val result = shortRecapService.generateShortRecap(
+                    apiKeys = apiKeys,
+                    preferredModelId = project.translationModel,
+                    movieTitle = project.name,
+                    sourceSegments = sourceSegments,
+                    targetMinutes = targetMinutes,
+                    targetLanguage = targetLang,
+                ) { status ->
+                    updateTranslationState(projectId) { it.copy(progressText = status) }
+                }
+
+                val newSegments = ShortRecapScriptService.toSegmentEntities(projectId, result.beats)
+                dao.deleteSegmentsForProject(projectId)
+                dao.insertSegments(newSegments)
+
+                val latest = dao.getProject(projectId) ?: project
+                dao.updateProject(
+                    latest.copy(
+                        step3Status = StepStatus.COMPLETED.name,
+                        step4Status = if (latest.step4Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step4Status,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                )
+                updateTranslationState(projectId) {
+                    it.copy(
+                        isRunning = false,
+                        progressText = "",
+                        infoMessage = "$targetMinutes မိနစ်စာ Short Recap အခန်း ${newSegments.size} ခန်း ရေးပြီးပါပြီ (${result.modelUsed})! Step 4 Voice Over ကို တန်းသွားနိုင်ပါပြီ။",
+                    )
+                }
+            } catch (e: CancellationException) {
+                updateTranslationState(projectId) {
+                    it.copy(isRunning = false, progressText = "", infoMessage = "Short Recap ရေးခြင်းကို ရပ်နားလိုက်ပါပြီ")
+                }
+                dao.getProject(projectId)?.let { p ->
+                    dao.updateProject(p.copy(step3Status = StepStatus.READY.name))
+                }
+            } catch (e: Exception) {
+                updateTranslationState(projectId) {
+                    it.copy(
+                        isRunning = false,
+                        progressText = "",
+                        errorMessage = e.localizedMessage ?: "Short Recap script generation failed.",
+                    )
+                }
+                dao.getProject(projectId)?.let { p ->
+                    dao.updateProject(p.copy(step3Status = StepStatus.ERROR.name))
+                }
+            } finally {
+                RecapBackgroundService.finishTask(appContext, taskKey)
+                translationJobs.remove(projectId)
+            }
+        }
+        translationJobs[projectId] = job
     }
 
     fun startAutoTranslation(projectId: Long, forceRestart: Boolean = false) {
@@ -3494,6 +3651,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     voicePitchSemitones = currentSettings.renderVoicePitchSemitones,
                     preferHevc = currentSettings.preferHevc,
                     normalizeVoiceLoudness = currentSettings.normalizeVoiceLoudness,
+                    targetFps = if (targetHeight != null && targetHeight <= 720) 24 else 30,
                     isSubtitleMode = project.isSubtitleMode(),
                     keepOriginalVideo = currentSettings.keepOriginalVideo &&
                         !project.isSubtitleMode() &&
@@ -5464,10 +5622,46 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleHookClip(clipId: String) {
         _hookState.update { state ->
-            if (state.hookMode == com.example.data.remote.HookMode.COLD_OPEN) {
+            val singleSelect = state.hookMode == com.example.data.remote.HookMode.COLD_OPEN ||
+                state.hookMode == com.example.data.remote.HookMode.DRAMA_SHORT
+            if (singleSelect) {
                 state.copy(clips = state.clips.map { it.copy(enabled = it.id == clipId) })
             } else {
                 state.copy(clips = state.clips.map { if (it.id == clipId) it.copy(enabled = !it.enabled) else it })
+            }
+        }
+    }
+
+    fun adjustSelectedDramaClip(startMs: Long, durationMs: Long) {
+        _hookState.update { state ->
+            val safeTotal = state.sourceDurationMs.coerceAtLeast(15_000L)
+            val (s, e) = com.example.data.remote.HookPlannerService.buildDramaShortRange(
+                startMs = startMs,
+                durationMs = durationMs,
+                totalDurationMs = safeTotal,
+            )
+            if (state.clips.isEmpty()) {
+                val manualClip = HookClipPlan(
+                    id = "drama_manual_$s",
+                    startMs = s,
+                    endMs = e,
+                    label = "ရွေးချယ်ထားသော ဒရာမာအခန်း",
+                    reason = "အပိုင်းမဆက်ဘဲ 9:16 Short ဒေါင်လိုက် ထုတ်မည်",
+                    enabled = true,
+                )
+                state.copy(clips = listOf(manualClip), errorMessage = null)
+            } else {
+                val activeId = state.clips.firstOrNull { it.enabled }?.id ?: state.clips.first().id
+                state.copy(
+                    clips = state.clips.map { clip ->
+                        if (clip.id == activeId) {
+                            clip.copy(startMs = s, endMs = e, enabled = true)
+                        } else {
+                            clip.copy(enabled = false)
+                        }
+                    },
+                    errorMessage = null,
+                )
             }
         }
     }
@@ -5500,24 +5694,35 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectHookMode(mode: com.example.data.remote.HookMode) {
         _hookState.update { state ->
-            val wasColdOpen = state.hookMode == com.example.data.remote.HookMode.COLD_OPEN
+            val wasSingle = state.hookMode == com.example.data.remote.HookMode.COLD_OPEN ||
+                state.hookMode == com.example.data.remote.HookMode.DRAMA_SHORT
             val isColdOpen = mode == com.example.data.remote.HookMode.COLD_OPEN
-            val crossingColdOpen = wasColdOpen != isColdOpen
-            val nextTarget = if (mode == com.example.data.remote.HookMode.STORY_SHORT && state.targetMinutes > 3) 1 else state.targetMinutes
+            val isDramaShort = mode == com.example.data.remote.HookMode.DRAMA_SHORT
+            val modeChanged = state.hookMode != mode
+            val crossingSingle = wasSingle != (isColdOpen || isDramaShort) || (modeChanged && (isColdOpen || isDramaShort))
+            val nextTarget = when {
+                isDramaShort -> state.targetMinutes.coerceIn(1, 5).let { if (it > 3) 3 else it }
+                mode == com.example.data.remote.HookMode.STORY_SHORT && state.targetMinutes > 3 -> 1
+                else -> state.targetMinutes
+            }
             state.copy(
                 hookMode = mode,
                 targetMinutes = nextTarget,
-                clips = if (crossingColdOpen) emptyList() else state.clips,
-                planNote = if (crossingColdOpen) "" else state.planNote,
-                outputResult = if (crossingColdOpen) null else state.outputResult,
+                clips = if (crossingSingle) emptyList() else state.clips,
+                planNote = if (crossingSingle) "" else state.planNote,
+                outputResult = if (crossingSingle) null else state.outputResult,
+                shortsVertical916 = when {
+                    isDramaShort -> true
+                    else -> state.shortsVertical916
+                },
                 endingCtaEnabled = when {
-                    isColdOpen -> false
-                    wasColdOpen -> true
+                    isColdOpen || isDramaShort -> false
+                    wasSingle -> true
                     else -> state.endingCtaEnabled
                 },
                 shortsSafeCap = when {
-                    isColdOpen -> false
-                    wasColdOpen -> true
+                    isColdOpen || isDramaShort -> false
+                    wasSingle -> true
                     else -> state.shortsSafeCap
                 },
             )
@@ -5541,16 +5746,25 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val isColdOpen = state.hookMode == com.example.data.remote.HookMode.COLD_OPEN
+        val isDramaShort = state.hookMode == com.example.data.remote.HookMode.DRAMA_SHORT
         val taskKey = "hook_maker"
         hookJob?.cancel()
         hookJob = viewModelScope.launch {
-            val taskPrefix = if (isColdOpen) "Cold-Open Hook" else "Hook Trailer"
+            val taskPrefix = when {
+                isColdOpen -> "Cold-Open Hook"
+                isDramaShort -> "Drama Short 9:16"
+                else -> "Hook Trailer"
+            }
             RecapBackgroundService.updateTask(appContext, taskKey, "$taskPrefix: ${state.sourceTitle.take(24)}")
             _hookState.update {
                 it.copy(
                     isExporting = true,
                     exportPercent = 0,
-                    statusText = if (isColdOpen) "Preparing opening hook + full video..." else "Preparing hook clips...",
+                    statusText = when {
+                        isColdOpen -> "Preparing opening hook + full video..."
+                        isDramaShort -> "Cutting dramatic scene as 9:16 vertical Short..."
+                        else -> "Preparing hook clips..."
+                    },
                     errorMessage = null,
                     outputResult = null,
                 )
@@ -5559,22 +5773,29 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                 val baseTitle = state.sourceTitle.substringBeforeLast('.').ifBlank { "Recap" }
                 val hookClip = enabled.first()
                 val hookSec = (hookClip.durationMs / 1000L).coerceAtLeast(1L)
-                val outTitle = if (isColdOpen) {
-                    "${baseTitle}_ColdOpenHook_${hookSec}s"
-                } else {
-                    "${baseTitle}_Hook_${state.targetMinutes}m"
+                val outTitle = when {
+                    isColdOpen -> "${baseTitle}_ColdOpenHook_${hookSec}s"
+                    isDramaShort -> "${baseTitle}_DramaShort_${(hookSec / 60L).coerceAtLeast(1L)}m"
+                    else -> "${baseTitle}_Hook_${state.targetMinutes}m"
                 }
-                val ranges = if (isColdOpen) {
-                    com.example.data.remote.HookPlannerService.buildColdOpenExportRanges(
+                val ranges = when {
+                    isColdOpen -> com.example.data.remote.HookPlannerService.buildColdOpenExportRanges(
                         hookStartMs = hookClip.startMs,
                         hookEndMs = hookClip.endMs,
                         fullDurationMs = state.sourceDurationMs.coerceAtLeast(hookClip.endMs),
                     )
-                } else {
-                    enabled.map { it.startMs to it.endMs }
+                    isDramaShort -> listOf(
+                        com.example.data.remote.HookPlannerService.buildDramaShortRange(
+                            startMs = hookClip.startMs,
+                            durationMs = hookClip.durationMs,
+                            totalDurationMs = state.sourceDurationMs.coerceAtLeast(hookClip.endMs),
+                        )
+                    )
+                    else -> enabled.map { it.startMs to it.endMs }
                 }
                 val ctaText = if (!isColdOpen && state.endingCtaEnabled) state.endingCtaText.trim() else ""
-                val applyShortsCap = !isColdOpen && state.shortsSafeCap && state.targetMinutes <= 3
+                val applyShortsCap = !isColdOpen && !isDramaShort && state.shortsSafeCap && state.targetMinutes <= 3
+                val exportVertical916 = if (isDramaShort) true else state.shortsVertical916
                 val result = FastVideoTools.buildHookTrailer(
                     context = appContext,
                     sourceUri = sourceUri,
@@ -5583,7 +5804,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     endingCtaText = ctaText,
                     endingCtaDurationSec = state.endingCtaDurationSec,
                     shortsSafeCap = applyShortsCap,
-                    shortsVertical916 = state.shortsVertical916,
+                    shortsVertical916 = exportVertical916,
                     popCaptionsCues = if (state.burnPopCaptions) state.cues else emptyList(),
                 ) { prog ->
                     RecapBackgroundService.updateTask(appContext, taskKey, "$taskPrefix ${prog.percent}%")

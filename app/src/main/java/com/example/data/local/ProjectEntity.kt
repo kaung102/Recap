@@ -39,7 +39,8 @@ enum class SyncMode(val displayName: String, val description: String) {
 
 enum class ProjectMode {
     DUBBING,
-    SUBTITLE
+    SUBTITLE,
+    SHORT_RECAP
 }
 
 @Entity(tableName = "projects")
@@ -76,4 +77,5 @@ data class ProjectEntity(
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
     fun isSubtitleMode(): Boolean = projectMode == ProjectMode.SUBTITLE.name
+    fun isShortRecapMode(): Boolean = projectMode == ProjectMode.SHORT_RECAP.name
 }

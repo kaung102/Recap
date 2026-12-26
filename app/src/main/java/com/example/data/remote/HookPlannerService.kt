@@ -17,6 +17,7 @@ enum class HookMode(val id: String) {
     TEASER("teaser"),
     STORY_SHORT("story_short"),
     COLD_OPEN("cold_open"),
+    DRAMA_SHORT("drama_short"),
 }
 
 data class HookClipPlan(
@@ -60,6 +61,23 @@ class HookPlannerService {
             val safeHookStart = hookStartMs.coerceIn(0L, (safeFull - 1_000L).coerceAtLeast(0L))
             val safeHookEnd = hookEndMs.coerceIn(safeHookStart + 1_000L, safeFull)
             return listOf(safeHookStart to safeHookEnd, 0L to safeFull)
+        }
+
+        /**
+         * Clamps a single continuous dramatic scene window (no stitching) for vertical 9:16 Short export.
+         * Example: starting around 50:00 for 3 continuous minutes.
+         */
+        fun buildDramaShortRange(
+            startMs: Long,
+            durationMs: Long,
+            totalDurationMs: Long,
+        ): Pair<Long, Long> {
+            val safeFull = totalDurationMs.coerceAtLeast(5_000L)
+            val safeDur = durationMs.coerceIn(15_000L, minOf(safeFull, 10 * 60_000L))
+            val maxStart = (safeFull - safeDur).coerceAtLeast(0L)
+            val safeStart = startMs.coerceIn(0L, maxStart)
+            val safeEnd = (safeStart + safeDur).coerceAtMost(safeFull)
+            return safeStart to safeEnd
         }
     }
 
@@ -116,13 +134,17 @@ class HookPlannerService {
                     "စာတန်းမရှိသေးသောကြောင့် ဗီဒီယိုအလယ်ပိုင်းမှ အဖွင့် Hook ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။"
                 hookMode == HookMode.COLD_OPEN ->
                     "Gemini Key မရှိသေးသောကြောင့် အဖွင့် Hook ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။"
+                cues.isEmpty() && hookMode == HookMode.DRAMA_SHORT ->
+                    "စာတန်းမရှိသေးသောကြောင့် ဒရာမာအခန်း ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။ စမှတ်ကို လက်ဖြင့်လည်း ရွှေ့နိုင်ပါသည်။"
+                hookMode == HookMode.DRAMA_SHORT ->
+                    "Gemini Key မရှိသေးသောကြောင့် ဒရာမာအခန်း ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။ စမှတ်ကို လက်ဖြင့်လည်း ရွှေ့နိုင်ပါသည်။"
                 cues.isEmpty() -> "No subtitles provided — created evenly spaced highlight clips."
                 else -> "No Gemini API key set — created evenly spaced highlight clips."
             }
-            val fallbackClips = if (hookMode == HookMode.COLD_OPEN) {
-                buildColdOpenFallbackClips(safeTotalMs, safeHookMs, cues)
-            } else {
-                buildFallbackClips(safeTotalMs, targetMs, cues)
+            val fallbackClips = when (hookMode) {
+                HookMode.COLD_OPEN -> buildColdOpenFallbackClips(safeTotalMs, safeHookMs, cues)
+                HookMode.DRAMA_SHORT -> buildDramaShortFallbackClips(safeTotalMs, targetMs, cues)
+                else -> buildFallbackClips(safeTotalMs, targetMs, cues)
             }
             return@withContext HookPlanResult(
                 clips = fallbackClips,
@@ -193,15 +215,18 @@ class HookPlannerService {
                         val parsed = parseHookClipsJson(text, safeTotalMs)
                         if (parsed.isNotEmpty()) {
                             GeminiKeyPool.markSuccess(cleanKey)
-                            val finalClips = if (hookMode == HookMode.COLD_OPEN) {
-                                normalizeColdOpenClips(parsed, safeTotalMs, safeHookMs)
-                            } else {
-                                parsed
+                            val finalClips = when (hookMode) {
+                                HookMode.COLD_OPEN -> normalizeColdOpenClips(parsed, safeTotalMs, safeHookMs)
+                                HookMode.DRAMA_SHORT -> normalizeDramaShortClips(parsed, safeTotalMs, targetMs)
+                                else -> parsed
                             }
-                            val note = if (hookMode == HookMode.COLD_OPEN) {
-                                "AI ရွေးပေးတဲ့ ဒရာမာအဆန်ဆုံး အဖွင့် Hook ${finalClips.size} ခု — #1 ကို အလိုအလျောက် ရွေးထားပါတယ်"
-                            } else {
-                                "AI selected ${finalClips.size} high-tension hook moments."
+                            val note = when (hookMode) {
+                                HookMode.COLD_OPEN ->
+                                    "AI ရွေးပေးတဲ့ ဒရာမာအဆန်ဆုံး အဖွင့် Hook ${finalClips.size} ခု — #1 ကို အလိုအလျောက် ရွေးထားပါတယ်"
+                                HookMode.DRAMA_SHORT ->
+                                    "AI ရွေးပေးတဲ့ ဒရာမာအဖြစ်ဆုံး အခန်းတစ်ခုတည်း ${finalClips.size} ခု (အပိုင်းမဆက် · 9:16 Short)"
+                                else ->
+                                    "AI selected ${finalClips.size} high-tension hook moments."
                             }
                             return@withContext HookPlanResult(
                                 clips = finalClips,
@@ -220,19 +245,22 @@ class HookPlannerService {
         }
 
         // Graceful fallback if all Gemini models fail temporarily
-        val fallbackClips = if (hookMode == HookMode.COLD_OPEN) {
-            buildColdOpenFallbackClips(safeTotalMs, safeHookMs, cues)
-        } else {
-            buildFallbackClips(safeTotalMs, targetMs, cues)
+        val fallbackClips = when (hookMode) {
+            HookMode.COLD_OPEN -> buildColdOpenFallbackClips(safeTotalMs, safeHookMs, cues)
+            HookMode.DRAMA_SHORT -> buildDramaShortFallbackClips(safeTotalMs, targetMs, cues)
+            else -> buildFallbackClips(safeTotalMs, targetMs, cues)
         }
         HookPlanResult(
             clips = fallbackClips,
             usedFallback = true,
             modelUsed = "Fallback Highlights",
-            summaryNote = if (hookMode == HookMode.COLD_OPEN) {
-                "Gemini ချိတ်မရသဖြင့် (${lastError?.message?.take(60) ?: "network"}) အဖွင့် Hook ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။"
-            } else {
-                "Gemini unavailable (${lastError?.message?.take(60) ?: "network"}) — generated draft clips you can adjust."
+            summaryNote = when (hookMode) {
+                HookMode.COLD_OPEN ->
+                    "Gemini ချိတ်မရသဖြင့် (${lastError?.message?.take(60) ?: "network"}) အဖွင့် Hook ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။"
+                HookMode.DRAMA_SHORT ->
+                    "Gemini ချိတ်မရသဖြင့် (${lastError?.message?.take(60) ?: "network"}) ဒရာမာအခန်း ရွေးချယ်စရာ ၃ ခု ဖန်တီးပေးထားပါသည်။"
+                else ->
+                    "Gemini unavailable (${lastError?.message?.take(60) ?: "network"}) — generated draft clips you can adjust."
             },
         )
     }
@@ -292,6 +320,38 @@ OUTPUT ONLY VALID JSON matching this exact schema:
       "endSec": 260,
       "label": "အမေက မင်းသမီးကို ပါးရိုက်လိုက်တဲ့ အခန်း",
       "reason": "စိတ်လှုပ်ရှားမှုအပြင်းထန်ဆုံးဖြစ်ပြီး ဘာလို့ဖြစ်ရတာလဲလို့ သိချင်အောင် ဆွဲဆောင်မယ့် အဖွင့် Hook"
+    }
+  ]
+}
+
+TRANSCRIPT:
+$transcriptBlock
+            """.trimIndent()
+        }
+
+        if (hookMode == HookMode.DRAMA_SHORT) {
+            val clipDurSec = targetSec.coerceIn(30L, totalSec.coerceAtLeast(30L))
+            val maxStartSec = (totalSec - clipDurSec).coerceAtLeast(0L)
+            return """
+You are a viral YouTube Shorts / TikTok drama editor.
+Your job: find the SINGLE MOST DRAMATIC, EMOTIONAL, SHOCKING, CONTINUOUS scene window in the video below (total length: ${totalSec}s).
+IMPORTANT: You are NOT stitching multiple clips together! Each candidate MUST be ONE continuous uninterrupted clip roughly ${clipDurSec} seconds (${targetMinutes} minute(s)) long (for example starting near the middle around a huge climax/fight/slap/betrayal/reveal).
+
+RULES:
+1. Return 3 to 4 ranked SINGLE continuous scene candidates, with index 0 as the ABSOLUTE #1 most dramatic uninterrupted stretch.
+2. Each candidate MUST have (endSec - startSec) ≈ ${clipDurSec} seconds (strictly continuous, no jumping).
+3. Keep startSec in [0, $maxStartSec] and endSec <= $totalSec.
+4. Pick scenes with high emotional stakes, heated arguments, slaps, betrayals, shocking reveals, rescues, or intense confrontations that keep viewers glued to a vertical 9:16 Short.
+5. Write `label` and `reason` in short, vivid SPOKEN Burmese (မြန်မာလို).
+
+OUTPUT ONLY VALID JSON matching this exact schema:
+{
+  "clips": [
+    {
+      "startSec": 3000,
+      "endSec": 3180,
+      "label": "ဒရာမာအပြင်းထန်ဆုံး အခန်း — စိန်ခေါ်မှုနဲ့ ရှော့ခ်",
+      "reason": "အခန်းတစ်ခုတည်းဆက်တိုက် ရင်ခုန်စရာအကောင်းဆုံးဖြစ်ပြီး 9:16 Short အတွက် အလိုက်ဖက်ဆုံး"
     }
   ]
 }
@@ -459,6 +519,67 @@ $transcriptBlock
                 id = "cold_fb_${idx}_$startMs",
                 startMs = startMs,
                 endMs = endMs,
+                label = if (cueHint.isNotBlank()) cueHint else titles[idx],
+                reason = reasons[idx],
+                enabled = (idx == 0),
+            )
+        }
+    }
+
+    internal fun normalizeDramaShortClips(
+        clips: List<HookClipPlan>,
+        totalDurationMs: Long,
+        targetDurationMs: Long,
+    ): List<HookClipPlan> {
+        val safeTotal = totalDurationMs.coerceAtLeast(15_000L)
+        return clips.take(4).mapIndexed { idx, clip ->
+            val (s, e) = buildDramaShortRange(
+                startMs = clip.startMs,
+                durationMs = targetDurationMs,
+                totalDurationMs = safeTotal,
+            )
+            clip.copy(
+                startMs = s,
+                endMs = e,
+                enabled = (idx == 0),
+            )
+        }
+    }
+
+    internal fun buildDramaShortFallbackClips(
+        totalDurationMs: Long,
+        targetDurationMs: Long,
+        cues: List<SubtitleCue>,
+    ): List<HookClipPlan> {
+        val safeTotal = totalDurationMs.coerceAtLeast(15_000L)
+        val fractions = listOf(0.50, 0.32, 0.70)
+        val titles = listOf(
+            "ဒရာမာအခန်း #1 (ဗီဒီယိုအလယ်ပိုင်း · အကြံပြု)",
+            "ဒရာမာအခန်း #2 (ရှေ့ပိုင်းအလှည့်အပြောင်း)",
+            "ဒရာမာအခန်း #3 (အဆုံးမတိုင်ခင် အရှိန်မြင့်ခန်း)",
+        )
+        val reasons = listOf(
+            "အပိုင်းမဆက်ဘဲ အခန်းတစ်ခုတည်း ဆက်တိုက်ဖြတ်ထုတ်မည့် 9:16 Short",
+            "စမှတ်နဲ့ ကြာချိန်ကို Slider နဲ့ လိုသလို ပြင်နိုင်ပါသည်",
+            "အပိုင်းမဆက်ဘဲ 9:16 ဒေါင်လိုက် Short ထုတ်ရန် အသင့်ဖြစ်သည်",
+        )
+        return fractions.mapIndexed { idx, frac ->
+            val (s, e) = buildDramaShortRange(
+                startMs = (safeTotal * frac).toLong(),
+                durationMs = targetDurationMs,
+                totalDurationMs = safeTotal,
+            )
+            val cueHint = cues.firstOrNull { (it.startUs / 1000L) in s..e }
+                ?.text
+                ?.replace('\n', ' ')
+                ?.replace('\u001E', ' ')
+                ?.trim()
+                ?.take(48)
+                .orEmpty()
+            HookClipPlan(
+                id = "drama_fb_${idx}_$s",
+                startMs = s,
+                endMs = e,
                 label = if (cueHint.isNotBlank()) cueHint else titles[idx],
                 reason = reasons[idx],
                 enabled = (idx == 0),

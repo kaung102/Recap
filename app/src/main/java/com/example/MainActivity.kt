@@ -41,7 +41,9 @@ import com.example.ui.screens.SubtitleModeScreen
 import com.example.ui.screens.ThumbnailMakerScreen
 import com.example.ui.screens.TranscriptionScreen
 import com.example.ui.screens.TranslationScreen
+import com.example.ui.ManualEditorViewModel
 import com.example.ui.StoryPickerViewModel
+import com.example.ui.screens.ManualEditorScreen
 import com.example.ui.screens.StoryPickerScreen
 import com.example.ui.screens.VoiceOverScreen
 import com.example.ui.theme.RecapStudioTheme
@@ -55,6 +57,7 @@ private object Routes {
     const val HOOK_MAKER = "hook_maker"
     const val THUMBNAIL_MAKER = "thumbnail_maker"
     const val SUBTITLE_MODE = "subtitle_mode"
+    const val MANUAL_EDITOR = "manual_editor"
     const val IMPORT = "import"
     const val SETTINGS = "settings"
     const val PIPELINE = "pipeline/{projectId}"
@@ -111,6 +114,8 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
     val subtitleModeState by viewModel.subtitleModeState.collectAsStateWithLifecycle()
     val storyPickerViewModel: StoryPickerViewModel = viewModel()
     val storyPickerState by storyPickerViewModel.uiState.collectAsStateWithLifecycle()
+    val manualEditorViewModel: ManualEditorViewModel = viewModel()
+    val manualEditorState by manualEditorViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -152,6 +157,11 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     },
                     onOpenHookMaker = { navController.navigate(Routes.HOOK_MAKER) },
                     onOpenStoryPicker = { navController.navigate(Routes.STORY_PICKER) },
+                    onOpenManualEditor = { navController.navigate(Routes.MANUAL_EDITOR) },
+                    onOpenShortRecap = {
+                        viewModel.resetImportState(isSubtitleMode = false, isShortRecapMode = true)
+                        navController.navigate(Routes.IMPORT)
+                    },
                     onOpenHistory = { navController.navigate(Routes.HISTORY) },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 )
@@ -278,6 +288,7 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onSelectHookMode = { mode -> viewModel.selectHookMode(mode) },
                     onToggleShortsVertical = { enabled -> viewModel.toggleHookShortsVertical(enabled) },
                     onTogglePopCaptions = { enabled -> viewModel.toggleHookPopCaptions(enabled) },
+                    onAdjustDramaClip = { startMs, durMs -> viewModel.adjustSelectedDramaClip(startMs, durMs) },
                     onExportTrailer = { viewModel.exportHookTrailer() },
                     onCancelExport = { viewModel.cancelHookExport() },
                     onReset = { viewModel.resetHookMaker() },
@@ -523,6 +534,10 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                     onApplyManualJson = { raw, partIdx -> viewModel.applyManualJson(projectId, raw, partIdx) },
                     onDeleteManualPart = { partIdx -> viewModel.deleteManualPart(projectId, partIdx) },
                     onEditTranslatedText = { seg, txt -> viewModel.updateSegmentTranslatedText(seg, txt) },
+                    onSelectShortRecapMinutes = { mins -> viewModel.selectShortRecapTargetMinutes(projectId, mins) },
+                    onStartShortRecap = { mins -> viewModel.startShortRecapGeneration(projectId, mins) },
+                    onBuildShortRecapManualPrompt = { mins -> viewModel.buildShortRecapManualPrompt(proj, segments, mins) },
+                    onApplyShortRecapManualJson = { raw, mins -> viewModel.applyShortRecapManualJson(projectId, raw, mins) },
                     onClearMessages = { viewModel.clearTranslationMessages(projectId) },
                 )
             }
@@ -673,6 +688,33 @@ private fun RecapStudioApp(viewModel: RecapViewModel = viewModel()) {
                 onUpdateCustomGenreQuery = { storyPickerViewModel.updateCustomGenreQuery(it) },
                 onSearchStories = { storyPickerViewModel.searchStories(settings.geminiApiKeys) },
                 onClearError = { storyPickerViewModel.clearError() },
+            )
+        }
+
+        composable(Routes.MANUAL_EDITOR) {
+            ManualEditorScreen(
+                uiState = manualEditorState,
+                onBack = { navController.popBackStack() },
+                onPickVideo = { uri -> manualEditorViewModel.pickVideo(uri) },
+                onUpdateStudioConfig = { cfg -> manualEditorViewModel.updateStudioConfig(cfg) },
+                onAddOverlayPhotoUri = { uri, isLogo -> manualEditorViewModel.addOverlayPhoto(uri, isLogo) },
+                onPickBgmUri = { uri -> manualEditorViewModel.pickBgm(uri) },
+                onClearBgm = { manualEditorViewModel.clearBgm() },
+                onUpdateBgmVolume = { vol -> manualEditorViewModel.updateBgmVolume(vol) },
+                onUpdateOriginalAudioVolume = { vol -> manualEditorViewModel.updateOriginalAudioVolume(vol) },
+                onSelectTargetHeight = { h -> manualEditorViewModel.selectTargetHeight(h) },
+                onMarkCutStart = { ms -> manualEditorViewModel.markCutStart(ms) },
+                onCancelPendingCut = { manualEditorViewModel.cancelPendingCut() },
+                onMarkCutEndAndAdd = { ms -> manualEditorViewModel.markCutEndAndAdd(ms) },
+                onQuickCutRange = { s, e -> manualEditorViewModel.addQuickCutRange(s, e) },
+                onRemoveCutRange = { id -> manualEditorViewModel.removeCutRange(id) },
+                onUndoLastCut = { manualEditorViewModel.undoLastCut() },
+                onClearAllCuts = { manualEditorViewModel.clearAllCuts() },
+                onExportVideo = { manualEditorViewModel.exportVideo() },
+                onCancelExport = { manualEditorViewModel.cancelExport() },
+                onEditAgain = { manualEditorViewModel.editAgain() },
+                onResetNewVideo = { manualEditorViewModel.resetForNewVideo() },
+                onClearMessages = { manualEditorViewModel.clearMessages() },
             )
         }
     }

@@ -127,6 +127,10 @@ fun TranslationScreen(
     onApplyManualJson: (String, Int) -> Unit,
     onDeleteManualPart: (Int) -> Unit = {},
     onEditTranslatedText: (SegmentEntity, String) -> Unit,
+    onSelectShortRecapMinutes: (Int) -> Unit = {},
+    onStartShortRecap: (Int) -> Unit = {},
+    onBuildShortRecapManualPrompt: (Int) -> String = { "" },
+    onApplyShortRecapManualJson: (String, Int) -> Unit = { _, _ -> },
     onClearMessages: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -262,6 +266,173 @@ fun TranslationScreen(
                             },
                             testTagPrefix = "target_lang_toggle",
                         )
+                    }
+                }
+
+                // Short Movie Recap Mode (10 / 15 / 20 min condensed Burmese narration)
+                if (project.isShortRecapMode()) {
+                    item {
+                        val targetMins = uiState.shortRecapTargetMinutes
+                        val shortRecapPrompt = remember(project.id, segments.size, targetMins, targetLang) {
+                            if (segments.isNotEmpty()) onBuildShortRecapManualPrompt(targetMins) else ""
+                        }
+                        var shortRecapJsonInput by remember { mutableStateOf("") }
+                        var shortPromptCopied by remember { mutableStateOf(false) }
+
+                        DarkStudioCard(
+                            containerColor = CardSurfaceElevated,
+                            borderColor = EmberRed.copy(alpha = 0.45f),
+                        ) {
+                            Text(
+                                text = tr("🎬 Short Movie Recap (${targetMins} မိနစ်စာ)", "🎬 Short Movie Recap (${targetMins} min)"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = tr(
+                                    "ဇာတ်ကားရှည်ကို အစမှအဆုံး အရေးကြီးဆုံးအခန်းတွေပဲ ရွေးပြီး ${targetMins} မိနစ်စာ မြန်မာ Recap ပြောပြချက် အဖြစ် ချုံ့ရေးပေးပါမည်။ ပြီးရင် Step 4 နဲ့ Step 5 ကို ပုံမှန်အတိုင်း တန်းသွားနိုင်ပါသည်။",
+                                    "Condenses the entire movie from opening to ending into a tight ${targetMins}-minute narrated recap. Then run Step 4 Voice & Step 5 Render as usual.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf(10, 15, 20).forEach { mins ->
+                                    val selected = targetMins == mins
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) EmberSoft else CardSurface,
+                                        border = BorderStroke(1.dp, if (selected) EmberRed else SubtleBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onSelectShortRecapMinutes(mins) }
+                                            .testTag("short_recap_min_$mins"),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                            Text(
+                                                text = tr("$mins မိနစ်", "${mins}m"),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) TextPrimary else TextSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            if (uiState.isRunning) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator(color = EmberRed, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    Text(
+                                        text = uiState.progressText.ifBlank { tr("AI က အနှစ်ချုပ် ရေးနေပါသည်...", "Generating short recap...") },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = onCancelAutoTranslate,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, SubtleBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("short_recap_cancel_button"),
+                                ) {
+                                    Text(tr("ရပ်နားရန်", "Cancel"), color = TextPrimary)
+                                }
+                            } else {
+                                EmberGradientButton(
+                                    text = tr(
+                                        "✨ $targetMins မိနစ်စာ အနှစ်ချုပ် ရေးမည် (AI)",
+                                        "✨ Generate ${targetMins}m Short Recap",
+                                    ),
+                                    enabled = hasGeminiKey && segments.isNotEmpty(),
+                                    onClick = { onStartShortRecap(targetMins) },
+                                    testTag = "short_recap_generate_button",
+                                )
+                                if (!hasGeminiKey) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = tr("Gemini API key ထည့်ထားပါ (သို့) အောက်က Manual Copy ကို သုံးပါ။", "Add Gemini API key in Settings or use Manual Copy below."),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = WarningAmber,
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("Short Recap Prompt", shortRecapPrompt))
+                                            shortPromptCopied = true
+                                        },
+                                        enabled = shortRecapPrompt.isNotBlank(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, SubtleBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("short_recap_copy_prompt"),
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (shortPromptCopied) tr("Copy ပြီးပြီ", "Copied!") else tr("Prompt Copy", "Copy Prompt"),
+                                            color = TextPrimary,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = shortRecapJsonInput,
+                                    onValueChange = { shortRecapJsonInput = it },
+                                    placeholder = { Text(tr("ChatGPT/Gemini မှ ရလာသော JSON ကို ဒီမှာ Paste ထည့်ပါ...", "Paste JSON array from ChatGPT/Gemini here...")) },
+                                    minLines = 2,
+                                    maxLines = 5,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = EmberRed,
+                                        unfocusedBorderColor = SubtleBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("short_recap_json_input"),
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        onApplyShortRecapManualJson(shortRecapJsonInput, targetMins)
+                                        shortRecapJsonInput = ""
+                                    },
+                                    enabled = shortRecapJsonInput.isNotBlank(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.65f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("short_recap_apply_json"),
+                                ) {
+                                    Text(tr("JSON ထည့်သွင်းမည်", "Apply Short Recap JSON"), color = EmberRed, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
                 }
 

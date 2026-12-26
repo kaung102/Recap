@@ -247,7 +247,8 @@ class RenderRepository(private val context: Context) {
                 }
             } catch (e: InterruptedException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.w("RenderRepository", "Single-session fast render fell back to per-part mode: ${e.message}", e)
                 null
             }
 

@@ -93,6 +93,8 @@ fun HomeHubScreen(
     onOpenSubtitleMode: () -> Unit,
     onOpenHookMaker: () -> Unit = {},
     onOpenStoryPicker: () -> Unit = {},
+    onOpenManualEditor: () -> Unit = {},
+    onOpenShortRecap: () -> Unit = {},
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -297,6 +299,21 @@ fun HomeHubScreen(
                     )
                 }
 
+                // Short Movie Recap Mode (15 min recap following the exact same 5-step pipeline)
+                item {
+                    HeroActionBanner(
+                        icon = Icons.Rounded.MovieFilter,
+                        title = tr("Recap အတို · 15 မိနစ်စာ", "Short Movie Recap · 15m"),
+                        subtitle = tr(
+                            "ဇာတ်ကားရှည်ကို အစမှအဆုံး 10/15/20 မိနစ်စာ အနှစ်ချုပ် Recap ထုတ်ရန်",
+                            "Condense a full movie into a 10 / 15 / 20 min Burmese recap",
+                        ),
+                        isNew = true,
+                        onClick = onOpenShortRecap,
+                        testTag = "hub_short_recap",
+                    )
+                }
+
                 // Hero Pill 2: Universal Video Downloader (YouTube, TikTok, Bilibili, etc.)
                 item {
                     HeroActionBanner(
@@ -321,61 +338,31 @@ fun HomeHubScreen(
 
                 // Story Picker Mode (Link Evaluator & Genre Story Finder)
                 item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable(onClick = onOpenStoryPicker)
-                            .testTag("hub_story_picker"),
-                        shape = RoundedCornerShape(18.dp),
-                        color = EmberRed.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.45f)),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(EmberRed.copy(alpha = 0.22f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = EmberRed,
-                                    modifier = Modifier.size(23.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = tr("ဇာတ်လမ်းရွေး Mode · AI စစ်ဆေး/ရှာဖွေ", "Story Picker · Evaluate & Find"),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextPrimary,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = tr(
-                                        "Link စစ်ပြီး ကြည့်ချင်လား ဆုံးဖြတ် · System/နတ်ဘုရား ကားရှာ",
-                                        "Check if a link will perform well · Search System/Gods/Revenge",
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = null,
-                                tint = EmberRed,
-                            )
-                        }
-                    }
+                    HeroActionBanner(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = tr("ဇာတ်လမ်းရွေး Mode · AI စစ်ဆေး/ရှာဖွေ", "Story Picker · Evaluate & Find"),
+                        subtitle = tr(
+                            "Link စစ်ပြီး ကြည့်ချင်လား ဆုံးဖြတ် · System/နတ်ဘုရား ကားရှာ",
+                            "Check if a link will perform well · Search System/Gods/Revenge",
+                        ),
+                        onClick = onOpenStoryPicker,
+                        testTag = "hub_story_picker",
+                    )
+                }
+
+                // Manual Video Editor Mode (Full Render Tools + Cut Unwanted Parts + MP4 Export)
+                item {
+                    HeroActionBanner(
+                        icon = Icons.Rounded.ContentCut,
+                        title = tr("ကိုယ်တိုင်တည်းဖြတ်မည် · Manual Editor", "Manual Video Editor"),
+                        subtitle = tr(
+                            "Render tool အပြည့် + မလိုတဲ့အပိုင်းဖြတ် + MP4 ထုတ်ရန်",
+                            "Ratio, Blur Boxes, Overlays, Music & Cut unwanted parts",
+                        ),
+                        isNew = true,
+                        onClick = onOpenManualEditor,
+                        testTag = "hub_manual_editor",
+                    )
                 }
 
                 // 2x2 Grid Row 1: Episode Maker & Thumbnail Maker
@@ -467,6 +454,7 @@ private fun HeroActionBanner(
     subtitle: String,
     onClick: () -> Unit,
     testTag: String,
+    isNew: Boolean = false,
 ) {
     val shape = RoundedCornerShape(18.dp)
     Box(
@@ -475,11 +463,12 @@ private fun HeroActionBanner(
             .clip(shape)
             .background(Brush.horizontalGradient(listOf(EmberRed, EmberDeep)))
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 16.dp)
             .testTag(testTag),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -516,6 +505,23 @@ private fun HeroActionBanner(
                 contentDescription = null,
                 tint = TextPrimary,
             )
+        }
+        if (isNew) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 8.dp, end = 12.dp),
+                shape = RoundedCornerShape(50),
+                color = ObsidianBg.copy(alpha = 0.82f),
+            ) {
+                Text(
+                    text = "NEW",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
         }
     }
 }

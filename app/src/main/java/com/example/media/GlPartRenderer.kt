@@ -95,7 +95,7 @@ class GlPartRenderer(private val context: Context) {
         private const val TIMEOUT_US = 500L
         private const val MAX_IDLE_POLLS = 800
         private const val MAX_PART_DRAIN_POLLS = 180
-        private const val SEQUENTIAL_SKIP_WINDOW_US = 8_000_000L
+        private const val SEQUENTIAL_SKIP_WINDOW_US = 12_000_000L
         const val DEFAULT_IFRAME_INTERVAL_SEC = 2
 
         /**
@@ -141,6 +141,40 @@ class GlPartRenderer(private val context: Context) {
                 encoder.configure(buildFormat(withTurboTuning = false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
             return encoder
+        }
+
+        /**
+         * Configures the hardware video decoder with realtime priority and high operating rate
+         * so offline rendering decodes as fast as the SoC allows rather than pacing at 30fps.
+         * Falls back safely if a device decoder rejects the optional tuning keys.
+         */
+        internal fun createAndConfigureFastDecoder(
+            sourceSpecs: SourceVideoSpecs,
+            outputSurface: Surface,
+        ): MediaCodec {
+            val decoder = MediaCodec.createDecoderByType(sourceSpecs.mimeType)
+            val baseFormat = sourceSpecs.mediaFormat
+            val tunedApplied = try {
+                baseFormat.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                baseFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+                decoder.configure(baseFormat, outputSurface, null, 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (!tunedApplied) {
+                runCatching { decoder.reset() }
+                runCatching {
+                    // Strip tuning keys before retrying safe default configuration
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        baseFormat.removeKey(MediaFormat.KEY_OPERATING_RATE)
+                        baseFormat.removeKey(MediaFormat.KEY_PRIORITY)
+                    }
+                }
+                decoder.configure(baseFormat, outputSurface, null, 0)
+            }
+            decoder.start()
+            return decoder
         }
 
         fun inspectSourceVideo(sourceFile: File): SourceVideoSpecs {
@@ -984,10 +1018,7 @@ class GlPartRenderer(private val context: Context) {
                 setDataSource(sourceFile.absolutePath)
                 selectTrack(sourceSpecs.videoTrackIndex)
             }
-            decoder = MediaCodec.createDecoderByType(sourceSpecs.mimeType).apply {
-                configure(sourceSpecs.mediaFormat, textureSurface.surface, null, 0)
-                start()
-            }
+            decoder = createAndConfigureFastDecoder(sourceSpecs, textureSurface.surface)
             muxer = MediaMuxer(outputVideoFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
             val totalParts = timeline.size
@@ -1088,25 +1119,29 @@ class GlPartRenderer(private val context: Context) {
                     if (isCancelled.get()) throw InterruptedException("Render cancelled")
 
                     if (!partInputStopped) {
-                        val sampleTimeUs = extractor.sampleTime
-                        if (sampleTimeUs < 0L) {
-                            extractorAtEof = true
-                            partInputStopped = true
-                        } else if (sampleTimeUs > clipEndUs) {
-                            partInputStopped = true
-                        } else {
-                            val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
-                            if (inIdx >= 0) {
-                                val inBuf = decoder.getInputBuffer(inIdx)
-                                val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
-                                if (sampleSize < 0) {
-                                    extractorAtEof = true
-                                    partInputStopped = true
-                                } else {
-                                    decoder.queueInputBuffer(inIdx, 0, sampleSize, sampleTimeUs, 0)
-                                    extractor.advance()
-                                }
+                        var burst = 0
+                        while (burst < 4 && !partInputStopped) {
+                            val sampleTimeUs = extractor.sampleTime
+                            if (sampleTimeUs < 0L) {
+                                extractorAtEof = true
+                                partInputStopped = true
+                                break
+                            } else if (sampleTimeUs > clipEndUs) {
+                                partInputStopped = true
+                                break
                             }
+                            val inIdx = decoder.dequeueInputBuffer(if (burst == 0) TIMEOUT_US else 0L)
+                            if (inIdx < 0) break
+                            val inBuf = decoder.getInputBuffer(inIdx)
+                            val sampleSize = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
+                            if (sampleSize < 0) {
+                                extractorAtEof = true
+                                partInputStopped = true
+                                break
+                            }
+                            decoder.queueInputBuffer(inIdx, 0, sampleSize, sampleTimeUs, 0)
+                            extractor.advance()
+                            burst++
                         }
                     }
 
@@ -1192,7 +1227,7 @@ class GlPartRenderer(private val context: Context) {
                                 eglSurface.swapBuffers()
                                 partFrameCount++
                                 totalFrameCount++
-                                drainEncoder(false)
+                                if ((partFrameCount and 1) == 0) drainEncoder(false)
                             }
 
                             if (pastEnd || (extractorAtEof && partInputStopped && partFrameCount > 0)) {
@@ -1576,8 +1611,8 @@ private class GlPartScene {
     }
 
     private fun ensureBlurFbos(outputWidth: Int, outputHeight: Int) {
-        val targetW = (outputWidth / 10).coerceIn(64, 160)
-        val targetH = (outputHeight / 10).coerceIn(64, 160)
+        val targetW = (outputWidth / 12).coerceIn(56, 128)
+        val targetH = (outputHeight / 12).coerceIn(56, 128)
         if (blurFboA != 0 && blurFboB != 0 && blurFboW == targetW && blurFboH == targetH) return
         deleteBlurFbos()
         val a = createFboAndTexture(targetW, targetH)
@@ -1864,9 +1899,8 @@ private class GlPartScene {
                 GLES20.glUniform1f(vClipBoundsLoc, 0f)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-                val bgPasses = if (blurStrength > 0.65f) 2 else 1
-                val bgSpread = 1.0f + blurStrength.coerceIn(0f, 1f) * 1.25f
-                runGaussianPasses(bgPasses, bgSpread)
+                val bgSpread = 1.25f + blurStrength.coerceIn(0f, 1f) * 1.45f
+                runGaussianPasses(1, bgSpread)
 
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
                 GLES20.glViewport(0, 0, outputWidth, outputHeight)
@@ -1902,12 +1936,10 @@ private class GlPartScene {
             }
         }
 
-        // Pre-pass for Blur Box: downsample foreground frame & apply creamy separable Gaussian blur
+        // Pre-pass for Blur Box: downsample foreground frame & apply fast single-pass separable Gaussian blur
         if (bbEnabled && blurFboA != 0) {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFboA)
             GLES20.glViewport(0, 0, blurFboW, blurFboH)
-            GLES20.glClearColor(0f, 0f, 0f, 1f)
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             bindCommonVideoAttribs()
             setNeutralColorForDownsample()
             GLES20.glUniform2f(vScaleLoc, scales.fgScaleX, scales.fgScaleY)
@@ -1915,9 +1947,8 @@ private class GlPartScene {
             GLES20.glUniform1f(vClipBoundsLoc, 0f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-            val boxPasses = if (bbStrength >= 0.78f) 2 else 1
-            val boxSpread = 1.05f + bbStrength * 1.25f
-            runGaussianPasses(boxPasses, boxSpread)
+            val boxSpread = 1.35f + bbStrength * 1.45f
+            runGaussianPasses(1, boxSpread)
         }
 
         // Pass 2: Foreground frame (contain/crop + size + zoom + pan + mirror + look + feathered frosted blur box)
@@ -2292,6 +2323,7 @@ private class GlPartScene {
 
         float blurBoxMask(vec4 rect, float enabled) {
             if (enabled <= 0.5) return 0.0;
+            if (vTexCoord.x < rect.x || vTexCoord.x > rect.z || vTexCoord.y < rect.y || vTexCoord.y > rect.w) return 0.0;
             vec2 boxSize = max(rect.zw - rect.xy, vec2(0.001));
             vec2 feather = min(boxSize * 0.14, vec2(0.010 / max(uOutputAspect, 0.5), 0.012));
             float mLeft = rect.x <= 0.006 ? 1.0 : smoothstep(rect.x, rect.x + feather.x, vTexCoord.x);
@@ -2319,11 +2351,11 @@ private class GlPartScene {
                 color = blurredSample(clamped, uBlurStrength * 0.032);
             } else {
                 color = sampleTransformed(clamped);
-                if (uUseBlurTex > 0.5 && (uBlurBoxEnabled > 0.5 || uBlurBox1Enabled > 0.5 || uBlurBox2Enabled > 0.5)) {
-                    float m0 = blurBoxMask(uBlurBoxRect, uBlurBoxEnabled);
-                    float m1 = blurBoxMask(uBlurBox1Rect, uBlurBox1Enabled);
-                    float m2 = blurBoxMask(uBlurBox2Rect, uBlurBox2Enabled);
-                    float boxMask = max(max(m0, m1), m2);
+                if (uUseBlurTex > 0.5) {
+                    float boxMask = 0.0;
+                    if (uBlurBoxEnabled > 0.5) boxMask = blurBoxMask(uBlurBoxRect, 1.0);
+                    if (uBlurBox1Enabled > 0.5) boxMask = max(boxMask, blurBoxMask(uBlurBox1Rect, 1.0));
+                    if (uBlurBox2Enabled > 0.5) boxMask = max(boxMask, blurBoxMask(uBlurBox2Rect, 1.0));
                     if (boxMask > 0.001) {
                         vec3 frosted = applyFrostedVeil(texture2D(uBlurTex, vTexCoord).rgb);
                         color = vec4(mix(color.rgb, frosted, boxMask), 1.0);

@@ -370,15 +370,22 @@ fun ProjectPipelineScreen(
                     testTag = "step_card_2",
                 )
 
-                // Step 3: Translation
+                // Step 3: Translation / Short Recap Script
+                val isShortRecap = project.isShortRecapMode()
                 PipelineStepCard(
                     stepNumber = 3,
-                    title = tr("ဘာသာပြန်ရန် (Translation)", "Translation"),
+                    title = if (isShortRecap) {
+                        tr("15 မိနစ် အနှစ်ချုပ် ရေးရန် (Short Recap)", "Short Recap Script (~15 min)")
+                    } else {
+                        tr("ဘာသာပြန်ရန် (Translation)", "Translation")
+                    },
                     status = step3Status,
                     subtitle = when {
                         translationError != null -> translationError
                         isTranslating && translationStatusText.isNotBlank() -> translationStatusText
+                        isTranslating && isShortRecap -> tr("အနှစ်ချုပ် ရေးနေပါသည်...", "Writing short recap...")
                         isTranslating -> tr("ဘာသာပြန်နေပါသည်...", "Translating...")
+                        isShortRecap -> tr("ဇာတ်ကားရှည်မှ 10/15/20 မိနစ်စာ အနှစ်ချုပ် • Gemini / Manual", "Condense full movie to 10/15/20m recap")
                         else -> tr("မြန်မာ • Gemini / Manual", "Burmese • Gemini / Manual")
                     },
                     enabled = step3Status != StepStatus.LOCKED,

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -147,6 +148,7 @@ fun RenderScreen(
     var selectedPhotoId by remember { mutableStateOf<String?>(null) }
     var selectedTextId by remember { mutableStateOf<String?>(null) }
     var selectedBlurBoxId by remember { mutableStateOf<String?>(null) }
+    var selectedTargetHeight by remember { mutableStateOf<Int?>(720) }
 
     val readyVoiceClips = remember(segments) {
         segments.filter { it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() }
@@ -218,12 +220,12 @@ fun RenderScreen(
         }
     }
 
-    val estDims = remember(project.width, project.height, studioConfig.aspectRatioId, settings.preferHevc) {
+    val estDims = remember(project.width, project.height, studioConfig.aspectRatioId, settings.preferHevc, selectedTargetHeight) {
         RenderPipelineMath.computeOutputDimensions(
             displaySourceWidth = project.width,
             displaySourceHeight = project.height,
             look = LookSpec(aspectRatio = AspectRatioPreset.byId(studioConfig.aspectRatioId)),
-            targetHeight = null,
+            targetHeight = selectedTargetHeight,
             preferHevc = settings.preferHevc,
         )
     }
@@ -418,16 +420,56 @@ fun RenderScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val presets = listOf(
+                            480 to tr("⚡ အမြန်ဆုံး 480p", "⚡ Fast 480p"),
+                            720 to tr("မြန် + HD 720p", "Fast 720p"),
+                            null to tr("အပြည့် 1080p", "Full 1080p"),
+                        )
+                        presets.forEach { (heightVal, label) ->
+                            val isSelected = selectedTargetHeight == heightVal
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) EmberSoft else CardSurface,
+                                border = BorderStroke(1.dp, if (isSelected) EmberRed else SubtleBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { selectedTargetHeight = heightVal }
+                                    .testTag("render_quality_${heightVal ?: "full"}"),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) TextPrimary else TextSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     EmberGradientButton(
-                        text = if (hasExportedVideo) {
-                            tr("ဗီဒီယို ပြန်ထုတ်မည်", "Re-render Video")
-                        } else {
-                            tr("ဗီဒီယို စတင်ထုတ်မည်", "Start Render")
+                        text = when {
+                            hasExportedVideo && selectedTargetHeight != null -> tr("အမြန် ပြန်ထုတ်မည် (${selectedTargetHeight}p)", "Fast Re-render (${selectedTargetHeight}p)")
+                            hasExportedVideo -> tr("ဗီဒီယို ပြန်ထုတ်မည်", "Re-render Video")
+                            selectedTargetHeight == 480 -> tr("⚡ အမြန်ဆုံး စတင်ထုတ်မည် (480p)", "⚡ Fast Render (480p)")
+                            selectedTargetHeight == 720 -> tr("အမြန် HD စတင်ထုတ်မည် (720p)", "Fast HD Render (720p)")
+                            else -> tr("ဗီဒီယို စတင်ထုတ်မည်", "Start Render")
                         },
                         icon = Icons.Rounded.Movie,
                         enabled = canStartRender,
-                        onClick = { onStartRender(null) },
+                        onClick = { onStartRender(selectedTargetHeight) },
                         testTag = "start_render_button",
                     )
                     Spacer(Modifier.height(4.dp))

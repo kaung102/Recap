@@ -57,6 +57,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -117,6 +119,7 @@ fun HookMakerScreen(
     onSelectHookMode: (com.example.data.remote.HookMode) -> Unit = {},
     onToggleShortsVertical: (Boolean) -> Unit = {},
     onTogglePopCaptions: (Boolean) -> Unit = {},
+    onAdjustDramaClip: (startMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onExportTrailer: () -> Unit,
     onCancelExport: () -> Unit,
     onReset: () -> Unit,
@@ -139,14 +142,17 @@ fun HookMakerScreen(
     }
 
     val isColdOpen = uiState.hookMode == com.example.data.remote.HookMode.COLD_OPEN
+    val isDramaShort = uiState.hookMode == com.example.data.remote.HookMode.DRAMA_SHORT
+    val isSingleSelectMode = isColdOpen || isDramaShort
     val enabledClips = uiState.clips.filter { it.enabled }
     val selectedHookClip = enabledClips.firstOrNull()
     val selectedTotalMs = enabledClips.sumOf { it.durationMs }
     val targetTotalMs = uiState.targetMinutes * 60_000L
-    val shortsCapActive = !isColdOpen && uiState.shortsSafeCap && uiState.targetMinutes <= 3
+    val shortsCapActive = !isSingleSelectMode && uiState.shortsSafeCap && uiState.targetMinutes <= 3
     val effectiveTargetMs = if (shortsCapActive) minOf(targetTotalMs, 175_000L) else targetTotalMs
     val effectiveExportMs = when {
         isColdOpen && selectedHookClip != null -> selectedHookClip.durationMs + uiState.sourceDurationMs
+        isDramaShort && selectedHookClip != null -> selectedHookClip.durationMs
         shortsCapActive -> minOf(selectedTotalMs, 175_000L)
         else -> selectedTotalMs
     }
@@ -351,8 +357,9 @@ fun HookMakerScreen(
                         )
                         Spacer(Modifier.height(10.dp))
 
-                        // Mode selector: Cold-Open Hook + Full Video (featured), Story Short, Teaser Trailer
+                        // Mode selector: Cold-Open Hook, Drama Highlight Short (9:16), Story Short, Teaser Trailer
                         val coldOpenActive = uiState.hookMode == com.example.data.remote.HookMode.COLD_OPEN
+                        val dramaShortActive = uiState.hookMode == com.example.data.remote.HookMode.DRAMA_SHORT
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (coldOpenActive) EmberRed else CardSurface,
@@ -383,6 +390,42 @@ fun HookMakerScreen(
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (coldOpenActive) FontWeight.Bold else FontWeight.SemiBold,
                                     color = if (coldOpenActive) TextPrimary else TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (dramaShortActive) EmberRed else CardSurface,
+                            border = BorderStroke(1.dp, if (dramaShortActive) EmberRed else WarningAmber.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectHookMode(com.example.data.remote.HookMode.DRAMA_SHORT) }
+                                .testTag("hook_mode_${com.example.data.remote.HookMode.DRAMA_SHORT.id}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MovieFilter,
+                                    contentDescription = null,
+                                    tint = if (dramaShortActive) Color.White else WarningAmber,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = tr("ဒရာမာအဖြစ်ဆုံး အခန်းဖြတ် (9:16 Short)", "Best Drama Scene Cut (9:16 Short)"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (dramaShortActive) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = if (dramaShortActive) TextPrimary else TextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -431,6 +474,10 @@ fun HookMakerScreen(
                                 com.example.data.remote.HookMode.COLD_OPEN -> tr(
                                     "ဗီဒီယိုထဲက ဒရာမာအဆန်ဆုံး၊ ရင်ခုန်စရာအကောင်းဆုံး အခန်းလေးတစ်ခုကို ရွေးပြီး အစဆုံးမှာ စက္ကန့်အနည်းငယ် ပြပါမယ် — Hook ပြီးရင် ဗီဒီယိုအစ (0:00) ကနေ ပုံမှန်အတိုင်း ပြန်ဆက်ပြပါမယ်။",
                                     "Picks the single most dramatic moment and plays it first for a few seconds, then jumps back to 0:00 and plays the full video normally.",
+                                )
+                                com.example.data.remote.HookMode.DRAMA_SHORT -> tr(
+                                    "အပိုင်းတွေ မဆက်ဘဲ ဗီဒီယိုထဲက ဒရာမာအဖြစ်ဆုံး အခန်းတစ်ခုတည်းကိုသာ ဆက်တိုက်ဖြတ်ပြီး (ဥပမာ 50:00 နားက 3 မိနစ်စာ) 9:16 ဒေါင်လိုက် Short ထုတ်ပေးပါမယ်။",
+                                    "Cuts ONE continuous dramatic scene (no stitching — e.g. 3 minutes from minute 50) directly as a vertical 9:16 Short.",
                                 )
                                 com.example.data.remote.HookMode.STORY_SHORT -> tr(
                                     "Recap အရှည်ထဲက အဖွင့်ဟွတ်ခ် + အဓိကဇာတ်လမ်းအဆင့်ဆင့် + အဆုံးသတ်ကို သဘာဝကျကျ မပျက်ဘဲ ဆွဲဆောင်မှုရှိတဲ့ အတိုပြန်စီပေးပါမယ်။",
@@ -638,10 +685,10 @@ fun HookMakerScreen(
                             }
                         } else {
                             EmberGradientButton(
-                                text = if (isColdOpen) {
-                                    tr("AI နဲ့ ဒရာမာအဆန်ဆုံး Hook ရှာမည်", "Find Best Dramatic Hook")
-                                } else {
-                                    tr("AI နဲ့ Hook အခန်းများ ရွေးမည်", "Analyze & Pick Hook Clips")
+                                text = when {
+                                    isDramaShort -> tr("AI နဲ့ ဒရာမာအဖြစ်ဆုံး အခန်းရှာမည် (9:16)", "Find Best Drama Scene (9:16)")
+                                    isColdOpen -> tr("AI နဲ့ ဒရာမာအဆန်ဆုံး Hook ရှာမည်", "Find Best Dramatic Hook")
+                                    else -> tr("AI နဲ့ Hook အခန်းများ ရွေးမည်", "Analyze & Pick Hook Clips")
                                 },
                                 icon = Icons.Rounded.AutoAwesome,
                                 enabled = uiState.sourceUri != null && !uiState.isExporting,
@@ -669,10 +716,10 @@ fun HookMakerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (isColdOpen) {
-                                    tr("၃။ အဖွင့် Hook အခန်း ရွေးချယ်ရန် (၁ ခု)", "3. Pick 1 Opening Hook Clip")
-                                } else {
-                                    tr("၃။ ရွေးချယ်ထားသော အခန်းများ (${enabledClips.size})", "3. Selected Hook Clips (${enabledClips.size})")
+                                text = when {
+                                    isColdOpen -> tr("၃။ အဖွင့် Hook အခန်း ရွေးချယ်ရန် (၁ ခု)", "3. Pick 1 Opening Hook Clip")
+                                    isDramaShort -> tr("၃။ ဒရာမာအခန်း တစ်ခုတည်း ရွေးရန် (9:16 Short)", "3. Pick 1 Drama Scene (9:16 Short)")
+                                    else -> tr("၃။ ရွေးချယ်ထားသော အခန်းများ (${enabledClips.size})", "3. Selected Hook Clips (${enabledClips.size})")
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
@@ -682,10 +729,13 @@ fun HookMakerScreen(
                                 color = EmberSoft,
                             ) {
                                 Text(
-                                    text = if (isColdOpen && selectedHookClip != null) {
-                                        "${selectedHookClip.durationMs / 1000L}s + ${VideoMetadataHelper.formatDuration(uiState.sourceDurationMs)}"
-                                    } else {
-                                        "${VideoMetadataHelper.formatDuration(effectiveExportMs)} / ${VideoMetadataHelper.formatDuration(effectiveTargetMs)}"
+                                    text = when {
+                                        isColdOpen && selectedHookClip != null ->
+                                            "${selectedHookClip.durationMs / 1000L}s + ${VideoMetadataHelper.formatDuration(uiState.sourceDurationMs)}"
+                                        isDramaShort && selectedHookClip != null ->
+                                            "${VideoMetadataHelper.formatDuration(selectedHookClip.durationMs)} · 9:16"
+                                        else ->
+                                            "${VideoMetadataHelper.formatDuration(effectiveExportMs)} / ${VideoMetadataHelper.formatDuration(effectiveTargetMs)}"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = EmberRed,
@@ -720,6 +770,82 @@ fun HookMakerScreen(
                                 }
                             }
                         }
+                        if (isDramaShort && selectedHookClip != null && uiState.sourceDurationMs > 15_000L) {
+                            Spacer(Modifier.height(8.dp))
+                            val clipDurMs = selectedHookClip.durationMs.coerceIn(15_000L, minOf(uiState.sourceDurationMs, 10 * 60_000L))
+                            val maxStartMs = (uiState.sourceDurationMs - clipDurMs).coerceAtLeast(1_000L)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = CardSurface,
+                                border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = tr("ဖြတ်မည့်အပိုင်း (အပိုင်းမဆက် · 9:16)", "Single Continuous Cut (9:16)"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = WarningAmber,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "${VideoMetadataHelper.formatDuration(selectedHookClip.startMs)} → ${VideoMetadataHelper.formatDuration(selectedHookClip.endMs)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Slider(
+                                        value = selectedHookClip.startMs.toFloat().coerceIn(0f, maxStartMs.toFloat()),
+                                        onValueChange = { newStart ->
+                                            onAdjustDramaClip(newStart.toLong(), clipDurMs)
+                                        },
+                                        valueRange = 0f..maxStartMs.toFloat(),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = EmberRed,
+                                            activeTrackColor = EmberRed,
+                                            inactiveTrackColor = CardSurfaceElevated,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("hook_drama_start_slider"),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        listOf(
+                                            "-1m" to -60_000L,
+                                            "-10s" to -10_000L,
+                                            "+10s" to 10_000L,
+                                            "+1m" to 60_000L,
+                                        ).forEach { (label, deltaMs) ->
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onAdjustDramaClip(selectedHookClip.startMs + deltaMs, clipDurMs)
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, SubtleBorder),
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("hook_drama_nudge_${label.replace('-', 'm').replace('+', 'p')}"),
+                                            ) {
+                                                Text(label, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     itemsIndexed(uiState.clips, key = { _, c -> c.id }) { idx, clip ->
@@ -727,14 +853,14 @@ fun HookMakerScreen(
                             index = idx,
                             totalCount = uiState.clips.size,
                             clip = clip,
-                            singleSelectMode = isColdOpen,
+                            singleSelectMode = isSingleSelectMode,
                             onToggle = { onToggleClip(clip.id) },
                             onMoveUp = { onMoveClip(idx, idx - 1) },
                             onMoveDown = { onMoveClip(idx, idx + 1) },
                         )
                     }
 
-                    // Ending Call-to-Action Card (auto-burned onto final seconds of Teaser / Story Short)
+                    // Ending Call-to-Action Card (auto-burned onto final seconds of Teaser / Story Short / Drama Short)
                     if (!isColdOpen) item {
                         DarkStudioCard {
                             Row(
@@ -979,13 +1105,16 @@ fun HookMakerScreen(
                                     )
                                 }
                                 EmberGradientButton(
-                                    text = if (isColdOpen) {
-                                        tr(
+                                    text = when {
+                                        isDramaShort -> tr(
+                                            "ဒရာမာ 9:16 Short ထုတ်မည် (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
+                                            "Export 9:16 Drama Short (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
+                                        )
+                                        isColdOpen -> tr(
                                             "အဖွင့် Hook + ဗီဒီယိုအပြည့် ထုတ်မည် (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
                                             "Export Hook + Full Video (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
                                         )
-                                    } else {
-                                        tr(
+                                        else -> tr(
                                             "Hook Trailer MP4 ထုတ်မည် (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
                                             "Export Hook Trailer MP4 (${VideoMetadataHelper.formatDuration(effectiveExportMs)})",
                                         )
@@ -1012,10 +1141,10 @@ fun HookMakerScreen(
                                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(28.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (isColdOpen) {
-                                            tr("Cold-Open Hook + ဗီဒီယိုအပြည့် အဆင်သင့်ဖြစ်ပါပြီ!", "Cold-Open Hook Video Saved!")
-                                        } else {
-                                            tr("Hook Trailer အဆင်သင့်ဖြစ်ပါပြီ!", "Hook Trailer Saved!")
+                                        text = when {
+                                            isDramaShort -> tr("ဒရာမာအခန်း 9:16 Short အဆင်သင့်ဖြစ်ပါပြီ!", "9:16 Drama Short Saved!")
+                                            isColdOpen -> tr("Cold-Open Hook + ဗီဒီယိုအပြည့် အဆင်သင့်ဖြစ်ပါပြီ!", "Cold-Open Hook Video Saved!")
+                                            else -> tr("Hook Trailer အဆင်သင့်ဖြစ်ပါပြီ!", "Hook Trailer Saved!")
                                         },
                                         style = MaterialTheme.typography.titleMedium,
                                         color = TextPrimary,
