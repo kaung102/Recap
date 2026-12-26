@@ -76,6 +76,12 @@ class EdgeTtsClient {
     @Volatile
     private var clockSkewSeconds: Double = 0.0
 
+    @Volatile
+    private var preferredProfileIndex: Int = 0
+
+    @Volatile
+    var secMsGecV2TokenProvider: ((ticks100ns: Long, trustedClientToken: String) -> String?)? = null
+
     suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val mp3Bytes = synthesizeMp3Bytes(
@@ -134,24 +140,46 @@ class EdgeTtsClient {
         request: EdgeTtsRequest,
         allowSkewRetry: Boolean,
     ): ByteArray {
-        val result = runWebSocketOnce(request)
-        if (result.isSuccess) return result.getOrThrow()
+        val profiles = HANDSHAKE_PROFILES
+        val startIdx = preferredProfileIndex.coerceIn(0, profiles.lastIndex)
+        var skewedOnce = false
+        var lastError: Throwable? = null
+        var sawAuthReject = false
 
-        val err = result.exceptionOrNull()
-        if (allowSkewRetry && err is ClockSkewException && err.serverDateHeader != null) {
-            adjustClockSkew(err.serverDateHeader)
-            val retryResult = runWebSocketOnce(request)
-            if (retryResult.isSuccess) return retryResult.getOrThrow()
-            val retryErr = retryResult.exceptionOrNull()
-            if (retryErr is ClockSkewException) {
-                throw EdgeTtsHandshakeRejectedException(HTTP_403_EXPLANATION)
+        for (offset in profiles.indices) {
+            val idx = (startIdx + offset) % profiles.size
+            val profile = profiles[idx]
+            var result = runWebSocketOnce(request, profile)
+            if (result.isSuccess) {
+                preferredProfileIndex = idx
+                return result.getOrThrow()
             }
-            throw retryErr ?: IllegalStateException("Microsoft Edge TTS failed.")
+
+            var err = result.exceptionOrNull()
+            if (allowSkewRetry && !skewedOnce && err is ClockSkewException && err.serverDateHeader != null) {
+                adjustClockSkew(err.serverDateHeader)
+                skewedOnce = true
+                result = runWebSocketOnce(request, profile)
+                if (result.isSuccess) {
+                    preferredProfileIndex = idx
+                    return result.getOrThrow()
+                }
+                err = result.exceptionOrNull()
+            }
+
+            lastError = err
+            if (err is ClockSkewException || err is EdgeTtsHandshakeRejectedException) {
+                sawAuthReject = true
+                continue
+            }
+            // Non-auth network error: retry immediately only via outer caller or propagate
+            break
         }
-        if (err is ClockSkewException) {
+
+        if (sawAuthReject) {
             throw EdgeTtsHandshakeRejectedException(HTTP_403_EXPLANATION)
         }
-        throw err ?: IllegalStateException("Microsoft Edge TTS failed.")
+        throw lastError ?: IllegalStateException("Microsoft Edge TTS failed.")
     }
 
     class EdgeTtsHandshakeRejectedException(message: String) : IllegalStateException(message)
@@ -161,28 +189,47 @@ class EdgeTtsClient {
         val serverDateHeader: String?,
     ) : IllegalStateException(message)
 
-    private suspend fun runWebSocketOnce(request: EdgeTtsRequest): Result<ByteArray> =
+    private suspend fun runWebSocketOnce(
+        request: EdgeTtsRequest,
+        profile: EdgeHandshakeProfile,
+    ): Result<ByteArray> =
         suspendCancellableCoroutine { cont ->
             val connectionId = UUID.randomUUID().toString().replace("-", "")
             val requestId = UUID.randomUUID().toString().replace("-", "")
-            val secMsGec = generateSecMsGec(
-                unixTimeSeconds = (System.currentTimeMillis() / 1000.0) + clockSkewSeconds
-            )
-            val url = "$WSS_BASE_URL?TrustedClientToken=$TRUSTED_CLIENT_TOKEN" +
+            val adjustedUnixSec = (System.currentTimeMillis() / 1000.0) + clockSkewSeconds
+            val ticks100ns = computeWindowsTicksRounded300s(adjustedUnixSec)
+            val secMsGec = if (profile.isV2) {
+                secMsGecV2TokenProvider?.invoke(ticks100ns, TRUSTED_CLIENT_TOKEN)
+                    ?: generateSecMsGecFromTicks(ticks100ns)
+            } else {
+                generateSecMsGecFromTicks(ticks100ns)
+            }
+            val authParam = if (profile.useApimKeyParam) {
+                "Ocp-Apim-Subscription-Key=$TRUSTED_CLIENT_TOKEN"
+            } else {
+                "TrustedClientToken=$TRUSTED_CLIENT_TOKEN"
+            }
+            val url = "${profile.wssBaseUrl}?$authParam" +
                 "&ConnectionId=$connectionId" +
                 "&Sec-MS-GEC=$secMsGec" +
-                "&Sec-MS-GEC-Version=$SEC_MS_GEC_VERSION"
+                "&Sec-MS-GEC-Version=${profile.secMsGecVersion}"
 
-            val httpReq = Request.Builder()
+            val httpReqBuilder = Request.Builder()
                 .url(url)
                 .header("Pragma", "no-cache")
                 .header("Cache-Control", "no-cache")
                 .header("Origin", EDGE_ORIGIN)
-                .header("User-Agent", EDGE_USER_AGENT)
+                .header("User-Agent", profile.userAgent)
                 .header("Accept-Encoding", "gzip, deflate, br")
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .header("Cookie", "muid=${generateMuid()};")
-                .build()
+            if (profile.isV2) {
+                httpReqBuilder
+                    .header("Sec-CH-UA", "\"Microsoft Edge\";v=\"${profile.majorVersion}\", \"Chromium\";v=\"${profile.majorVersion}\", \"Not:A-Brand\";v=\"24\"")
+                    .header("Sec-CH-UA-Mobile", "?0")
+                    .header("Sec-CH-UA-Platform", "\"Windows\"")
+            }
+            val httpReq = httpReqBuilder.build()
 
             val audioOut = ByteArrayOutputStream()
             val finished = AtomicBoolean(false)
@@ -245,9 +292,9 @@ class EdgeTtsClient {
                             val code = response?.code
                             val dateHeader = response?.header("Date")
                             val ex = when {
-                                code == 403 && !dateHeader.isNullOrBlank() ->
+                                (code == 403 || code == 401) && !dateHeader.isNullOrBlank() ->
                                     ClockSkewException(HTTP_403_EXPLANATION, dateHeader)
-                                code == 403 ->
+                                code == 403 || code == 401 ->
                                     EdgeTtsHandshakeRejectedException(HTTP_403_EXPLANATION)
                                 code != null ->
                                     IllegalStateException("Edge TTS connection failed (HTTP $code): ${t.localizedMessage ?: "forbidden"}")
@@ -392,29 +439,90 @@ class EdgeTtsClient {
             }
         }
 
+        data class EdgeHandshakeProfile(
+            val id: String,
+            val wssBaseUrl: String,
+            val majorVersion: String,
+            val secMsGecVersion: String,
+            val isV2: Boolean = false,
+            val useApimKeyParam: Boolean = false,
+        ) {
+            val userAgent: String
+                get() = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$majorVersion.0.0.0 Safari/537.36 Edg/$majorVersion.0.0.0"
+        }
+
         const val TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
         const val CHROMIUM_FULL_VERSION = "143.0.3650.75"
         const val SEC_MS_GEC_VERSION = "1-$CHROMIUM_FULL_VERSION"
         const val WSS_BASE_URL = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+        const val WSS_MS_EDGE_SERVICES_URL = "wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1"
         const val EDGE_ORIGIN = "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold"
         const val EDGE_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
 
+        val HANDSHAKE_PROFILES: List<EdgeHandshakeProfile> = listOf(
+            EdgeHandshakeProfile(
+                id = "bing-v1-143",
+                wssBaseUrl = WSS_BASE_URL,
+                majorVersion = "143",
+                secMsGecVersion = "1-143.0.3650.75",
+            ),
+            EdgeHandshakeProfile(
+                id = "msedge-v1-143",
+                wssBaseUrl = WSS_MS_EDGE_SERVICES_URL,
+                majorVersion = "143",
+                secMsGecVersion = "1-143.0.3650.75",
+                useApimKeyParam = true,
+            ),
+            EdgeHandshakeProfile(
+                id = "bing-v2-143",
+                wssBaseUrl = WSS_BASE_URL,
+                majorVersion = "143",
+                secMsGecVersion = "2-143.0.3650.75",
+                isV2 = true,
+            ),
+            EdgeHandshakeProfile(
+                id = "msedge-v2-143",
+                wssBaseUrl = WSS_MS_EDGE_SERVICES_URL,
+                majorVersion = "143",
+                secMsGecVersion = "2-143.0.3650.75",
+                isV2 = true,
+                useApimKeyParam = true,
+            ),
+            EdgeHandshakeProfile(
+                id = "bing-v1-130",
+                wssBaseUrl = WSS_BASE_URL,
+                majorVersion = "130",
+                secMsGecVersion = "1-130.0.2849.68",
+            ),
+        )
+
         const val HTTP_403_EXPLANATION =
-            "Edge TTS (HTTP 403): Microsoft က Sec-MS-GEC v2 လုံခြုံရေးစနစ်သစ် ပြောင်းလိုက်သဖြင့် တိုက်ရိုက်ချိတ်ဆက်မှု ပိတ်ထားပါသည်။ Nara (Offline) သို့မဟုတ် VoxCPM2 ကို ပြောင်းသုံးပေးပါ။"
+            "Edge TTS (HTTP 403): Microsoft လုံခြုံရေး (Sec-MS-GEC v1/v2) စနစ်ကို profile အားလုံးဖြင့် စမ်းသပ်ချိတ်ဆက်ပြီးသော်လည်း ပိတ်ထားဆဲဖြစ်ပါသည်။ အသံသွင်းပြီးသား စာကြောင်းများ မပျောက်ဘဲ သိမ်းထားပြီးဖြစ်ပါသည်။ Nara (Offline), Gemini TTS သို့မဟုတ် Phone TTS ကို ပြောင်းသုံးပြီး ဆက်သွင်းနိုင်ပါသည်။"
 
         private const val WIN_EPOCH_SECONDS = 11644473600L
-        private const val S_TO_NS = 10_000_000.0
+        private const val TICKS_PER_SECOND = 10_000_000L
         private const val OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3"
+
+        /**
+         * Exact 64-bit integer Windows FILETIME tick calculation rounded down to 5-minute (300s) blocks.
+         * Avoids IEEE-754 Double precision loss on 17-digit tick counts.
+         */
+        fun computeWindowsTicksRounded300s(unixTimeSeconds: Double): Long {
+            val winSec = kotlin.math.floor(unixTimeSeconds).toLong() + WIN_EPOCH_SECONDS
+            val roundedSec = winSec - Math.floorMod(winSec, 300L)
+            return roundedSec * TICKS_PER_SECOND
+        }
 
         /**
          * Computes the Microsoft Edge Read Aloud Sec-MS-GEC token (SHA-256 uppercase hex).
          */
         fun generateSecMsGec(unixTimeSeconds: Double): String {
-            var ticks = unixTimeSeconds + WIN_EPOCH_SECONDS.toDouble()
-            ticks -= (ticks % 300.0)
-            ticks *= S_TO_NS
-            val strToHash = String.format(Locale.US, "%.0f%s", ticks, TRUSTED_CLIENT_TOKEN)
+            return generateSecMsGecFromTicks(computeWindowsTicksRounded300s(unixTimeSeconds))
+        }
+
+        fun generateSecMsGecFromTicks(ticks100ns: Long): String {
+            val strToHash = "$ticks100ns$TRUSTED_CLIENT_TOKEN"
             val digest = MessageDigest.getInstance("SHA-256").digest(strToHash.toByteArray(Charsets.US_ASCII))
             return digest.joinToString("") { "%02X".format(it) }
         }

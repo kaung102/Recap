@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +94,7 @@ import com.example.ui.theme.SuccessGreenBorder
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.util.RenderPostShareHelper
 import java.io.File
 
 @Composable
@@ -124,6 +126,8 @@ fun RenderScreen(
     val studioConfig = remember(settings.renderStudioConfigJson) {
         RenderStudioConfig.fromJson(settings.renderStudioConfigJson)
     }
+    val latestStudioConfig by rememberUpdatedState(studioConfig)
+    val latestOnUpdateStudioConfig by rememberUpdatedState(onUpdateStudioConfig)
 
     // Switch immediately into the full-screen live rendering progress view matching the video
     if (uiState.isRendering) {
@@ -142,6 +146,7 @@ fun RenderScreen(
     var showWatermarksSheet by remember { mutableStateOf(false) }
     var selectedPhotoId by remember { mutableStateOf<String?>(null) }
     var selectedTextId by remember { mutableStateOf<String?>(null) }
+    var selectedBlurBoxId by remember { mutableStateOf<String?>(null) }
 
     val readyVoiceClips = remember(segments) {
         segments.filter { it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).exists() }
@@ -234,6 +239,9 @@ fun RenderScreen(
     if (uiState.showDoneScreen && hasExportedVideo && exportedFile != null) {
         val ratioLabel = AspectRatioPreset.byId(studioConfig.aspectRatioId).label
         val doneDurMs = if (isSubtitleMode) project.durationMs else totalVoiceMs.coerceAtLeast(project.durationMs)
+        val storySummary = remember(project.name, segments) {
+            RenderPostShareHelper.buildStorySummary(project.name, segments)
+        }
         RenderDoneScreen(
             exportedFile = exportedFile,
             aspectRatioLabel = ratioLabel,
@@ -241,6 +249,8 @@ fun RenderScreen(
             peakBatteryTempC = uiState.peakBatteryTempC,
             savedToGallery = uiState.savedToGallery,
             srtSaved = uiState.srtSaved,
+            projectTitle = project.name,
+            storySummary = storySummary,
             onBack = onBack,
             onEditAgain = onDismissDoneScreen,
             onSaveToGallery = onSaveToGallery,
@@ -459,36 +469,68 @@ fun RenderScreen(
                     previewSubtitleText = previewSubtitleText,
                     selectedPhotoId = selectedPhotoId,
                     selectedTextId = selectedTextId,
-                    onSelectPhoto = { selectedPhotoId = it },
-                    onSelectText = { selectedTextId = it },
+                    selectedBlurBoxId = selectedBlurBoxId,
+                    onSelectPhoto = {
+                        selectedPhotoId = it
+                        if (it != null) {
+                            selectedTextId = null
+                            selectedBlurBoxId = null
+                        }
+                    },
+                    onSelectText = {
+                        selectedTextId = it
+                        if (it != null) {
+                            selectedPhotoId = null
+                            selectedBlurBoxId = null
+                        }
+                    },
+                    onSelectBlurBox = {
+                        selectedBlurBoxId = it
+                        if (it != null) {
+                            selectedPhotoId = null
+                            selectedTextId = null
+                        }
+                    },
                     onMovePhoto = { id, cx, cy ->
-                        onUpdateStudioConfig(
-                            studioConfig.copy(
-                                photoOverlays = studioConfig.photoOverlays.map {
+                        val cur = latestStudioConfig
+                        latestOnUpdateStudioConfig(
+                            cur.copy(
+                                photoOverlays = cur.photoOverlays.map {
                                     if (it.id == id) it.copy(centerX = cx, centerY = cy) else it
                                 }
                             )
                         )
                     },
                     onMoveText = { id, cx, cy ->
-                        onUpdateStudioConfig(
-                            studioConfig.copy(
-                                textOverlays = studioConfig.textOverlays.map {
+                        val cur = latestStudioConfig
+                        latestOnUpdateStudioConfig(
+                            cur.copy(
+                                textOverlays = cur.textOverlays.map {
                                     if (it.id == id) it.copy(centerX = cx, centerY = cy) else it
                                 }
                             )
                         )
                     },
                     onMoveSubtitle = { cx, cy ->
-                        onUpdateStudioConfig(
-                            studioConfig.copy(subtitleCenterX = cx, subtitleCenterY = cy)
+                        val cur = latestStudioConfig
+                        latestOnUpdateStudioConfig(
+                            cur.copy(subtitleCenterX = cx, subtitleCenterY = cy)
                         )
                     },
                     onUpdateBlurBox = { l, t, w, h ->
-                        onUpdateStudioConfig(
-                            studioConfig.copy(
-                                blurBox = studioConfig.blurBox.copy(left = l, top = t, width = w, height = h)
+                        val cur = latestStudioConfig
+                        latestOnUpdateStudioConfig(
+                            cur.copy(
+                                blurBox = cur.blurBox.copy(left = l, top = t, width = w, height = h)
                             )
+                        )
+                    },
+                    onUpdateBlurBoxById = { id, l, t, w, h ->
+                        val cur = latestStudioConfig
+                        latestOnUpdateStudioConfig(
+                            cur.updateBlurBoxById(id) {
+                                it.copy(left = l, top = t, width = w, height = h)
+                            }
                         )
                     },
                     isExpanded = isPreviewExpanded,
@@ -508,6 +550,7 @@ fun RenderScreen(
                     bgmVolume = settings.renderBgmVolume,
                     selectedPhotoId = selectedPhotoId,
                     selectedTextId = selectedTextId,
+                    selectedBlurBoxId = selectedBlurBoxId,
                     onUpdateConfig = onUpdateStudioConfig,
                     onToggleBurnSubtitles = { checked ->
                         onUpdateSettings(syncMode, checked, project.originalAudioVolume)
@@ -521,6 +564,7 @@ fun RenderScreen(
                     onPickOverlayPhoto = onAddOverlayPhotoUri,
                     onSelectPhoto = { selectedPhotoId = it },
                     onSelectText = { selectedTextId = it },
+                    onSelectBlurBox = { selectedBlurBoxId = it },
                     onPickBgm = onPickBgmUri,
                     onClearBgm = onClearBgm,
                     onUpdateBgmVolume = onUpdateBgmVolume,

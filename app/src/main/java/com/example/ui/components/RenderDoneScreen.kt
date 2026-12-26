@@ -1,9 +1,13 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,14 +31,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,7 +78,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.core.net.toUri
 import com.example.media.VideoMetadataHelper
+import com.example.util.RenderPostShareHelper
 import com.example.ui.i18n.LocalIsBurmese
 import com.example.ui.i18n.tr
 import com.example.ui.i18n.trText
@@ -96,6 +107,8 @@ fun RenderDoneScreen(
     peakBatteryTempC: Float?,
     savedToGallery: Boolean,
     srtSaved: Boolean,
+    projectTitle: String = "",
+    storySummary: String = "",
     onBack: () -> Unit,
     onEditAgain: () -> Unit,
     onSaveToGallery: () -> Unit,
@@ -463,6 +476,226 @@ fun RenderDoneScreen(
                         Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(tr("Gallery ဖွင့်ရန်", "Open gallery"), fontWeight = FontWeight.Medium)
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                // Post-render YouTube Thumbnail / Title / Description / ChatGPT Prep Card
+                val effectiveSummary = remember(projectTitle, storySummary) {
+                    storySummary.trim().ifBlank {
+                        RenderPostShareHelper.buildStorySummary(
+                            projectTitle = projectTitle,
+                            translatedLines = emptyList(),
+                        )
+                    }
+                }
+                val chatGptPrompt = remember(projectTitle, effectiveSummary) {
+                    RenderPostShareHelper.buildChatGptThumbnailPrompt(projectTitle, effectiveSummary)
+                }
+                val titleAndDesc = remember(projectTitle, effectiveSummary) {
+                    RenderPostShareHelper.buildTitleAndDescription(projectTitle, effectiveSummary)
+                }
+
+                fun copyToClipboard(label: String, text: String, toastMsg: String) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+                    Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+                }
+
+                fun openChatGptWithPrompt() {
+                    copyToClipboard(
+                        label = "ChatGPT Thumbnail Prompt",
+                        text = chatGptPrompt,
+                        toastMsg = trText(
+                            isBurmese,
+                            "Prompt ကူးပြီးပါပြီ — ChatGPT ထဲ Paste လုပ်လိုက်ပါ",
+                            "Prompt copied — paste it into ChatGPT",
+                        ),
+                    )
+                    val appIntent = context.packageManager.getLaunchIntentForPackage("com.openai.chatgpt")?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val launchedApp = appIntent != null && runCatching {
+                        context.startActivity(appIntent)
+                    }.isSuccess
+                    if (!launchedApp) {
+                        val webIntent = Intent(Intent.ACTION_VIEW, "https://chatgpt.com/".toUri()).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { context.startActivity(webIntent) }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = CardSurface,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = EmberRed,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tr("Thumbnail & ခေါင်းစဉ် (ChatGPT)", "Thumbnail & Title (ChatGPT)"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary,
+                                )
+                                Text(
+                                    text = tr(
+                                        "Prompt အလိုအလျောက်ကူးပြီး ChatGPT သို့ တိုက်ရိုက်သွားနိုင်သည်",
+                                        "Auto-copies story prompt and opens ChatGPT",
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ObsidianBg,
+                            border = BorderStroke(1.dp, SubtleBorder.copy(alpha = 0.7f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = effectiveSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { openChatGptWithPrompt() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("done_open_chatgpt_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, EmberRed),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = EmberRed.copy(alpha = 0.14f),
+                                contentColor = TextPrimary,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = EmberRed, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = tr("ChatGPT သို့သွားမည် (Prompt ကူးပြီး)", "Open ChatGPT (Auto-copy Prompt)"),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                copyToClipboard(
+                                    label = "ChatGPT Prompt",
+                                    text = chatGptPrompt,
+                                    toastMsg = trText(isBurmese, "ChatGPT Prompt ကူးပြီးပါပြီ", "ChatGPT prompt copied"),
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("done_copy_chatgpt_prompt"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = CardSurfaceElevated,
+                                contentColor = TextPrimary,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = tr("ChatGPT Prompt ကူးမည်", "Copy ChatGPT Prompt"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    copyToClipboard(
+                                        label = "Story Summary",
+                                        text = effectiveSummary,
+                                        toastMsg = trText(isBurmese, "ဇာတ်လမ်းအကြောင်း ကူးပြီးပါပြီ", "Story summary copied"),
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("done_copy_story_summary"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = CardSurfaceElevated,
+                                    contentColor = TextPrimary,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = tr("ဇာတ်လမ်း", "Story"),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    copyToClipboard(
+                                        label = "Title & Description",
+                                        text = titleAndDesc,
+                                        toastMsg = trText(isBurmese, "ခေါင်းစဉ်နှင့် Description ကူးပြီးပါပြီ", "Title & Description copied"),
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("done_copy_title_desc"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = CardSurfaceElevated,
+                                    contentColor = TextPrimary,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.Title, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = tr("ခေါင်းစဉ်+Desc", "Title + Desc"),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
 

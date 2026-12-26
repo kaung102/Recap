@@ -41,11 +41,13 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -60,6 +62,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.AspectRatioPreset
+import com.example.media.BlurBoxSpec
 import com.example.media.FrameFillMode
 import com.example.media.LookFilterPreset
 import com.example.media.MirrorMode
@@ -120,6 +124,8 @@ fun RenderToolPanelContent(
     onClearBgm: () -> Unit,
     onUpdateBgmVolume: (Float) -> Unit,
     onOpenWatermarksSheet: () -> Unit,
+    selectedBlurBoxId: String? = null,
+    onSelectBlurBox: (String?) -> Unit = {},
 ) {
     DarkStudioCard {
         when (activeTab) {
@@ -145,6 +151,8 @@ fun RenderToolPanelContent(
                 burnSubtitles = burnSubtitles,
                 subtitleFontSizePx = subtitleFontSizePx,
                 subtitleShowBackdrop = subtitleShowBackdrop,
+                selectedBlurBoxId = selectedBlurBoxId,
+                onSelectBlurBox = onSelectBlurBox,
                 onUpdateConfig = onUpdateConfig,
                 onToggleBurnSubtitles = onToggleBurnSubtitles,
                 onUpdateSubtitleFontSize = onUpdateSubtitleFontSize,
@@ -473,6 +481,13 @@ private fun OverlayToolPanel(
     var newTextDraft by remember { mutableStateOf("") }
     var newTextColor by remember { mutableStateOf(STUDIO_COLOR_SWATCHES.first()) }
     var newTextBackdrop by remember { mutableStateOf(false) }
+    val activeTxtForSync = config.textOverlays.firstOrNull { it.id == selectedTextId } ?: config.textOverlays.firstOrNull()
+    LaunchedEffect(activeTxtForSync?.id) {
+        if (activeTxtForSync != null) {
+            newTextColor = activeTxtForSync.colorArgb
+            newTextBackdrop = activeTxtForSync.showBackdrop
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -566,8 +581,9 @@ private fun OverlayToolPanel(
             if (activePhoto != null) {
                 IconButton(
                     onClick = {
-                        onUpdateConfig(config.copy(photoOverlays = config.photoOverlays.filterNot { it.id == activePhoto.id }))
-                        onSelectPhoto(null)
+                        val remaining = config.photoOverlays.filterNot { it.id == activePhoto.id }
+                        onUpdateConfig(config.copy(photoOverlays = remaining))
+                        onSelectPhoto(remaining.firstOrNull()?.id)
                     },
                 ) {
                     Icon(Icons.Rounded.Delete, contentDescription = "Delete photo", tint = EmberRed)
@@ -606,7 +622,7 @@ private fun OverlayToolPanel(
         ) {
             OutlinedTextField(
                 value = newTextDraft,
-                onValueChange = { newTextDraft = it.take(36) },
+                onValueChange = { newTextDraft = it.take(60) },
                 placeholder = { Text("Enter text...") },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -616,7 +632,9 @@ private fun OverlayToolPanel(
                     unfocusedTextColor = TextPrimary,
                     cursorColor = EmberRed,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("overlay_text_input"),
             )
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -634,7 +652,8 @@ private fun OverlayToolPanel(
                         onUpdateConfig(config.copy(textOverlays = config.textOverlays + item))
                         onSelectText(item.id)
                         newTextDraft = ""
-                    },
+                    }
+                    .testTag("overlay_add_text_button"),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.Add, contentDescription = "Add text overlay", tint = Color.White)
@@ -704,8 +723,9 @@ private fun OverlayToolPanel(
                 if (activeTxt != null) {
                     IconButton(
                         onClick = {
-                            onUpdateConfig(config.copy(textOverlays = config.textOverlays.filterNot { it.id == activeTxt.id }))
-                            onSelectText(null)
+                            val remaining = config.textOverlays.filterNot { it.id == activeTxt.id }
+                            onUpdateConfig(config.copy(textOverlays = remaining))
+                            onSelectText(remaining.firstOrNull()?.id)
                         },
                     ) {
                         Icon(Icons.Rounded.Delete, contentDescription = "Delete text", tint = EmberRed)
@@ -839,6 +859,8 @@ private fun ExtrasToolPanel(
     burnSubtitles: Boolean,
     subtitleFontSizePx: Float,
     subtitleShowBackdrop: Boolean,
+    selectedBlurBoxId: String?,
+    onSelectBlurBox: (String?) -> Unit,
     onUpdateConfig: (RenderStudioConfig) -> Unit,
     onToggleBurnSubtitles: (Boolean) -> Unit,
     onUpdateSubtitleFontSize: (Float) -> Unit,
@@ -848,13 +870,228 @@ private fun ExtrasToolPanel(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SwitchSettingRow(
             title = tr("မူရင်းစာဖုံး Blur ကွက်", "Cover original subtitle Blur box"),
-            subtitle = tr("Preview ပေါ်မှာ ဆွဲရွှေ့ပြီး နေရာချပါ", "Drag on Preview to position"),
-            checked = config.blurBox.enabled,
-            onCheckedChange = { onUpdateConfig(config.copy(blurBox = config.blurBox.copy(enabled = it))) },
+            subtitle = tr("Blur ကွက် ၃ ခုအထိ ထည့်ပြီး Preview ပေါ်မှာ ဆွဲရွှေ့နိုင်ပါသည်", "Up to 3 blur boxes · drag on Preview to position"),
+            checked = config.blurBox.enabled || config.extraBlurBoxes.any { it.enabled },
+            onCheckedChange = { enabled ->
+                if (enabled) {
+                    val updated = config.copy(blurBox = config.blurBox.copy(enabled = true))
+                    onUpdateConfig(updated)
+                    onSelectBlurBox(updated.blurBox.id)
+                } else {
+                    onUpdateConfig(
+                        config.copy(
+                            blurBox = config.blurBox.copy(enabled = false),
+                            extraBlurBoxes = config.extraBlurBoxes.map { it.copy(enabled = false) },
+                        )
+                    )
+                }
+            },
         )
-        AnimatedVisibility(visible = config.blurBox.enabled) {
-            SliderLabeled(tr("Blur အား", "Blur strength"), "${config.blurBox.safeBlur}", config.blurBox.safeBlur.toFloat(), 2f..40f) { v ->
-                onUpdateConfig(config.copy(blurBox = config.blurBox.copy(blurStrength = v.roundToInt())))
+        AnimatedVisibility(visible = config.blurBox.enabled || config.extraBlurBoxes.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val allBoxes = config.allBlurBoxes
+                allBoxes.forEachIndexed { idx, box ->
+                    key(box.id) {
+                        val isSelected = selectedBlurBoxId == box.id || (selectedBlurBoxId == null && idx == 0)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardSurfaceElevated,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) EmberRed else SubtleBorder,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onSelectBlurBox(box.id) }
+                                            .padding(horizontal = 4.dp)
+                                            .testTag("select_blur_box_$idx"),
+                                    ) {
+                                        Text(
+                                            text = "Blur ${idx + 1}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isSelected) EmberRed else TextPrimary,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (box.enabled) tr("ဖွင့် · ${box.safeBlur}", "On · ${box.safeBlur}") else tr("ပိတ်", "Off"),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextMuted,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = box.enabled,
+                                        onCheckedChange = { checked ->
+                                            onSelectBlurBox(box.id)
+                                            onUpdateConfig(config.updateBlurBoxById(box.id) { it.copy(enabled = checked) })
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = EmberRed,
+                                        ),
+                                        modifier = Modifier.testTag("blur_box_toggle_$idx"),
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            val updated = config.removeBlurBoxById(box.id)
+                                            onUpdateConfig(updated)
+                                            onSelectBlurBox(updated.activeBlurBoxes.firstOrNull()?.id)
+                                        },
+                                        modifier = Modifier.testTag("delete_blur_box_$idx"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = tr("Blur ဖျက်ရန်", "Delete blur box"),
+                                            tint = if (allBoxes.size > 1) EmberSoft else TextSecondary,
+                                        )
+                                    }
+                                }
+                                AnimatedVisibility(visible = box.enabled) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onSelectBlurBox(box.id)
+                                                    onUpdateConfig(
+                                                        config.updateBlurBoxById(box.id) {
+                                                            it.copy(left = 0f, top = 0f, width = 1f)
+                                                        }
+                                                    )
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, SubtleBorder),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("blur_snap_top_$idx"),
+                                            ) {
+                                                Text(
+                                                    tr("အပေါ်အပြည့်", "Top Full"),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onSelectBlurBox(box.id)
+                                                    onUpdateConfig(
+                                                        config.updateBlurBoxById(box.id) {
+                                                            it.copy(
+                                                                left = 0f,
+                                                                top = (1f - it.safeHeight).coerceAtLeast(0f),
+                                                                width = 1f,
+                                                            )
+                                                        }
+                                                    )
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, SubtleBorder),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("blur_snap_bottom_$idx"),
+                                            ) {
+                                                Text(
+                                                    tr("အောက်အပြည့်", "Bottom Full"),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onSelectBlurBox(box.id)
+                                                    onUpdateConfig(
+                                                        config.updateBlurBoxById(box.id) {
+                                                            it.copy(left = 0f, width = 1f)
+                                                        }
+                                                    )
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, SubtleBorder),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("blur_snap_width_$idx"),
+                                            ) {
+                                                Text(
+                                                    tr("ဘေးအပြည့်", "Full Width"),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        SliderLabeled(
+                                            label = tr("Blur အား", "Blur strength"),
+                                            valueText = "${box.safeBlur}",
+                                            value = box.safeBlur.toFloat(),
+                                            range = 2f..40f,
+                                        ) { v ->
+                                            onSelectBlurBox(box.id)
+                                            onUpdateConfig(config.updateBlurBoxById(box.id) { it.copy(blurStrength = v.roundToInt()) })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (config.canAddBlurBox) {
+                    OutlinedButton(
+                        onClick = {
+                            val updated = config.addBlurBox()
+                            onUpdateConfig(updated)
+                            onSelectBlurBox(updated.extraBlurBoxes.lastOrNull()?.id)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, EmberRed.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EmberRed),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("add_blur_box_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = tr("Blur ထပ်ထည့်မည်", "Add blur box"),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            tr(
+                                "Blur ထပ်ထည့်မည် (${allBoxes.size}/${BlurBoxSpec.MAX_BLUR_BOXES})",
+                                "Add Blur Box (${allBoxes.size}/${BlurBoxSpec.MAX_BLUR_BOXES})",
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
             }
         }
 

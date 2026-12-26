@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +82,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.media.AspectRatioPreset
+import com.example.media.BlurBoxSpec
 import com.example.media.FrameFillMode
 import com.example.media.LookFilterPreset
 import com.example.media.MirrorMode
@@ -123,6 +125,9 @@ fun RenderPreviewPlayer(
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     modifier: Modifier = Modifier,
+    selectedBlurBoxId: String? = null,
+    onSelectBlurBox: (String?) -> Unit = {},
+    onUpdateBlurBoxById: ((String, Float, Float, Float, Float) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -201,8 +206,12 @@ fun RenderPreviewPlayer(
     var liveBlurSourceFromTexture by remember { mutableStateOf(false) }
     var blurredPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(config.blurBox.enabled, isPlaying, positionMs / 250L, isScrubbingTick, thumbBitmap) {
-        if (!config.blurBox.enabled) return@LaunchedEffect
+    val activeBlurBoxes = config.activeBlurBoxes
+    val hasAnyActiveBlur = activeBlurBoxes.isNotEmpty()
+    val maxActiveBlurStrength = activeBlurBoxes.maxOfOrNull { it.safeBlur } ?: 0
+
+    LaunchedEffect(hasAnyActiveBlur, isPlaying, positionMs / 250L, isScrubbingTick, thumbBitmap) {
+        if (!hasAnyActiveBlur) return@LaunchedEffect
         // Small delay after seek so ExoPlayer draws the new frame to TextureView
         if (!isPlaying && isScrubbingTick > 0L) delay(90L)
         val tv = textureViewRef
@@ -220,15 +229,14 @@ fun RenderPreviewPlayer(
         }
     }
 
-    LaunchedEffect(config.blurBox.enabled, config.blurBox.safeBlur, liveBlurSourceBitmap) {
-        if (!config.blurBox.enabled) {
+    LaunchedEffect(hasAnyActiveBlur, maxActiveBlurStrength, liveBlurSourceBitmap) {
+        if (!hasAnyActiveBlur) {
             blurredPreviewBitmap = null
             return@LaunchedEffect
         }
         val src = liveBlurSourceBitmap ?: thumbBitmap ?: return@LaunchedEffect
-        val strength = config.blurBox.safeBlur
         val result = withContext(Dispatchers.Default) {
-            buildBlurredPreviewBitmap(src, strength)
+            buildBlurredPreviewBitmap(src, maxActiveBlurStrength)
         }
         blurredPreviewBitmap = result
     }
@@ -261,29 +269,20 @@ fun RenderPreviewPlayer(
         buildLookColorMatrix(config.hueDegrees, filterPreset)
     }
 
-    // Local smooth drag/resize state for Blur Box so gestures never drop or stutter
+    // Local smooth drag/resize state for active Blur Boxes (up to 3) so gestures never drop or overshoot
     val latestOnUpdateBlurBox by rememberUpdatedState(onUpdateBlurBox)
-    var isDraggingBlur by remember { mutableStateOf(false) }
+    val latestOnUpdateBlurBoxById by rememberUpdatedState(onUpdateBlurBoxById)
+    val latestOnSelectBlurBox by rememberUpdatedState(onSelectBlurBox)
+    var activeDragBlurId by remember { mutableStateOf<String?>(null) }
     var dragBlurLeft by remember { mutableFloatStateOf(config.blurBox.safeLeft) }
     var dragBlurTop by remember { mutableFloatStateOf(config.blurBox.safeTop) }
     var dragBlurWidth by remember { mutableFloatStateOf(config.blurBox.safeWidth) }
     var dragBlurHeight by remember { mutableFloatStateOf(config.blurBox.safeHeight) }
 
-    LaunchedEffect(
-        config.blurBox.safeLeft,
-        config.blurBox.safeTop,
-        config.blurBox.safeWidth,
-        config.blurBox.safeHeight,
-        isDraggingBlur,
-    ) {
-        if (!isDraggingBlur) {
-            dragBlurLeft = config.blurBox.safeLeft
-            dragBlurTop = config.blurBox.safeTop
-            dragBlurWidth = config.blurBox.safeWidth
-            dragBlurHeight = config.blurBox.safeHeight
-        }
-    }
-
+    val latestOnSelectPhoto by rememberUpdatedState(onSelectPhoto)
+    val latestOnSelectText by rememberUpdatedState(onSelectText)
+    val latestOnMovePhoto by rememberUpdatedState(onMovePhoto)
+    val latestOnMoveText by rememberUpdatedState(onMoveText)
     val latestOnMoveSubtitle by rememberUpdatedState(onMoveSubtitle)
     var isDraggingSub by remember { mutableStateOf(false) }
     var dragSubX by remember { mutableFloatStateOf(config.subtitleCenterX) }
@@ -363,20 +362,32 @@ fun RenderPreviewPlayer(
                             },
                     )
 
-                    // Real Live Blur Box preview clipped identically over the video layer
-                    if (config.blurBox.enabled) {
-                        val bW = dragBlurWidth.coerceIn(0.08f, 1f)
-                        val bH = dragBlurHeight.coerceIn(0.05f, 1f)
-                        val bL = dragBlurLeft.coerceIn(0f, (1f - bW).coerceAtLeast(0f))
-                        val bT = dragBlurTop.coerceIn(0f, (1f - bH).coerceAtLeast(0f))
+                    // Real Live Blur Box preview clipped identically across all active blur boxes (up to 3)
+                    if (hasAnyActiveBlur) {
+                        val effectiveRects = activeBlurBoxes.map { box ->
+                            val rawL = if (activeDragBlurId == box.id) dragBlurLeft else box.safeLeft
+                            val rawT = if (activeDragBlurId == box.id) dragBlurTop else box.safeTop
+                            val rawW = if (activeDragBlurId == box.id) dragBlurWidth else box.safeWidth
+                            val rawH = if (activeDragBlurId == box.id) dragBlurHeight else box.safeHeight
+                            val w = rawW.coerceIn(0.08f, 1f)
+                            val h = rawH.coerceIn(0.05f, 1f)
+                            val l = rawL.coerceIn(0f, (1f - w).coerceAtLeast(0f))
+                            val t = rawT.coerceIn(0f, (1f - h).coerceAtLeast(0f))
+                            Rect(l, t, l + w, t + h)
+                        }
 
-                        val clipShape = remember(bL, bT, bW, bH) {
+                        val clipShape = remember(effectiveRects) {
                             GenericShape { size, _ ->
-                                val x0 = bL * size.width
-                                val y0 = bT * size.height
-                                val x1 = (bL + bW) * size.width
-                                val y1 = (bT + bH) * size.height
-                                addRect(Rect(x0, y0, x1, y1))
+                                effectiveRects.forEach { r ->
+                                    addRect(
+                                        Rect(
+                                            r.left * size.width,
+                                            r.top * size.height,
+                                            r.right * size.width,
+                                            r.bottom * size.height,
+                                        )
+                                    )
+                                }
                             }
                         }
 
@@ -448,242 +459,385 @@ fun RenderPreviewPlayer(
                         }
                     }
 
-                    // Fast Draggable & Resizable Blur Box Border + 48dp Corner Handles
-                    if (config.blurBox.enabled) {
-                        val bW = dragBlurWidth.coerceIn(0.08f, 1f)
-                        val bH = dragBlurHeight.coerceIn(0.05f, 1f)
-                        val bL = dragBlurLeft.coerceIn(0f, (1f - bW).coerceAtLeast(0f))
-                        val bT = dragBlurTop.coerceIn(0f, (1f - bH).coerceAtLeast(0f))
-
-                        val leftPx = (bL * frameWPx).roundToInt()
-                        val topPx = (bT * frameHPx).roundToInt()
-                        val rightPx = ((bL + bW) * frameWPx).roundToInt()
-                        val bottomPx = ((bT + bH) * frameHPx).roundToInt()
-                        val widthDp = frameW * bW
-                        val heightDp = frameH * bH
-                        val borderColor = if (isDraggingBlur) EmberRed else Color.White.copy(alpha = 0.90f)
+                    // Fast Draggable & Resizable Blur Boxes (up to 3) with Edge Snapping & 48dp Corner Handles
+                    if (hasAnyActiveBlur) {
                         val handleSizePx = with(density) { 48.dp.toPx() }
                         val halfHandlePx = handleSizePx / 2f
+                        val primaryEditableId = selectedBlurBoxId
+                            ?.takeIf { sel -> activeBlurBoxes.any { it.id == sel } }
+                            ?: activeBlurBoxes.firstOrNull()?.id
 
-                        // Box body (move gesture)
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(leftPx, topPx) }
-                                .size(widthDp, heightDp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(
-                                    Color.White.copy(
-                                        alpha = if (blurredPreviewBitmap != null) 0.04f else (0.28f + config.blurBox.normalizedShaderStrength * 0.36f)
-                                    )
-                                )
-                                .border(if (isDraggingBlur) 2.dp else 1.5.dp, borderColor, RoundedCornerShape(4.dp))
-                                .then(
-                                    if (!config.lockOverlays) {
-                                        Modifier.pointerInput(config.lockOverlays, frameWPx, frameHPx) {
-                                            detectDragGestures(
-                                                onDragStart = { isDraggingBlur = true },
-                                                onDragEnd = {
-                                                    latestOnUpdateBlurBox(dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight)
-                                                    isDraggingBlur = false
-                                                },
-                                                onDragCancel = { isDraggingBlur = false },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    val maxL = (1f - dragBlurWidth).coerceAtLeast(0f)
-                                                    val maxT = (1f - dragBlurHeight).coerceAtLeast(0f)
-                                                    dragBlurLeft = (dragBlurLeft + dragAmount.x / frameWPx).coerceIn(0f, maxL)
-                                                    dragBlurTop = (dragBlurTop + dragAmount.y / frameHPx).coerceIn(0f, maxT)
-                                                },
-                                            )
-                                        }
-                                    } else Modifier
-                                ),
-                        ) {
-                            // Subtle live blur strength badge
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(4.dp),
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(3.dp),
-                            ) {
-                                Text(
-                                    text = "Blur ${config.blurBox.safeBlur}",
-                                    color = Color.White,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                )
+                        fun commitBlurBox(boxId: String, rawL: Float, rawT: Float, rawW: Float, rawH: Float) {
+                            val snapped = BlurBoxSpec.snapEdges(rawL, rawT, rawW, rawH)
+                            val byIdCb = latestOnUpdateBlurBoxById
+                            if (byIdCb != null) {
+                                byIdCb(boxId, snapped[0], snapped[1], snapped[2], snapped[3])
+                            } else if (boxId == config.blurBox.id) {
+                                latestOnUpdateBlurBox(snapped[0], snapped[1], snapped[2], snapped[3])
                             }
+                            activeDragBlurId = null
                         }
 
-                        if (!config.lockOverlays) {
-                            // Helper to place large 48dp corner resize handles cleanly clamped inside frame bounds
-                            fun clampHandleX(anchorX: Float): Int =
-                                (anchorX - halfHandlePx).coerceIn(0f, (frameWPx - handleSizePx).coerceAtLeast(0f)).roundToInt()
+                        config.allBlurBoxes.forEachIndexed { boxIndex, box ->
+                            if (!box.enabled || box.safeBlur <= 0) return@forEachIndexed
+                            key(box.id) {
+                                val isDraggingThis = activeDragBlurId == box.id
+                                val isSelected = box.id == primaryEditableId
+                                val bW = (if (isDraggingThis) dragBlurWidth else box.safeWidth).coerceIn(0.08f, 1f)
+                                val bH = (if (isDraggingThis) dragBlurHeight else box.safeHeight).coerceIn(0.05f, 1f)
+                                val bL = (if (isDraggingThis) dragBlurLeft else box.safeLeft).coerceIn(0f, (1f - bW).coerceAtLeast(0f))
+                                val bT = (if (isDraggingThis) dragBlurTop else box.safeTop).coerceIn(0f, (1f - bH).coerceAtLeast(0f))
 
-                            fun clampHandleY(anchorY: Float): Int =
-                                (anchorY - halfHandlePx).coerceIn(0f, (frameHPx - handleSizePx).coerceAtLeast(0f)).roundToInt()
+                                val leftPx = (bL * frameWPx).roundToInt()
+                                val topPx = (bT * frameHPx).roundToInt()
+                                val rightPx = ((bL + bW) * frameWPx).roundToInt()
+                                val bottomPx = ((bT + bH) * frameHPx).roundToInt()
+                                val widthDp = frameW * bW
+                                val heightDp = frameH * bH
+                                val borderColor = if (isDraggingThis || (isSelected && activeBlurBoxes.size > 1)) {
+                                    EmberRed
+                                } else {
+                                    Color.White.copy(alpha = 0.88f)
+                                }
 
-                            // Top-Left handle
-                            BlurResizeHandle(
-                                offset = IntOffset(clampHandleX(leftPx.toFloat()), clampHandleY(topPx.toFloat())),
-                                isActive = isDraggingBlur,
-                                lockKey = frameWPx to frameHPx,
-                                onStart = { isDraggingBlur = true },
-                                onEnd = {
-                                    latestOnUpdateBlurBox(dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight)
-                                    isDraggingBlur = false
-                                },
-                                onCancel = { isDraggingBlur = false },
-                                onDelta = { dx, dy ->
-                                    val dL = dx / frameWPx
-                                    val dT = dy / frameHPx
-                                    val curR = dragBlurLeft + dragBlurWidth
-                                    val curB = dragBlurTop + dragBlurHeight
-                                    val newL = (dragBlurLeft + dL).coerceIn(0f, (curR - 0.08f).coerceAtLeast(0f))
-                                    val newT = (dragBlurTop + dT).coerceIn(0f, (curB - 0.05f).coerceAtLeast(0f))
-                                    dragBlurLeft = newL
-                                    dragBlurTop = newT
-                                    dragBlurWidth = (curR - newL).coerceIn(0.08f, 1f - newL)
-                                    dragBlurHeight = (curB - newT).coerceIn(0.05f, 1f - newT)
-                                },
-                            )
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(leftPx, topPx) }
+                                        .size(widthDp, heightDp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(
+                                            Color.White.copy(
+                                                alpha = if (blurredPreviewBitmap != null) 0.04f else (0.28f + box.normalizedShaderStrength * 0.36f)
+                                            )
+                                        )
+                                        .border(
+                                            if (isDraggingThis || (isSelected && activeBlurBoxes.size > 1)) 2.dp else 1.5.dp,
+                                            borderColor,
+                                            RoundedCornerShape(4.dp),
+                                        )
+                                        .clickable {
+                                            latestOnSelectPhoto(null)
+                                            latestOnSelectText(null)
+                                            latestOnSelectBlurBox(box.id)
+                                        }
+                                        .then(
+                                            if (!config.lockOverlays) {
+                                                Modifier.pointerInput(box.id, config.lockOverlays, frameWPx, frameHPx) {
+                                                    detectDragGestures(
+                                                        onDragStart = {
+                                                            latestOnSelectPhoto(null)
+                                                            latestOnSelectText(null)
+                                                            latestOnSelectBlurBox(box.id)
+                                                            dragBlurLeft = box.safeLeft
+                                                            dragBlurTop = box.safeTop
+                                                            dragBlurWidth = box.safeWidth
+                                                            dragBlurHeight = box.safeHeight
+                                                            activeDragBlurId = box.id
+                                                        },
+                                                        onDragEnd = {
+                                                            commitBlurBox(box.id, dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight)
+                                                        },
+                                                        onDragCancel = { activeDragBlurId = null },
+                                                        onDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            val maxL = (1f - dragBlurWidth).coerceAtLeast(0f)
+                                                            val maxT = (1f - dragBlurHeight).coerceAtLeast(0f)
+                                                            val nextL = (dragBlurLeft + dragAmount.x / frameWPx).coerceIn(0f, maxL)
+                                                            val nextT = (dragBlurTop + dragAmount.y / frameHPx).coerceIn(0f, maxT)
+                                                            dragBlurLeft = if (nextL <= BlurBoxSpec.EDGE_SNAP_THRESHOLD) 0f
+                                                                else if (maxL - nextL <= BlurBoxSpec.EDGE_SNAP_THRESHOLD) maxL
+                                                                else nextL
+                                                            dragBlurTop = if (nextT <= BlurBoxSpec.EDGE_SNAP_THRESHOLD) 0f
+                                                                else if (maxT - nextT <= BlurBoxSpec.EDGE_SNAP_THRESHOLD) maxT
+                                                                else nextT
+                                                        },
+                                                    )
+                                                }
+                                            } else Modifier
+                                        ),
+                                ) {
+                                    Surface(
+                                        color = if (isSelected && activeBlurBoxes.size > 1) EmberRed.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(4.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(3.dp),
+                                    ) {
+                                        Text(
+                                            text = "Blur ${boxIndex + 1} · ${box.safeBlur}",
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
 
-                            // Bottom-Right handle
-                            BlurResizeHandle(
-                                offset = IntOffset(clampHandleX(rightPx.toFloat()), clampHandleY(bottomPx.toFloat())),
-                                isActive = isDraggingBlur,
-                                lockKey = frameWPx to frameHPx,
-                                onStart = { isDraggingBlur = true },
-                                onEnd = {
-                                    latestOnUpdateBlurBox(dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight)
-                                    isDraggingBlur = false
-                                },
-                                onCancel = { isDraggingBlur = false },
-                                onDelta = { dx, dy ->
-                                    dragBlurWidth = (dragBlurWidth + dx / frameWPx).coerceIn(0.08f, 1f - dragBlurLeft)
-                                    dragBlurHeight = (dragBlurHeight + dy / frameHPx).coerceIn(0.05f, 1f - dragBlurTop)
-                                },
-                            )
+                                if (!config.lockOverlays && isSelected) {
+                                    fun clampHandleX(anchorX: Float): Int =
+                                        (anchorX - halfHandlePx).coerceIn(0f, (frameWPx - handleSizePx).coerceAtLeast(0f)).roundToInt()
 
-                            // Top-Right handle
-                            BlurResizeHandle(
-                                offset = IntOffset(clampHandleX(rightPx.toFloat()), clampHandleY(topPx.toFloat())),
-                                isActive = isDraggingBlur,
-                                lockKey = frameWPx to frameHPx,
-                                onStart = { isDraggingBlur = true },
-                                onEnd = {
-                                    latestOnUpdateBlurBox(dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight)
-                                    isDraggingBlur = false
-                                },
-                                onCancel = { isDraggingBlur = false },
-                                onDelta = { dx, dy ->
-                                    val curB = dragBlurTop + dragBlurHeight
-                                    val newT = (dragBlurTop + dy / frameHPx).coerceIn(0f, (curB - 0.05f).coerceAtLeast(0f))
-                                    dragBlurTop = newT
-                                    dragBlurHeight = (curB - newT).coerceIn(0.05f, 1f - newT)
-                                    dragBlurWidth = (dragBlurWidth + dx / frameWPx).coerceIn(0.08f, 1f - dragBlurLeft)
-                                },
-                            )
+                                    fun clampHandleY(anchorY: Float): Int =
+                                        (anchorY - halfHandlePx).coerceIn(0f, (frameHPx - handleSizePx).coerceAtLeast(0f)).roundToInt()
 
-                            // Bottom-Left handle
-                            BlurResizeHandle(
-                                offset = IntOffset(clampHandleX(leftPx.toFloat()), clampHandleY(bottomPx.toFloat())),
-                                isActive = isDraggingBlur,
-                                lockKey = frameWPx to frameHPx,
-                                onStart = { isDraggingBlur = true },
-                                onEnd = {
-                                    latestOnUpdateBlurBox(dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight)
-                                    isDraggingBlur = false
-                                },
-                                onCancel = { isDraggingBlur = false },
-                                onDelta = { dx, dy ->
-                                    val curR = dragBlurLeft + dragBlurWidth
-                                    val newL = (dragBlurLeft + dx / frameWPx).coerceIn(0f, (curR - 0.08f).coerceAtLeast(0f))
-                                    dragBlurLeft = newL
-                                    dragBlurWidth = (curR - newL).coerceIn(0.08f, 1f - newL)
-                                    dragBlurHeight = (dragBlurHeight + dy / frameHPx).coerceIn(0.05f, 1f - dragBlurTop)
-                                },
-                            )
+                                    fun beginResize() {
+                                        latestOnSelectPhoto(null)
+                                        latestOnSelectText(null)
+                                        latestOnSelectBlurBox(box.id)
+                                        dragBlurLeft = box.safeLeft
+                                        dragBlurTop = box.safeTop
+                                        dragBlurWidth = box.safeWidth
+                                        dragBlurHeight = box.safeHeight
+                                        activeDragBlurId = box.id
+                                    }
+
+                                    // Top-Left handle
+                                    BlurResizeHandle(
+                                        offset = IntOffset(clampHandleX(leftPx.toFloat()), clampHandleY(topPx.toFloat())),
+                                        isActive = isDraggingThis,
+                                        lockKey = box.id.hashCode().toFloat() to frameWPx,
+                                        onStart = ::beginResize,
+                                        onEnd = { commitBlurBox(box.id, dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight) },
+                                        onCancel = { activeDragBlurId = null },
+                                        onDelta = { dx, dy ->
+                                            val curR = dragBlurLeft + dragBlurWidth
+                                            val curB = dragBlurTop + dragBlurHeight
+                                            val newL = (dragBlurLeft + dx / frameWPx).coerceIn(0f, (curR - 0.08f).coerceAtLeast(0f))
+                                            val newT = (dragBlurTop + dy / frameHPx).coerceIn(0f, (curB - 0.05f).coerceAtLeast(0f))
+                                            dragBlurLeft = newL
+                                            dragBlurTop = newT
+                                            dragBlurWidth = (curR - newL).coerceIn(0.08f, 1f - newL)
+                                            dragBlurHeight = (curB - newT).coerceIn(0.05f, 1f - newT)
+                                        },
+                                    )
+
+                                    // Bottom-Right handle
+                                    BlurResizeHandle(
+                                        offset = IntOffset(clampHandleX(rightPx.toFloat()), clampHandleY(bottomPx.toFloat())),
+                                        isActive = isDraggingThis,
+                                        lockKey = box.id.hashCode().toFloat() to frameHPx,
+                                        onStart = ::beginResize,
+                                        onEnd = { commitBlurBox(box.id, dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight) },
+                                        onCancel = { activeDragBlurId = null },
+                                        onDelta = { dx, dy ->
+                                            dragBlurWidth = (dragBlurWidth + dx / frameWPx).coerceIn(0.08f, 1f - dragBlurLeft)
+                                            dragBlurHeight = (dragBlurHeight + dy / frameHPx).coerceIn(0.05f, 1f - dragBlurTop)
+                                        },
+                                    )
+
+                                    // Top-Right handle
+                                    BlurResizeHandle(
+                                        offset = IntOffset(clampHandleX(rightPx.toFloat()), clampHandleY(topPx.toFloat())),
+                                        isActive = isDraggingThis,
+                                        lockKey = (box.id.hashCode() + 1).toFloat() to frameWPx,
+                                        onStart = ::beginResize,
+                                        onEnd = { commitBlurBox(box.id, dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight) },
+                                        onCancel = { activeDragBlurId = null },
+                                        onDelta = { dx, dy ->
+                                            val curB = dragBlurTop + dragBlurHeight
+                                            val newT = (dragBlurTop + dy / frameHPx).coerceIn(0f, (curB - 0.05f).coerceAtLeast(0f))
+                                            dragBlurTop = newT
+                                            dragBlurHeight = (curB - newT).coerceIn(0.05f, 1f - newT)
+                                            dragBlurWidth = (dragBlurWidth + dx / frameWPx).coerceIn(0.08f, 1f - dragBlurLeft)
+                                        },
+                                    )
+
+                                    // Bottom-Left handle
+                                    BlurResizeHandle(
+                                        offset = IntOffset(clampHandleX(leftPx.toFloat()), clampHandleY(bottomPx.toFloat())),
+                                        isActive = isDraggingThis,
+                                        lockKey = (box.id.hashCode() + 2).toFloat() to frameHPx,
+                                        onStart = ::beginResize,
+                                        onEnd = { commitBlurBox(box.id, dragBlurLeft, dragBlurTop, dragBlurWidth, dragBlurHeight) },
+                                        onCancel = { activeDragBlurId = null },
+                                        onDelta = { dx, dy ->
+                                            val curR = dragBlurLeft + dragBlurWidth
+                                            val newL = (dragBlurLeft + dx / frameWPx).coerceIn(0f, (curR - 0.08f).coerceAtLeast(0f))
+                                            dragBlurLeft = newL
+                                            dragBlurWidth = (curR - newL).coerceIn(0.08f, 1f - newL)
+                                            dragBlurHeight = (dragBlurHeight + dy / frameHPx).coerceIn(0.05f, 1f - dragBlurTop)
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
 
                     // Draggable or Moving Logo / Photo Overlays
                     val wm = config.watermark
                     config.visiblePhotoOverlays.forEachIndexed { idx, photo ->
-                        val bmp = remember(photo.path) {
-                            if (photo.path.isNotBlank() && File(photo.path).exists()) {
-                                runCatching { BitmapFactory.decodeFile(photo.path) }.getOrNull()
-                            } else null
-                        }
-                        if (bmp != null) {
-                            val isSelected = photo.id == selectedPhotoId
-                            var isDragging by remember(photo.id) { mutableStateOf(false) }
-                            var dragCenterX by remember(photo.id) { mutableFloatStateOf(photo.centerX) }
-                            var dragCenterY by remember(photo.id) { mutableFloatStateOf(photo.centerY) }
-                            LaunchedEffect(photo.centerX, photo.centerY, isDragging) {
-                                if (!isDragging) {
-                                    dragCenterX = photo.centerX
-                                    dragCenterY = photo.centerY
+                        key(photo.id) {
+                            val bmp = remember(photo.path) {
+                                if (photo.path.isNotBlank() && File(photo.path).exists()) {
+                                    runCatching { BitmapFactory.decodeFile(photo.path) }.getOrNull()
+                                } else null
+                            }
+                            if (bmp != null) {
+                                val isSelected = photo.id == selectedPhotoId
+                                var isDragging by remember(photo.id) { mutableStateOf(false) }
+                                var dragCenterX by remember(photo.id) { mutableFloatStateOf(photo.centerX) }
+                                var dragCenterY by remember(photo.id) { mutableFloatStateOf(photo.centerY) }
+                                LaunchedEffect(photo.centerX, photo.centerY, isDragging) {
+                                    if (!isDragging) {
+                                        dragCenterX = photo.centerX
+                                        dragCenterY = photo.centerY
+                                    }
+                                }
+                                val isLogoWm = photo.isWatermarkLogo
+                                val shouldDrift = isLogoWm && wm.logoMoving
+                                val (effectiveX, effectiveY) = if (shouldDrift) {
+                                    RenderPipelineMath.computeMovingWatermarkCenter(
+                                        timeSec = animTimeSec + 1.7f + idx * 0.9f,
+                                        speed = wm.logoSpeed,
+                                    )
+                                } else if (isDragging) {
+                                    dragCenterX to dragCenterY
+                                } else {
+                                    photo.centerX to photo.centerY
+                                }
+                                val effectiveWidthFraction = if (isLogoWm) {
+                                    (photo.sizeFraction * wm.logoSizeScale.coerceIn(0.4f, 2.0f)).coerceIn(0.06f, 0.70f)
+                                } else {
+                                    photo.sizeFraction.coerceIn(0.06f, 0.85f)
+                                }
+                                val effectiveOpacity = if (isLogoWm) {
+                                    (photo.opacity * wm.logoOpacity.coerceIn(0.15f, 1.0f)).coerceIn(0.0f, 1.0f)
+                                } else {
+                                    photo.opacity.coerceIn(0.0f, 1.0f)
+                                }
+                                val drawW = frameW * effectiveWidthFraction
+                                val drawH = drawW * (bmp.height.toFloat() / bmp.width.coerceAtLeast(1))
+                                val drawWPx = with(density) { drawW.toPx() }
+                                val drawHPx = with(density) { drawH.toPx() }
+                                val offsetX = (effectiveX * frameWPx - drawWPx / 2f)
+                                    .coerceIn(0f, (frameWPx - drawWPx).coerceAtLeast(0f))
+                                    .roundToInt()
+                                val offsetY = (effectiveY * frameHPx - drawHPx / 2f)
+                                    .coerceIn(0f, (frameHPx - drawHPx).coerceAtLeast(0f))
+                                    .roundToInt()
+                                val minPhotoCx = (drawWPx / 2f / frameWPx).coerceIn(0f, 0.48f)
+                                val minPhotoCy = (drawHPx / 2f / frameHPx).coerceIn(0f, 0.48f)
+
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(offsetX, offsetY) }
+                                        .size(drawW, drawH)
+                                        .border(
+                                            width = if (!shouldDrift && (isSelected || isDragging)) 1.5.dp else 0.dp,
+                                            color = if (!shouldDrift && (isSelected || isDragging)) EmberRed else Color.Transparent,
+                                        )
+                                        .then(
+                                            if (!shouldDrift) {
+                                                Modifier.clickable {
+                                                    latestOnSelectText(null)
+                                                    latestOnSelectPhoto(photo.id)
+                                                }
+                                            } else Modifier
+                                        )
+                                        .then(
+                                            if (!config.lockOverlays && !shouldDrift) {
+                                                Modifier.pointerInput(photo.id, frameWPx, frameHPx) {
+                                                    detectDragGestures(
+                                                        onDragStart = {
+                                                            isDragging = true
+                                                            latestOnSelectText(null)
+                                                            latestOnSelectPhoto(photo.id)
+                                                        },
+                                                        onDragEnd = {
+                                                            latestOnMovePhoto(photo.id, dragCenterX, dragCenterY)
+                                                            isDragging = false
+                                                        },
+                                                        onDragCancel = {
+                                                            isDragging = false
+                                                        },
+                                                        onDrag = { change, drag ->
+                                                            change.consume()
+                                                            dragCenterX = (dragCenterX + drag.x / frameWPx.coerceAtLeast(1f))
+                                                                .coerceIn(minPhotoCx, 1f - minPhotoCx)
+                                                            dragCenterY = (dragCenterY + drag.y / frameHPx.coerceAtLeast(1f))
+                                                                .coerceIn(minPhotoCy, 1f - minPhotoCy)
+                                                        },
+                                                    )
+                                                }
+                                            } else Modifier
+                                        ),
+                                ) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = photo.name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize().alpha(effectiveOpacity),
+                                    )
                                 }
                             }
-                            val isLogoWm = photo.isWatermarkLogo
-                            val shouldDrift = isLogoWm && wm.logoMoving
-                            val (effectiveX, effectiveY) = if (shouldDrift) {
-                                RenderPipelineMath.computeMovingWatermarkCenter(
-                                    timeSec = animTimeSec + 1.7f + idx * 0.9f,
-                                    speed = wm.logoSpeed,
-                                )
-                            } else if (isDragging) {
-                                dragCenterX to dragCenterY
-                            } else {
-                                photo.centerX to photo.centerY
+                        }
+                    }
+
+                    // Draggable Text Overlays (keyed per id + updated callbacks + measured box centering)
+                    config.textOverlays.forEach { t ->
+                        key(t.id) {
+                            val isSelected = t.id == selectedTextId
+                            var isDragging by remember(t.id) { mutableStateOf(false) }
+                            var dragCenterX by remember(t.id) { mutableFloatStateOf(t.centerX) }
+                            var dragCenterY by remember(t.id) { mutableFloatStateOf(t.centerY) }
+                            var textBoxW by remember(t.id) { mutableFloatStateOf(120f) }
+                            var textBoxH by remember(t.id) { mutableFloatStateOf(36f) }
+                            LaunchedEffect(t.centerX, t.centerY, isDragging) {
+                                if (!isDragging) {
+                                    dragCenterX = t.centerX
+                                    dragCenterY = t.centerY
+                                }
                             }
-                            val effectiveWidthFraction = if (isLogoWm) {
-                                (photo.sizeFraction * wm.logoSizeScale.coerceIn(0.4f, 2.0f)).coerceIn(0.06f, 0.70f)
-                            } else {
-                                photo.sizeFraction.coerceIn(0.06f, 0.85f)
-                            }
-                            val effectiveOpacity = if (isLogoWm) {
-                                (photo.opacity * wm.logoOpacity.coerceIn(0.15f, 1.0f)).coerceIn(0.0f, 1.0f)
-                            } else {
-                                photo.opacity.coerceIn(0.0f, 1.0f)
-                            }
-                            val drawW = frameW * effectiveWidthFraction
-                            val drawH = drawW * (bmp.height.toFloat() / bmp.width.coerceAtLeast(1))
-                            val drawWPx = with(density) { drawW.toPx() }
-                            val drawHPx = with(density) { drawH.toPx() }
-                            val offsetX = (effectiveX * frameWPx - drawWPx / 2f).roundToInt()
-                            val offsetY = (effectiveY * frameHPx - drawHPx / 2f).roundToInt()
+                            val effectiveX = if (isDragging) dragCenterX else t.centerX
+                            val effectiveY = if (isDragging) dragCenterY else t.centerY
+                            val textSp = (frameW.value * t.sizeFraction * 0.44f).coerceIn(8f, 34f).sp
+                            val padH = if (t.showBackdrop) (frameW.value * t.sizeFraction * 0.22f).coerceIn(5f, 10f).dp else 4.dp
+                            val padV = if (t.showBackdrop) (frameW.value * t.sizeFraction * 0.10f).coerceIn(2.5f, 6f).dp else 2.dp
+                            val boxShape = RoundedCornerShape(if (t.showBackdrop) 6.dp else 4.dp)
+                            val offX = (effectiveX * frameWPx - textBoxW / 2f)
+                                .coerceIn(0f, (frameWPx - textBoxW).coerceAtLeast(0f))
+                                .roundToInt()
+                            val offY = (effectiveY * frameHPx - textBoxH / 2f)
+                                .coerceIn(0f, (frameHPx - textBoxH).coerceAtLeast(0f))
+                                .roundToInt()
+                            val latestMinTextCx by rememberUpdatedState((textBoxW / 2f / frameWPx).coerceIn(0f, 0.48f))
+                            val latestMinTextCy by rememberUpdatedState((textBoxH / 2f / frameHPx).coerceIn(0f, 0.48f))
 
                             Box(
                                 modifier = Modifier
-                                    .offset { IntOffset(offsetX, offsetY) }
-                                    .size(drawW, drawH)
-                                    .border(
-                                        width = if (!shouldDrift && (isSelected || isDragging)) 1.5.dp else 0.dp,
-                                        color = if (!shouldDrift && (isSelected || isDragging)) EmberRed else Color.Transparent,
-                                    )
+                                    .offset { IntOffset(offX, offY) }
+                                    .onSizeChanged { sz ->
+                                        if (sz.width > 0) textBoxW = sz.width.toFloat()
+                                        if (sz.height > 0) textBoxH = sz.height.toFloat()
+                                    }
                                     .then(
-                                        if (!shouldDrift) {
-                                            Modifier.clickable {
-                                                onSelectText(null)
-                                                onSelectPhoto(photo.id)
-                                            }
+                                        if (t.showBackdrop) {
+                                            Modifier.background(
+                                                color = Color.Black.copy(alpha = (t.backdropOpacity * t.opacity).coerceIn(0f, 1f)),
+                                                shape = boxShape,
+                                            )
                                         } else Modifier
                                     )
+                                    .border(
+                                        width = if (isSelected || isDragging) 1.5.dp else 0.dp,
+                                        color = if (isSelected || isDragging) EmberRed else Color.Transparent,
+                                        shape = boxShape,
+                                    )
+                                    .clickable {
+                                        latestOnSelectPhoto(null)
+                                        latestOnSelectText(t.id)
+                                    }
                                     .then(
-                                        if (!config.lockOverlays && !shouldDrift) {
-                                            Modifier.pointerInput(photo.id, frameWPx, frameHPx) {
+                                        if (!config.lockOverlays) {
+                                            Modifier.pointerInput(t.id, frameWPx, frameHPx) {
                                                 detectDragGestures(
                                                     onDragStart = {
                                                         isDragging = true
-                                                        onSelectText(null)
-                                                        onSelectPhoto(photo.id)
+                                                        latestOnSelectPhoto(null)
+                                                        latestOnSelectText(t.id)
                                                     },
                                                     onDragEnd = {
-                                                        onMovePhoto(photo.id, dragCenterX, dragCenterY)
+                                                        latestOnMoveText(t.id, dragCenterX, dragCenterY)
                                                         isDragging = false
                                                     },
                                                     onDragCancel = {
@@ -691,106 +845,37 @@ fun RenderPreviewPlayer(
                                                     },
                                                     onDrag = { change, drag ->
                                                         change.consume()
-                                                        dragCenterX = (dragCenterX + drag.x / frameWPx.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
-                                                        dragCenterY = (dragCenterY + drag.y / frameHPx.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
+                                                        val minX = latestMinTextCx
+                                                        val minY = latestMinTextCy
+                                                        dragCenterX = (dragCenterX + drag.x / frameWPx.coerceAtLeast(1f))
+                                                            .coerceIn(minX, 1f - minX)
+                                                        dragCenterY = (dragCenterY + drag.y / frameHPx.coerceAtLeast(1f))
+                                                            .coerceIn(minY, 1f - minY)
                                                     },
                                                 )
                                             }
                                         } else Modifier
-                                    ),
-                            ) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = photo.name,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize().alpha(effectiveOpacity),
-                                )
-                            }
-                        }
-                    }
-
-                    // Draggable Text Overlays
-                    config.textOverlays.forEach { t ->
-                        val isSelected = t.id == selectedTextId
-                        var isDragging by remember(t.id) { mutableStateOf(false) }
-                        var dragCenterX by remember(t.id) { mutableFloatStateOf(t.centerX) }
-                        var dragCenterY by remember(t.id) { mutableFloatStateOf(t.centerY) }
-                        LaunchedEffect(t.centerX, t.centerY, isDragging) {
-                            if (!isDragging) {
-                                dragCenterX = t.centerX
-                                dragCenterY = t.centerY
-                            }
-                        }
-                        val effectiveX = if (isDragging) dragCenterX else t.centerX
-                        val effectiveY = if (isDragging) dragCenterY else t.centerY
-                        val textSp = (14f * (t.sizeFraction / 0.07f)).coerceIn(9f, 30f).sp
-                        val offX = (effectiveX * frameWPx - 60f).roundToInt()
-                        val offY = (effectiveY * frameHPx - 18f).roundToInt()
-
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(offX, offY) }
-                                .border(
-                                    width = if (isSelected || isDragging) 1.5.dp else 0.dp,
-                                    color = if (isSelected || isDragging) EmberRed else Color.Transparent,
-                                )
-                                .clickable {
-                                    onSelectPhoto(null)
-                                    onSelectText(t.id)
-                                }
-                                .then(
-                                    if (!config.lockOverlays) {
-                                        Modifier.pointerInput(t.id, frameWPx, frameHPx) {
-                                            detectDragGestures(
-                                                onDragStart = {
-                                                    isDragging = true
-                                                    onSelectPhoto(null)
-                                                    onSelectText(t.id)
-                                                },
-                                                onDragEnd = {
-                                                    onMoveText(t.id, dragCenterX, dragCenterY)
-                                                    isDragging = false
-                                                },
-                                                onDragCancel = {
-                                                    isDragging = false
-                                                },
-                                                onDrag = { change, drag ->
-                                                    change.consume()
-                                                    dragCenterX = (dragCenterX + drag.x / frameWPx.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
-                                                    dragCenterY = (dragCenterY + drag.y / frameHPx.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
-                                                },
-                                            )
-                                        }
-                                    } else Modifier
-                                )
-                                .then(
-                                    if (t.showBackdrop) {
-                                        Modifier.background(
-                                            color = Color.Black.copy(alpha = (t.backdropOpacity * t.opacity).coerceIn(0f, 1f)),
-                                            shape = RoundedCornerShape(6.dp),
-                                        )
-                                    } else Modifier
-                                )
-                                .padding(
-                                    horizontal = if (t.showBackdrop) 8.dp else 4.dp,
-                                    vertical = if (t.showBackdrop) 4.dp else 2.dp,
-                                ),
-                        ) {
-                            Text(
-                                text = t.text,
-                                fontSize = textSp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(t.colorArgb).copy(alpha = t.opacity.coerceIn(0f, 1f)),
-                                style = if (!t.showBackdrop) {
-                                    TextStyle(
-                                        shadow = Shadow(
-                                            color = Color.Black.copy(alpha = 0.85f * t.opacity.coerceIn(0f, 1f)),
-                                            offset = Offset(0f, 1.5f),
-                                            blurRadius = 4f,
-                                        ),
                                     )
-                                } else TextStyle.Default,
-                            )
+                                    .padding(horizontal = padH, vertical = padV),
+                            ) {
+                                Text(
+                                    text = t.text,
+                                    fontSize = textSp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = Color(t.colorArgb).copy(alpha = t.opacity.coerceIn(0f, 1f)),
+                                    style = if (!t.showBackdrop) {
+                                        TextStyle(
+                                            shadow = Shadow(
+                                                color = Color.Black.copy(alpha = 0.85f * t.opacity.coerceIn(0f, 1f)),
+                                                offset = Offset(0f, 1.5f),
+                                                blurRadius = 4f,
+                                            ),
+                                        )
+                                    } else TextStyle.Default,
+                                )
+                            }
                         }
                     }
 
@@ -840,8 +925,8 @@ fun RenderPreviewPlayer(
                                             detectDragGestures(
                                                 onDragStart = {
                                                     isDraggingSub = true
-                                                    onSelectPhoto(null)
-                                                    onSelectText(null)
+                                                    latestOnSelectPhoto(null)
+                                                    latestOnSelectText(null)
                                                 },
                                                 onDragEnd = {
                                                     latestOnMoveSubtitle(dragSubX, dragSubY)

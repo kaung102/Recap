@@ -181,6 +181,9 @@ class GeminiTranslationService {
             return bad
         }
 
+        fun containsCjkCharacters(text: String): Boolean =
+            text.any { it in '\u4E00'..'\u9FFF' || it in '\u3400'..'\u4DBF' || it in '\uF900'..'\uFAFF' }
+
         fun isValidTargetTranslation(
             translatedRaw: String,
             sourceRaw: String,
@@ -189,8 +192,7 @@ class GeminiTranslationService {
             val t = translatedRaw.trim()
             if (t.isBlank()) return false
 
-            val cjkCount = t.count { it in '\u4E00'..'\u9FFF' || it in '\u3400'..'\u4DBF' }
-            if (cjkCount > 0) return false
+            if (containsCjkCharacters(t)) return false
 
             val sourceHasLetters = sourceRaw.any { it.isLetter() }
             if (!sourceHasLetters) return true

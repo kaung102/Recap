@@ -57,6 +57,7 @@ import com.example.ui.theme.CardSurfaceElevated
 import com.example.ui.theme.EmberRed
 import com.example.ui.theme.EmberSoft
 import com.example.ui.theme.SubtleBorder
+import com.example.ui.i18n.tr
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -68,6 +69,7 @@ fun EdgeTtsSection(
     uiState: VoiceOverUiState,
     hasSegments: Boolean,
     generatedCount: Int,
+    totalCount: Int = 0,
     onSaveConfig: (voiceId: String, pitchHz: Int) -> Unit,
     onToggleSkipExisting: (Boolean) -> Unit,
     onToggleNormalizeLoudness: (Boolean) -> Unit,
@@ -360,18 +362,33 @@ fun EdgeTtsSection(
                     Text("Preview ${selectedVoice.displayName}", color = TextPrimary)
                 }
                 Spacer(Modifier.height(10.dp))
+                val hasPartial = totalCount > 0 && generatedCount in 1 until totalCount
+                val allDone = totalCount > 0 && generatedCount >= totalCount
                 EmberGradientButton(
-                    text = if (generatedCount > 0 && settings.skipExistingVoiceClips) {
-                        "Generate Missing / Resume (Edge TTS)"
-                    } else {
-                        "Generate All Voice Overs (Edge TTS)"
+                    text = when {
+                        hasPartial -> tr(
+                            "ရောက်တဲ့နေရာမှ ဆက်သွင်းမည် ($generatedCount/$totalCount)",
+                            "Resume ($generatedCount/$totalCount) · Edge TTS",
+                        )
+                        allDone -> tr(
+                            "အစကနေ ပြန်သွင်းမည် (Restart)",
+                            "Restart All from Start (Edge TTS)",
+                        )
+                        generatedCount > 0 -> tr(
+                            "ကျန်အသံများ ဆက်သွင်းရန် (Edge TTS)",
+                            "Generate Missing / Resume (Edge TTS)",
+                        )
+                        else -> tr(
+                            "အသံအားလုံး သွင်းရန် (Edge TTS)",
+                            "Generate All Voice Overs (Edge TTS)",
+                        )
                     },
-                    icon = Icons.Rounded.RecordVoiceOver,
+                    icon = if (allDone) Icons.Rounded.Refresh else Icons.Rounded.RecordVoiceOver,
                     enabled = hasSegments,
-                    onClick = { onGenerateAll(false) },
+                    onClick = { onGenerateAll(allDone) },
                     testTag = "edge_generate_all_button",
                 )
-                if (generatedCount > 0) {
+                if (hasPartial || (generatedCount > 0 && !allDone)) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { onGenerateAll(true) },
@@ -390,7 +407,7 @@ fun EdgeTtsSection(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Force Regenerate All Clips", color = TextSecondary)
+                        Text(tr("အစကနေ ပြန်သွင်းမည် (Restart)", "Restart All from Start"), color = TextSecondary)
                     }
                 }
             }

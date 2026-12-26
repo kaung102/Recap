@@ -64,6 +64,7 @@ fun DeviceTtsSection(
     uiState: VoiceOverUiState,
     hasSegments: Boolean,
     generatedCount: Int,
+    totalCount: Int = 0,
     onRefreshVoices: () -> Unit,
     onSelectVoice: (String) -> Unit,
     onToggleSkipExisting: (Boolean) -> Unit,
@@ -393,18 +394,33 @@ fun DeviceTtsSection(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
+                val hasPartial = totalCount > 0 && generatedCount in 1 until totalCount
+                val allDone = totalCount > 0 && generatedCount >= totalCount
                 EmberGradientButton(
-                    text = if (generatedCount > 0 && settings.skipExistingVoiceClips) {
-                        tr("ကျန်အသံများ ဆက်ထုတ်ရန် (အခမဲ့ · 0 MB)", "Generate Missing (Free · 0 MB)")
-                    } else {
-                        tr("အသံအားလုံး ထုတ်ရန် (အခမဲ့ · 0 MB)", "Generate All Voices (Free · 0 MB)")
+                    text = when {
+                        hasPartial -> tr(
+                            "ရောက်တဲ့နေရာမှ ဆက်သွင်းမည် ($generatedCount/$totalCount)",
+                            "Resume ($generatedCount/$totalCount) · Phone TTS",
+                        )
+                        allDone -> tr(
+                            "အစကနေ ပြန်သွင်းမည် (Restart)",
+                            "Restart All from Start (Phone TTS)",
+                        )
+                        generatedCount > 0 -> tr(
+                            "ကျန်အသံများ ဆက်ထုတ်ရန် (အခမဲ့ · 0 MB)",
+                            "Generate Missing (Free · 0 MB)",
+                        )
+                        else -> tr(
+                            "အသံအားလုံး ထုတ်ရန် (အခမဲ့ · 0 MB)",
+                            "Generate All Voices (Free · 0 MB)",
+                        )
                     },
-                    icon = Icons.Rounded.RecordVoiceOver,
+                    icon = if (allDone) Icons.Rounded.Refresh else Icons.Rounded.RecordVoiceOver,
                     enabled = hasSegments,
-                    onClick = { onGenerateAll(false) },
+                    onClick = { onGenerateAll(allDone) },
                     testTag = "device_tts_generate_all_button",
                 )
-                if (generatedCount > 0) {
+                if (hasPartial || (generatedCount > 0 && !allDone)) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { onGenerateAll(true) },
@@ -424,7 +440,7 @@ fun DeviceTtsSection(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = tr("အသံအားလုံး အစကပြန်ထုတ်ရန်", "Force Regenerate All Clips"),
+                            text = tr("အစကနေ ပြန်သွင်းမည် (Restart)", "Restart All from Start"),
                             color = TextSecondary,
                         )
                     }

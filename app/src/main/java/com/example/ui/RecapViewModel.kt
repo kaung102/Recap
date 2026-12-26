@@ -1268,7 +1268,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     var idx = firstId - 1
                     while (idx >= 0 && ctx.size < GeminiTranslationService.PREVIOUS_LINES_CONTEXT_COUNT) {
                         val s = segments[idx]
-                        if (s.translatedText.isNotBlank()) {
+                        if (GeminiTranslationService.isValidTargetTranslation(s.translatedText, s.sourceText, targetLang)) {
                             ctx.add(0, Triple(idx, s.sourceText, s.translatedText))
                         }
                         idx--
@@ -1426,22 +1426,125 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                val latest = dao.getProject(projectId) ?: project
-                dao.updateProject(
-                    latest.copy(
-                        step3Status = StepStatus.COMPLETED.name,
-                        step4Status = if (latest.step4Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step4Status,
-                        step5Status = if (latest.isSubtitleMode() && latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                )
+                // Automatic catch-up passes for any missing, blank, copied, or CJK-leftover lines
+                val maxCatchUpPasses = 2
+                for (pass in 1..maxCatchUpPasses) {
+                    val badIndices = GeminiTranslationService.findProblemSegmentIndices(segments, 0, targetLang)
+                    if (badIndices.isEmpty()) break
 
-                updateTranslationState(projectId) {
-                    it.copy(
-                        isRunning = false,
-                        progressText = "Completed (${segments.size} segments)",
-                        infoMessage = "Translation completed with Gemini (${segments.size} segments).",
+                    val catchUpChunks = mutableListOf<List<Int>>()
+                    var run = mutableListOf<Int>()
+                    for (id in badIndices) {
+                        if (run.isNotEmpty() && (id != run.last() + 1 || run.size >= 10)) {
+                            catchUpChunks.add(run)
+                            run = mutableListOf()
+                        }
+                        run.add(id)
+                    }
+                    if (run.isNotEmpty()) catchUpChunks.add(run)
+
+                    var fixedAnyInPass = false
+                    for ((chunkIdx, chunkIds) in catchUpChunks.withIndex()) {
+                        currentCoroutineContext().ensureActive()
+                        val chunkOffset = chunkIds.first()
+                        val chunkSegs = chunkIds.map { segments[it] }
+                        val chunkPrev = buildPreviousLinesBefore(chunkOffset)
+                        val cjkNow = GeminiTranslationService.findProblemSegmentIndices(segments, 0, targetLang)
+                            .count { GeminiTranslationService.containsCjkCharacters(segments[it].translatedText) }
+                        RecapBackgroundService.updateTask(
+                            appContext,
+                            taskKey,
+                            "Retrying remaining • ${badIndices.size} left (Pass $pass/$maxCatchUpPasses)",
+                        )
+                        updateTranslationState(projectId) {
+                            it.copy(
+                                progressText = if (cjkNow > 0) {
+                                    "တရုတ်စာ/ကျန်နေသော စာကြောင်း ${badIndices.size} ကြောင်း ပြန်ဘာသာပြန်နေသည် (${chunkIdx + 1}/${catchUpChunks.size})..."
+                                } else {
+                                    "ကျန်နေသော စာကြောင်း ${badIndices.size} ကြောင်း ပြန်ဘာသာပြန်နေသည် (${chunkIdx + 1}/${catchUpChunks.size})..."
+                                },
+                            )
+                        }
+                        try {
+                            val retryResult = geminiService.translateBatch(
+                                apiKeys = apiKeys,
+                                segments = chunkSegs,
+                                startIndexOffset = chunkOffset,
+                                targetLanguage = targetLang,
+                                style = style,
+                                selectedModelId = project.translationModel,
+                                availableModels = _sharedGeminiModels.value,
+                                partNumber = 1,
+                                totalParts = 1,
+                                previousTranslatedLines = chunkPrev,
+                                storyNotesJson = storyNotesJson,
+                                onStatus = { status ->
+                                    updateTranslationState(projectId) {
+                                        it.copy(progressText = "Retry $pass/$maxCatchUpPasses (${chunkIdx + 1}/${catchUpChunks.size}) · $status")
+                                    }
+                                },
+                            )
+                            val beforeCount = latestSavedCount
+                            applyResult(chunkIds, retryResult)
+                            if (latestSavedCount > beforeCount) fixedAnyInPass = true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val msg = e.message.orEmpty()
+                            if (msg.contains("API_KEY_INVALID", ignoreCase = true) ||
+                                msg.contains("API key not valid", ignoreCase = true) ||
+                                msg.contains("HTTP 401")
+                            ) {
+                                throw e
+                            }
+                        }
+                    }
+                    doneCount = latestSavedCount
+                    if (!fixedAnyInPass && pass >= 2) break
+                }
+
+                val remainingBad = GeminiTranslationService.findProblemSegmentIndices(segments, 0, targetLang)
+                val cjkLeftoverCount = remainingBad.count {
+                    GeminiTranslationService.containsCjkCharacters(segments[it].translatedText)
+                }
+                val latest = dao.getProject(projectId) ?: project
+                if (remainingBad.isEmpty()) {
+                    dao.updateProject(
+                        latest.copy(
+                            step3Status = StepStatus.COMPLETED.name,
+                            step4Status = if (latest.step4Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step4Status,
+                            step5Status = if (latest.isSubtitleMode() && latest.step5Status == StepStatus.LOCKED.name) StepStatus.READY.name else latest.step5Status,
+                            updatedAt = System.currentTimeMillis(),
+                        )
                     )
+                    updateTranslationState(projectId) {
+                        it.copy(
+                            isRunning = false,
+                            progressText = "Completed (${segments.size} segments)",
+                            errorMessage = null,
+                            infoMessage = "ဘာသာပြန် ပြီးဆုံးပါပြီ (${segments.size} ကြောင်း)။",
+                        )
+                    }
+                } else {
+                    dao.updateProject(
+                        latest.copy(
+                            step3Status = StepStatus.READY.name,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    )
+                    val detailBurmese = if (cjkLeftoverCount > 0) {
+                        "စာကြောင်း ${remainingBad.size} ကြောင်း မပြီးသေးပါ (တရုတ်စာ $cjkLeftoverCount ကြောင်း ကျန်နေပါသေးသည်)။ ဆက်ဘာသာပြန်ရန်ကို နှိပ်ပြီး အဲ့စာကြောင်းတွေကို ပြန်ပြန်ပေးပါ။"
+                    } else {
+                        "စာကြောင်း ${remainingBad.size} ကြောင်း ကျန်နေပါသေးသည် ($doneCount / ${segments.size})။ ဆက်ဘာသာပြန်ရန်ကို နှိပ်ပြီး ဆက်ပြန်ပေးပါ။"
+                    }
+                    updateTranslationState(projectId) {
+                        it.copy(
+                            isRunning = false,
+                            progressText = "Saved $doneCount / ${segments.size} (${remainingBad.size} left)",
+                            infoMessage = null,
+                            errorMessage = detailBurmese,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 dao.getProject(projectId)?.let { p ->
@@ -2307,15 +2410,34 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
         val job = viewModelScope.launch {
             try {
                 val project = dao.getProject(projectId) ?: error("Project not found.")
-                val segments = dao.getSegments(projectId)
+                var segments = dao.getSegments(projectId)
                 if (segments.isEmpty()) error("No segments found.")
                 val currentSettings = settingsRepo.getCurrentSettings()
-                val skipExisting = currentSettings.skipExistingVoiceClips && !forceRegenerate
+                val hasPartialProgress = segments.any {
+                    it.voiceAudioPath.isNotBlank() && File(it.voiceAudioPath).let { f -> f.exists() && f.length() > 100L }
+                } && segments.any {
+                    it.voiceAudioPath.isBlank() || !File(it.voiceAudioPath).let { f -> f.exists() && f.length() > 100L }
+                }
+                val skipExisting = !forceRegenerate && (currentSettings.skipExistingVoiceClips || hasPartialProgress)
                 val normalizeLoudness = currentSettings.normalizeVoiceLoudness
                 val shortName = project.name.take(24)
 
                 val voiceDir = File(File(project.videoPath).parentFile ?: appContext.filesDir, "voiceovers").apply {
                     mkdirs()
+                }
+                if (forceRegenerate) {
+                    segments = segments.map { seg ->
+                        if (seg.voiceAudioPath.isNotBlank()) {
+                            runCatching { File(seg.voiceAudioPath).delete() }
+                        }
+                        val cleared = seg.copy(
+                            voiceAudioPath = "",
+                            voiceDurationMs = 0L,
+                            voiceIdUsed = "",
+                        )
+                        dao.updateSegment(cleared)
+                        cleared
+                    }
                 }
 
                 when (currentSettings.voiceEngine) {
@@ -2811,12 +2933,28 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         RecapBackgroundService.updateTask(appContext, taskKey, "Voice Over: $shortName")
                         dao.updateProject(project.copy(step4Status = StepStatus.IN_PROGRESS.name))
 
+                        val alreadyDoneNara = if (skipExisting) {
+                            segments.count { seg ->
+                                val text = seg.translatedText.ifBlank { seg.sourceText }.trim()
+                                text.isBlank() || (
+                                    seg.voiceIdUsed == project.selectedVoiceId &&
+                                        seg.voiceAudioPath.isNotBlank() &&
+                                        File(seg.voiceAudioPath).let { it.exists() && it.length() > 100L }
+                                    )
+                            }
+                        } else {
+                            0
+                        }
                         updateVoiceOverProjectState(projectId) {
                             it.copy(
                                 isGenerating = true,
-                                currentSegmentIndex = 0,
+                                currentSegmentIndex = alreadyDoneNara,
                                 totalSegments = segments.size,
-                                generationProgressText = "Waiting for local TTS engine...",
+                                generationProgressText = if (alreadyDoneNara > 0) {
+                                    "ရောက်တဲ့နေရာမှ ဆက်သွင်းနေသည် ($alreadyDoneNara/${segments.size})..."
+                                } else {
+                                    "Waiting for local TTS engine..."
+                                },
                                 errorMessage = null,
                                 infoMessage = null,
                             )
@@ -2826,6 +2964,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         var generated = 0
                         var lastNotifyMs = 0L
                         segments.forEachIndexed { idx, seg ->
+                            currentCoroutineContext().ensureActive()
                             val textToSpeak = seg.translatedText.ifBlank { seg.sourceText }.trim()
                             if (textToSpeak.isNotBlank()) {
                                 val existingValid = skipExisting &&
@@ -3329,6 +3468,7 @@ class RecapViewModel(application: Application) : AndroidViewModel(application) {
                         photoOverlays = studio.photoOverlays,
                         textOverlays = studio.textOverlays,
                         blurBox = studio.blurBox,
+                        extraBlurBoxes = studio.extraBlurBoxes,
                         watermark = studio.watermark,
                         lockOverlays = studio.lockOverlays,
                     ),

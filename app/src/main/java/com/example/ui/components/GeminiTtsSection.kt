@@ -58,6 +58,7 @@ fun GeminiTtsSection(
     uiState: VoiceOverUiState,
     hasSegments: Boolean,
     generatedCount: Int,
+    totalCount: Int = 0,
     onSelectVoice: (String) -> Unit,
     onToggleSkipExisting: (Boolean) -> Unit,
     onToggleNormalizeLoudness: (Boolean) -> Unit,
@@ -283,18 +284,33 @@ fun GeminiTtsSection(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
+                val hasPartial = totalCount > 0 && generatedCount in 1 until totalCount
+                val allDone = totalCount > 0 && generatedCount >= totalCount
                 EmberGradientButton(
-                    text = if (generatedCount > 0 && settings.skipExistingVoiceClips) {
-                        tr("ကျန်အသံများ ဆက်သွင်းရန် (Gemini)", "Generate Missing / Resume (Gemini)")
-                    } else {
-                        tr("အသံအားလုံး သွင်းရန် (Gemini TTS)", "Generate All Voice Overs (Gemini)")
+                    text = when {
+                        hasPartial -> tr(
+                            "ရောက်တဲ့နေရာမှ ဆက်သွင်းမည် ($generatedCount/$totalCount)",
+                            "Resume ($generatedCount/$totalCount) · Gemini",
+                        )
+                        allDone -> tr(
+                            "အစကနေ ပြန်သွင်းမည် (Restart)",
+                            "Restart All from Start (Gemini)",
+                        )
+                        generatedCount > 0 -> tr(
+                            "ကျန်အသံများ ဆက်သွင်းရန် (Gemini)",
+                            "Generate Missing / Resume (Gemini)",
+                        )
+                        else -> tr(
+                            "အသံအားလုံး သွင်းရန် (Gemini TTS)",
+                            "Generate All Voice Overs (Gemini)",
+                        )
                     },
-                    icon = Icons.Rounded.RecordVoiceOver,
+                    icon = if (allDone) Icons.Rounded.Refresh else Icons.Rounded.RecordVoiceOver,
                     enabled = hasSegments && hasKey,
-                    onClick = { onGenerateAll(false) },
+                    onClick = { onGenerateAll(allDone) },
                     testTag = "gemini_tts_generate_all_button",
                 )
-                if (generatedCount > 0) {
+                if (hasPartial || (generatedCount > 0 && !allDone)) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { onGenerateAll(true) },
@@ -314,7 +330,7 @@ fun GeminiTtsSection(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = tr("အသံအားလုံး ပြန်ထုတ်ရန်", "Force Regenerate All Clips"),
+                            text = tr("အစကနေ ပြန်သွင်းမည် (Restart)", "Restart All from Start"),
                             color = TextSecondary,
                         )
                     }

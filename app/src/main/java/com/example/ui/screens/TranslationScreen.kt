@@ -156,7 +156,14 @@ fun TranslationScreen(
         ?: uiState.availableModels.firstOrNull()
         ?: GeminiModelOption("auto", tr("Auto (အကောင်းဆုံး model ကို အလိုလို ရွေးမယ်)", "Auto (picks best model automatically)"))
 
-    val translatedCount = segments.count { it.translatedText.isNotBlank() }
+    val translatedCount = remember(segments, targetLang) {
+        segments.count {
+            GeminiTranslationService.isValidTargetTranslation(it.translatedText, it.sourceText, targetLang)
+        }
+    }
+    val cjkLeftoverCount = remember(segments) {
+        segments.count { GeminiTranslationService.containsCjkCharacters(it.translatedText) }
+    }
     val manualParts = remember(segments, project.durationMs) {
         GeminiTranslationService.splitIntoManualParts(segments, project.durationMs)
     }
@@ -735,10 +742,14 @@ fun TranslationScreen(
                                 testTag = "open_settings_from_translation",
                             )
                         } else {
-                            val hasPartial = translatedCount > 0 && totalProblemCount in 1 until segments.size
+                            val hasPartial = (translatedCount > 0 || cjkLeftoverCount > 0) && totalProblemCount > 0
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 EmberGradientButton(
                                     text = when {
+                                        hasPartial && cjkLeftoverCount > 0 -> tr(
+                                            "ဆက်ဘာသာပြန်ရန် ($translatedCount/${segments.size} · တရုတ်စာ $cjkLeftoverCount ကျန်)",
+                                            "Resume Translation ($translatedCount/${segments.size} · $cjkLeftoverCount Chinese left)",
+                                        )
                                         hasPartial -> tr(
                                             "ဆက်ဘာသာပြန်ရန် ($translatedCount/${segments.size} · $totalProblemCount ကျန်)",
                                             "Resume Translation ($translatedCount/${segments.size} · $totalProblemCount left)",
@@ -822,16 +833,23 @@ fun TranslationScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            if (project.step3Status == StepStatus.COMPLETED.name || translatedCount == segments.size && segments.isNotEmpty()) {
+                            if (segments.isNotEmpty() && totalProblemCount == 0 && translatedCount == segments.size) {
                                 SuccessStatusPill(tr("ပြီးပါပြီ", "Completed"))
                             } else {
                                 Text(
-                                    text = tr(
-                                        "$translatedCount / ${segments.size} ဘာသာပြန်ပြီး",
-                                        "$translatedCount / ${segments.size} translated",
-                                    ),
+                                    text = if (cjkLeftoverCount > 0) {
+                                        tr(
+                                            "$translatedCount / ${segments.size} ဘာသာပြန်ပြီး (တရုတ်စာ $cjkLeftoverCount ကျန်)",
+                                            "$translatedCount / ${segments.size} translated ($cjkLeftoverCount Chinese left)",
+                                        )
+                                    } else {
+                                        tr(
+                                            "$translatedCount / ${segments.size} ဘာသာပြန်ပြီး",
+                                            "$translatedCount / ${segments.size} translated",
+                                        )
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = TextSecondary,
+                                    color = if (cjkLeftoverCount > 0) EmberRed else TextSecondary,
                                 )
                             }
                             Text(

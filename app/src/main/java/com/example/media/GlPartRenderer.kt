@@ -1491,6 +1491,10 @@ private class GlPartScene {
     private var vTintLoc = 0
     private var vBlurBoxEnabledLoc = 0
     private var vBlurBoxRectLoc = 0
+    private var vBlurBox1EnabledLoc = 0
+    private var vBlurBox1RectLoc = 0
+    private var vBlurBox2EnabledLoc = 0
+    private var vBlurBox2RectLoc = 0
     private var vBlurBoxStrengthLoc = 0
     private var vOutputAspectLoc = 0
     private var vUseBlurTexLoc = 0
@@ -1550,6 +1554,10 @@ private class GlPartScene {
         vTintLoc = GLES20.glGetUniformLocation(videoProgram, "uTint")
         vBlurBoxEnabledLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBoxEnabled")
         vBlurBoxRectLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBoxRect")
+        vBlurBox1EnabledLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBox1Enabled")
+        vBlurBox1RectLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBox1Rect")
+        vBlurBox2EnabledLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBox2Enabled")
+        vBlurBox2RectLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBox2Rect")
         vBlurBoxStrengthLoc = GLES20.glGetUniformLocation(videoProgram, "uBlurBoxStrength")
         vOutputAspectLoc = GLES20.glGetUniformLocation(videoProgram, "uOutputAspect")
         vUseBlurTexLoc = GLES20.glGetUniformLocation(videoProgram, "uUseBlurTex")
@@ -1770,13 +1778,22 @@ private class GlPartScene {
 
         val filter = look.filterPreset
         val hueRad = look.safeHue * (PI.toFloat() / 180f)
-        val bb = overlay.blurBox
-        val bbEnabled = bb.enabled && bb.safeBlur > 0
-        val bbStrength = bb.normalizedShaderStrength
-        val bbLeft = bb.safeLeft
-        val bbBottom = (1f - (bb.safeTop + bb.safeHeight)).coerceIn(0f, 1f)
-        val bbRight = (bb.safeLeft + bb.safeWidth).coerceIn(0f, 1f)
-        val bbTop = (1f - bb.safeTop).coerceIn(0f, 1f)
+        val activeBoxes = overlay.activeBlurBoxes
+        val bbEnabled = activeBoxes.isNotEmpty()
+        val bbStrength = activeBoxes.maxOfOrNull { it.normalizedShaderStrength } ?: 0f
+        fun boxToGlRect(box: BlurBoxSpec): FloatArray {
+            val l = box.safeLeft
+            val b = (1f - (box.safeTop + box.safeHeight)).coerceIn(0f, 1f)
+            val r = (box.safeLeft + box.safeWidth).coerceIn(0f, 1f)
+            val t = (1f - box.safeTop).coerceIn(0f, 1f)
+            return floatArrayOf(l, b, r, t)
+        }
+        val box0 = activeBoxes.getOrNull(0)
+        val box1 = activeBoxes.getOrNull(1)
+        val box2 = activeBoxes.getOrNull(2)
+        val rect0 = box0?.let(::boxToGlRect) ?: floatArrayOf(0f, 0f, 0f, 0f)
+        val rect1 = box1?.let(::boxToGlRect) ?: floatArrayOf(0f, 0f, 0f, 0f)
+        val rect2 = box2?.let(::boxToGlRect) ?: floatArrayOf(0f, 0f, 0f, 0f)
         val outputAspect = (outputWidth.toFloat() / outputHeight.coerceAtLeast(1)).coerceIn(0.4f, 2.5f)
         val needBgFbo = drawBlurredBackground && blurStrength > 0.02f
 
@@ -1814,6 +1831,8 @@ private class GlPartScene {
             GLES20.glUniform1f(vBlurLoc, 0f)
             GLES20.glUniform1f(vDimLoc, 1f)
             GLES20.glUniform1f(vBlurBoxEnabledLoc, 0f)
+            GLES20.glUniform1f(vBlurBox1EnabledLoc, 0f)
+            GLES20.glUniform1f(vBlurBox2EnabledLoc, 0f)
             GLES20.glUniform1f(vUseBlurTexLoc, 0f)
             GLES20.glUniform1f(vBgUseBlurTexLoc, 0f)
         }
@@ -1827,7 +1846,9 @@ private class GlPartScene {
             GLES20.glUniform1f(vContrastLoc, filter.contrast)
             GLES20.glUniform1f(vBrightLoc, filter.brightness)
             GLES20.glUniform3f(vTintLoc, filter.tintR, filter.tintG, filter.tintB)
-            GLES20.glUniform4f(vBlurBoxRectLoc, bbLeft, bbBottom, bbRight, bbTop)
+            GLES20.glUniform4f(vBlurBoxRectLoc, rect0[0], rect0[1], rect0[2], rect0[3])
+            GLES20.glUniform4f(vBlurBox1RectLoc, rect1[0], rect1[1], rect1[2], rect1[3])
+            GLES20.glUniform4f(vBlurBox2RectLoc, rect2[0], rect2[1], rect2[2], rect2[3])
             GLES20.glUniform1f(vBlurBoxStrengthLoc, bbStrength)
         }
 
@@ -1859,6 +1880,8 @@ private class GlPartScene {
                 GLES20.glUniform1f(vDimLoc, 0.65f)
                 GLES20.glUniform1f(vClipBoundsLoc, 0f)
                 GLES20.glUniform1f(vBlurBoxEnabledLoc, 0f)
+                GLES20.glUniform1f(vBlurBox1EnabledLoc, 0f)
+                GLES20.glUniform1f(vBlurBox2EnabledLoc, 0f)
                 GLES20.glUniform1f(vUseBlurTexLoc, 0f)
                 GLES20.glUniform1f(vBgUseBlurTexLoc, 1f)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -1871,6 +1894,8 @@ private class GlPartScene {
                 GLES20.glUniform1f(vDimLoc, 0.35f)
                 GLES20.glUniform1f(vClipBoundsLoc, 0f)
                 GLES20.glUniform1f(vBlurBoxEnabledLoc, 0f)
+                GLES20.glUniform1f(vBlurBox1EnabledLoc, 0f)
+                GLES20.glUniform1f(vBlurBox2EnabledLoc, 0f)
                 GLES20.glUniform1f(vUseBlurTexLoc, 0f)
                 GLES20.glUniform1f(vBgUseBlurTexLoc, 0f)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -1909,7 +1934,9 @@ private class GlPartScene {
         GLES20.glUniform1f(vBlurLoc, 0f)
         GLES20.glUniform1f(vDimLoc, 1.0f)
         GLES20.glUniform1f(vClipBoundsLoc, if (drawBlurredBackground || look.safeVideoSize < 0.99f) 1f else 0f)
-        GLES20.glUniform1f(vBlurBoxEnabledLoc, if (bbEnabled) 1f else 0f)
+        GLES20.glUniform1f(vBlurBoxEnabledLoc, if (box0 != null) 1f else 0f)
+        GLES20.glUniform1f(vBlurBox1EnabledLoc, if (box1 != null) 1f else 0f)
+        GLES20.glUniform1f(vBlurBox2EnabledLoc, if (box2 != null) 1f else 0f)
         GLES20.glUniform1f(vUseBlurTexLoc, if (bbEnabled && blurTexA != 0) 1f else 0f)
         GLES20.glUniform1f(vBgUseBlurTexLoc, 0f)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -1993,7 +2020,7 @@ private class GlPartScene {
 
             // Multi-text overlays
             uploadedTexts.forEach { t ->
-                val widthFrac = (t.sizeFraction * (t.bitmapW.toFloat() / t.bitmapH.coerceAtLeast(1))).coerceIn(0.08f, 0.85f)
+                val widthFrac = (t.sizeFraction * (t.bitmapW.toFloat() / t.bitmapH.coerceAtLeast(1))).coerceIn(0.04f, 0.90f)
                 val rect = computeCenteredRect(
                     outputWidth = outputWidth,
                     outputHeight = outputHeight,
@@ -2202,6 +2229,10 @@ private class GlPartScene {
         uniform vec3 uTint;
         uniform float uBlurBoxEnabled;
         uniform vec4 uBlurBoxRect;
+        uniform float uBlurBox1Enabled;
+        uniform vec4 uBlurBox1Rect;
+        uniform float uBlurBox2Enabled;
+        uniform vec4 uBlurBox2Rect;
         uniform float uBlurBoxStrength;
         uniform float uOutputAspect;
         uniform float uUseBlurTex;
@@ -2259,6 +2290,17 @@ private class GlPartScene {
             return mix(rgb, vec3(luma), 0.10) * 0.94;
         }
 
+        float blurBoxMask(vec4 rect, float enabled) {
+            if (enabled <= 0.5) return 0.0;
+            vec2 boxSize = max(rect.zw - rect.xy, vec2(0.001));
+            vec2 feather = min(boxSize * 0.14, vec2(0.010 / max(uOutputAspect, 0.5), 0.012));
+            float mLeft = rect.x <= 0.006 ? 1.0 : smoothstep(rect.x, rect.x + feather.x, vTexCoord.x);
+            float mRight = rect.z >= 0.994 ? 1.0 : (1.0 - smoothstep(rect.z - feather.x, rect.z, vTexCoord.x));
+            float mBottom = rect.y <= 0.006 ? 1.0 : smoothstep(rect.y, rect.y + feather.y, vTexCoord.y);
+            float mTop = rect.w >= 0.994 ? 1.0 : (1.0 - smoothstep(rect.w - feather.y, rect.w, vTexCoord.y));
+            return clamp(mLeft * mRight * mBottom * mTop, 0.0, 1.0);
+        }
+
         void main() {
             if (uBgUseBlurTex > 0.5) {
                 vec3 bgCol = texture2D(uBlurTex, vTexCoord).rgb;
@@ -2277,14 +2319,11 @@ private class GlPartScene {
                 color = blurredSample(clamped, uBlurStrength * 0.032);
             } else {
                 color = sampleTransformed(clamped);
-                if (uBlurBoxEnabled > 0.5 && uUseBlurTex > 0.5) {
-                    vec2 boxSize = max(uBlurBoxRect.zw - uBlurBoxRect.xy, vec2(0.001));
-                    vec2 feather = min(boxSize * 0.18, vec2(0.012 / max(uOutputAspect, 0.5), 0.018));
-                    float mx = smoothstep(uBlurBoxRect.x, uBlurBoxRect.x + feather.x, vTexCoord.x) *
-                               (1.0 - smoothstep(uBlurBoxRect.z - feather.x, uBlurBoxRect.z, vTexCoord.x));
-                    float my = smoothstep(uBlurBoxRect.y, uBlurBoxRect.y + feather.y, vTexCoord.y) *
-                               (1.0 - smoothstep(uBlurBoxRect.w - feather.y, uBlurBoxRect.w, vTexCoord.y));
-                    float boxMask = mx * my;
+                if (uUseBlurTex > 0.5 && (uBlurBoxEnabled > 0.5 || uBlurBox1Enabled > 0.5 || uBlurBox2Enabled > 0.5)) {
+                    float m0 = blurBoxMask(uBlurBoxRect, uBlurBoxEnabled);
+                    float m1 = blurBoxMask(uBlurBox1Rect, uBlurBox1Enabled);
+                    float m2 = blurBoxMask(uBlurBox2Rect, uBlurBox2Enabled);
+                    float boxMask = max(max(m0, m1), m2);
                     if (boxMask > 0.001) {
                         vec3 frosted = applyFrostedVeil(texture2D(uBlurTex, vTexCoord).rgb);
                         color = vec4(mix(color.rgb, frosted, boxMask), 1.0);

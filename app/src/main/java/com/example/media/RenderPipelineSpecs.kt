@@ -126,6 +126,7 @@ data class TextOverlayItem(
 )
 
 data class BlurBoxSpec(
+    val id: String = DEFAULT_ID,
     val enabled: Boolean = false,
     val left: Float = 0.08f,
     val top: Float = 0.76f,
@@ -141,6 +142,29 @@ data class BlurBoxSpec(
     /** Perceptual curve so even low slider values (e.g. 3..10) visibly frost & obscure subtitles. */
     val normalizedShaderStrength: Float
         get() = if (safeBlur <= 0) 0f else (0.38f + 0.62f * kotlin.math.sqrt(safeBlur / 40f)).coerceIn(0.38f, 1.0f)
+
+    companion object {
+        const val DEFAULT_ID = "blur_1"
+        const val MAX_BLUR_BOXES = 3
+        const val MAX_EXTRA_BLUR_BOXES = 2
+        const val EDGE_SNAP_THRESHOLD = 0.018f
+
+        fun snapEdges(left: Float, top: Float, width: Float, height: Float): FloatArray {
+            val w = width.coerceIn(0.08f, 1.0f)
+            val h = height.coerceIn(0.05f, 1.0f)
+            var l = left.coerceIn(0f, (1f - w).coerceAtLeast(0f))
+            var t = top.coerceIn(0f, (1f - h).coerceAtLeast(0f))
+            var outW = w
+            var outH = h
+            if (l <= EDGE_SNAP_THRESHOLD) l = 0f
+            if (t <= EDGE_SNAP_THRESHOLD) t = 0f
+            if (1f - (l + outW) <= EDGE_SNAP_THRESHOLD) outW = (1f - l).coerceAtLeast(0.08f)
+            if (1f - (t + outH) <= EDGE_SNAP_THRESHOLD) outH = (1f - t).coerceAtLeast(0.05f)
+            if (l + outW >= 1f - 0.001f) l = (1f - outW).coerceAtLeast(0f)
+            if (t + outH >= 1f - 0.001f) t = (1f - outH).coerceAtLeast(0f)
+            return floatArrayOf(l, t, outW, outH)
+        }
+    }
 }
 
 data class WatermarkSpec(
@@ -253,9 +277,14 @@ data class OverlaySpec(
     val photoOverlays: List<PhotoOverlayItem> = emptyList(),
     val textOverlays: List<TextOverlayItem> = emptyList(),
     val blurBox: BlurBoxSpec = BlurBoxSpec(),
+    val extraBlurBoxes: List<BlurBoxSpec> = emptyList(),
     val watermark: WatermarkSpec = WatermarkSpec(),
     val lockOverlays: Boolean = false,
 ) {
+    val activeBlurBoxes: List<BlurBoxSpec>
+        get() = (listOf(blurBox) + extraBlurBoxes.take(BlurBoxSpec.MAX_EXTRA_BLUR_BOXES))
+            .filter { it.enabled && it.safeBlur > 0 }
+            .take(BlurBoxSpec.MAX_BLUR_BOXES)
     val hasLegacyLogo: Boolean get() = watermark.logoEnabled && logoPath.isNotBlank()
     val effectivePhotoOverlays: List<PhotoOverlayItem>
         get() = photoOverlays.filter { !it.isWatermarkLogo || watermark.logoEnabled }
@@ -315,6 +344,7 @@ data class RenderStudioConfig(
     val photoOverlays: List<PhotoOverlayItem> = emptyList(),
     val textOverlays: List<TextOverlayItem> = emptyList(),
     val blurBox: BlurBoxSpec = BlurBoxSpec(),
+    val extraBlurBoxes: List<BlurBoxSpec> = emptyList(),
     val watermark: WatermarkSpec = WatermarkSpec(),
     val lockOverlays: Boolean = false,
     val subtitleShortChunks: Boolean = true,
@@ -324,6 +354,63 @@ data class RenderStudioConfig(
     val subtitleCenterX: Float = 0.5f,
     val subtitleCenterY: Float = 0.88f,
 ) {
+    val allBlurBoxes: List<BlurBoxSpec>
+        get() = (listOf(blurBox) + extraBlurBoxes.take(BlurBoxSpec.MAX_EXTRA_BLUR_BOXES))
+            .take(BlurBoxSpec.MAX_BLUR_BOXES)
+
+    val activeBlurBoxes: List<BlurBoxSpec>
+        get() = allBlurBoxes.filter { it.enabled && it.safeBlur > 0 }
+
+    val canAddBlurBox: Boolean
+        get() = extraBlurBoxes.size < BlurBoxSpec.MAX_EXTRA_BLUR_BOXES
+
+    fun addBlurBox(): RenderStudioConfig {
+        if (!canAddBlurBox) return this
+        val nextIndex = extraBlurBoxes.size + 2
+        val newBox = when (extraBlurBoxes.size) {
+            0 -> BlurBoxSpec(
+                id = "blur_${System.currentTimeMillis()}_$nextIndex",
+                enabled = true,
+                left = 0.0f,
+                top = 0.0f,
+                width = 1.0f,
+                height = 0.14f,
+                blurStrength = 24,
+            )
+            else -> BlurBoxSpec(
+                id = "blur_${System.currentTimeMillis()}_$nextIndex",
+                enabled = true,
+                left = 0.65f,
+                top = 0.02f,
+                width = 0.35f,
+                height = 0.12f,
+                blurStrength = 24,
+            )
+        }
+        return copy(extraBlurBoxes = extraBlurBoxes + newBox)
+    }
+
+    fun updateBlurBoxById(id: String, transform: (BlurBoxSpec) -> BlurBoxSpec): RenderStudioConfig {
+        if (blurBox.id == id) return copy(blurBox = transform(blurBox))
+        return copy(
+            extraBlurBoxes = extraBlurBoxes.map { if (it.id == id) transform(it) else it }
+        )
+    }
+
+    fun removeBlurBoxById(id: String): RenderStudioConfig {
+        if (blurBox.id == id) {
+            return if (extraBlurBoxes.isNotEmpty()) {
+                copy(
+                    blurBox = extraBlurBoxes.first(),
+                    extraBlurBoxes = extraBlurBoxes.drop(1),
+                )
+            } else {
+                copy(blurBox = blurBox.copy(enabled = false))
+            }
+        }
+        return copy(extraBlurBoxes = extraBlurBoxes.filterNot { it.id == id })
+    }
+
     val visiblePhotoOverlays: List<PhotoOverlayItem>
         get() = photoOverlays.filter { !it.isWatermarkLogo || watermark.logoEnabled }
     val watermarkLogos: List<PhotoOverlayItem>
@@ -352,12 +439,26 @@ data class RenderStudioConfig(
             put("subtitleCenterY", subtitleCenterY.toDouble())
 
             put("blurBox", JSONObject().apply {
+                put("id", blurBox.id)
                 put("enabled", blurBox.enabled)
                 put("left", blurBox.left.toDouble())
                 put("top", blurBox.top.toDouble())
                 put("width", blurBox.width.toDouble())
                 put("height", blurBox.height.toDouble())
                 put("blurStrength", blurBox.blurStrength)
+            })
+            put("extraBlurBoxes", JSONArray().apply {
+                extraBlurBoxes.take(BlurBoxSpec.MAX_EXTRA_BLUR_BOXES).forEach { b ->
+                    put(JSONObject().apply {
+                        put("id", b.id)
+                        put("enabled", b.enabled)
+                        put("left", b.left.toDouble())
+                        put("top", b.top.toDouble())
+                        put("width", b.width.toDouble())
+                        put("height", b.height.toDouble())
+                        put("blurStrength", b.blurStrength)
+                    })
+                }
             })
 
             put("watermark", JSONObject().apply {
@@ -415,6 +516,7 @@ data class RenderStudioConfig(
                 val bbObj = obj.optJSONObject("blurBox")
                 val blurBox = if (bbObj != null) {
                     BlurBoxSpec(
+                        id = bbObj.optString("id", BlurBoxSpec.DEFAULT_ID).ifBlank { BlurBoxSpec.DEFAULT_ID },
                         enabled = bbObj.optBoolean("enabled", false),
                         left = bbObj.optDouble("left", 0.08).toFloat(),
                         top = bbObj.optDouble("top", 0.76).toFloat(),
@@ -423,6 +525,26 @@ data class RenderStudioConfig(
                         blurStrength = bbObj.optInt("blurStrength", 24),
                     )
                 } else BlurBoxSpec()
+
+                val extraBlurBoxes = buildList {
+                    val arr = obj.optJSONArray("extraBlurBoxes")
+                    if (arr != null) {
+                        for (i in 0 until minOf(arr.length(), BlurBoxSpec.MAX_EXTRA_BLUR_BOXES)) {
+                            val b = arr.optJSONObject(i) ?: continue
+                            add(
+                                BlurBoxSpec(
+                                    id = b.optString("id", "blur_extra_${i + 2}").ifBlank { "blur_extra_${i + 2}" },
+                                    enabled = b.optBoolean("enabled", true),
+                                    left = b.optDouble("left", 0.0).toFloat(),
+                                    top = b.optDouble("top", 0.0).toFloat(),
+                                    width = b.optDouble("width", 1.0).toFloat(),
+                                    height = b.optDouble("height", 0.14).toFloat(),
+                                    blurStrength = b.optInt("blurStrength", 24),
+                                )
+                            )
+                        }
+                    }
+                }
 
                 val wmObj = obj.optJSONObject("watermark")
                 val watermark = if (wmObj != null) {
@@ -499,6 +621,7 @@ data class RenderStudioConfig(
                     photoOverlays = photos,
                     textOverlays = texts,
                     blurBox = blurBox,
+                    extraBlurBoxes = extraBlurBoxes,
                     watermark = watermark,
                     lockOverlays = obj.optBoolean("lockOverlays", false),
                     subtitleShortChunks = obj.optBoolean("subtitleShortChunks", true),
